@@ -19,6 +19,7 @@ pub mod playback;
 pub mod services;
 pub mod state;
 pub mod testing;
+pub mod time;
 
 /// Crate-wide result type. Domain code never panics on bad input; it returns [`Error`].
 pub type Result<T, E = Error> = core::result::Result<T, E>;

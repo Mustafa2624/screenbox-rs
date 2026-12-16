@@ -1,0 +1,28 @@
+{
+  "Id": "pl_json_test_01",
+  "DisplayName": "Synthwave Beats",
+  "LastUpdated": "2025-06-15T12:00:00+00:00",
+  "Items": [
+    {
+      "Path": "C:\\Music\\Synth\\track1.flac",
+      "Title": "Midnight City",
+      "MediaType": "Music",
+      "DateAdded": "0001-01-01T00:00:00+00:00",
+      "Duration": "00:04:00",
+      "Year": 0,
+      "Artist": "M83",
+      "Album": "Hurry Up, We're Dreaming",
+      "AlbumArtist": "",
+      "Composers": "",
+      "Genre": "",
+      "TrackNumber": 1,
+      "Bitrate": 960000,
+      "Subtitle": "",
+      "Producers": "",
+      "Writers": "",
+      "Width": 0,
+      "Height": 0,
+      "VideoBitrate": 0
+    }
+  ]
+}

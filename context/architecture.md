@@ -203,6 +203,70 @@ because plugins are loaded lazily and a wrong path fails at *play* time, not at 
 17 AlbumSearchResult, 18 SongSearchResult, 19 VideoSearchResult, 20 PlaylistSearchResult, 21 FolderView,
 22 FolderListView. (Plus `PlayerPage` as player overlay/window mode, and `MainPage` shell.)
 
+### Domain layer map — `screenbox-core` (finalized in P1-B1)
+
+`crates/screenbox-core/src/` now holds the shared vocabulary. The port keeps upstream's type names and member
+semantics; three things are deliberately different.
+
+| Module | Upstream source | Contents |
+|---|---|---|
+| `time/` | .NET BCL | `TimeSpan` (signed 100 ns ticks + `"c"` format), `DateTimeOffset` (UTC ticks + offset, ISO-8601 `System.Text.Json` shape) |
+| `enums/` | `Enums/*.cs` (16 enums in 15 files) | `csharp_enum!` macro → `#[repr(i32)]`, explicit discriminants, `ALL`/`COUNT`, `as_i32`/`from_i32`, `as_str`/`from_str_exact`, `Display`, `FromStr`, serde |
+| `models/media.rs` | `Models/{MediaInfo,MusicInfo,VideoInfo,IMediaProperties,MediaMetadata,ChapterInfo,LanguageInfo}.cs` | `MediaProperties` trait, `MediaInfo` owning both tag sets, `MediaMetadata`, `ChapterInfo`, `LanguageInfo` |
+| `models/library.rs` | `Models/{MusicLibrary,VideosLibrary}.cs` | immutable snapshots generic over entity handles, lazy case-insensitive location index (`OnceLock`), `Located` trait |
+| `models/queue.rs` | `Models/{QueueOrigin,QueueSession,ShuffleBackup,PlaybackNavigationResult}.cs`, `ViewModels/QueueItemViewModel.cs` | `QueueOrigin` (+ `normalize_location`), `QueueSession<S>`, `QueueSlot`, `MediaSlot`, `ShuffleBackup`, `PlaybackNavigationResult`, `SessionId`, `NeighboringFilesQuery` |
+| `models/dto.rs` | `Models/{RawMediaRecordDto,PlaylistRecordDto,RecentEntryDto,MusicCacheRecordDto,VideoCacheRecordDto,RawCacheLoadResultDto,MediaPlaybackProgress,SqlParameterDto}.cs` | persistence DTOs with PascalCase serde derives; `MediaRecordSource`; `SqlValue` enum replacing `object Value` |
+| `models/search.rs` | `Models/{SearchResult,SearchSuggestion}.cs` | `SearchResult<S,A,B,P>`, `SearchSuggestion` + `SearchSuggestionData` enum replacing `object? Data` |
+| `models/misc.rs` | `Models/{PositionChangedResult,Renderer,PlaylistThumbnailItem}.cs` | `PositionChangedResult`, `Renderer` (plain description), `PlaylistThumbnailItem<S>` |
+
+**View-model-free inversion.** P1-B1 lands before P5-B3's `MediaViewModel`/`AlbumViewModel`/`PlaylistViewModel`/
+`QueueItemViewModel`, so models upstream that reach into those types do not name them:
+
+- string-only dependencies become parameters: `QueueOrigin::{single_media, playlist, album, artist, media_collection, library_queue}`
+  take the same strings upstream reads from the view model;
+- entity-holding models are generic: `MusicLibrary<S,A,R>`, `VideosLibrary<V>`, `QueueSession<S>`, `QueueSlot` trait,
+  `MediaSlot<M>`, `PlaybackNavigationResult<S>`, `ShuffleBackup<S>`, `SearchResult<S,A,B,P>`;
+- trait-inverted conversions: `RawMediaRecordDto::from_media(&impl MediaRecordSource)`.
+
+**Platform-free**: `NeighboringFilesQuery` is an empty trait, `Renderer` holds strings instead of a `RendererItem`,
+`PlaylistThumbnailItem::dedupe_key` only needs `Located`.
+
+**Slot identity is `Arc` pointer identity** (`Arc::ptr_eq`), the port's substitute for C# reference equality in
+`QueueSession.items`, `current_item`, `ShuffleBackup::index_of`. A session copy shares its slot handles. One
+observable difference: `QueueSession::set_origin` can only stamp slots it owns uniquely (`Arc::get_mut`); every
+upstream call site builds a fresh session first, so the difference is unreachable in the ported flow.
+
+**Provider generation pitfalls fixed in `time/`**: the civil-date conversion must add the 306-day offset from the
+proleptic epoch (not 719 468, the Unix-epoch constant); the offset parser must validate the hour and minute digits
+separately (`+05:30`, hours ≤ 14 with minutes == 0 at 14).
+
+**Time conventions (confirmed against `DatabaseService*.cs`):**
+
+| Field | SQLite column | Rust type | Encoding |
+|---|---|---|---|
+| `MediaInfo.date_modified` | (none; WinRT only) | `DateTimeOffset` | ISO-8601 in JSON |
+| `RawMediaRecordDto.date_added`, `MusicCacheRecordDto.date_added`, `VideoCacheRecordDto.date_added` | `date_added INTEGER` | `DateTimeOffset` | `DateAdded.UtcDateTime.Ticks` = `DateTimeOffset::utc_ticks` |
+| `RecentEntryDto.last_played` | `recent_entries.last_played` | `DateTimeOffset` | `LastPlayed.UtcTicks` |
+| `PlaylistRecordDto.last_updated` | `playlists.last_updated` | `DateTimeOffset` | `LastUpdated.UtcTicks` |
+| `RawMediaRecordDto.duration`, cache `duration` | `duration_ticks INTEGER` | `TimeSpan` | `TimeSpan.Ticks` |
+| `MediaPlaybackProgress.position` | `playback_progress.position_ticks` | `TimeSpan` | `Position.Ticks` |
+
+- Ticks are 100 ns, so a 6 s clip is `60_000_000` ticks. VLC 4 reports microseconds (must be multiplied by 10 to get
+  ticks); VLC 3 reports milliseconds.
+- Reading a timestamp back uses `DateTimeOffset(ticks, TimeSpan.Zero)` — stored timestamps have no offset; a value read
+  from a legacy JSON file keeps its offset in the offset field, and equality is by UTC instant (as .NET does).
+- ISO-8601 is `System.Text.Json`'s shape: offset always present (`+00:00` for UTC), trailing fractional zeroes
+  trimmed (whole seconds have no `.`), up to 7 fractional digits.
+- `TimeSpan` JSON is the `"c"` constant format (`"00:04:00"`, `"00:00:01.5000000"`), with lenient read of bare
+  integer ticks.
+
+**JSON contract** is `System.Text.Json`'s default over the fixed field order the derives produce: PascalCase property
+names, every property written (including defaults and `null`s), enums as member names (serde for every enum writes
+the name and reads a name or integer — only `MediaPlaybackType` has an upstream `JsonStringEnumConverter`), spans and
+instants as strings above. `serde_json` writes `'` and `+` literally where `System.Text.Json`'s default encoder would
+escape them; the parsed value is the same. Golden fixtures live in `crates/screenbox-core/tests/fixtures/json/`
+(tracked, unlike the git-ignored root `tests/fixtures/`) and are checked by `tests/json_parity.rs`.
+
 ## 3. Files and tools for this area
 
 - Source graph: `graphify query "<symbol/question>"`, `graphify explain "<symbol>"`, `graphify path "A" "B"` in

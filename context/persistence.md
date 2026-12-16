@@ -103,7 +103,13 @@ recipients.
   PlaybackProgress,LibraryCache}.cs`, `PlaylistService.cs`, `PlaybackProgressTracker.cs`).
 - `recent_entries` query joins on `kind = @singleKind AND mr.path = re.source_id` ordered `last_played DESC` with max
   100 (from deep audit; exact column list **TBD P3-B4**).
-- Recent entry dedupe key = `QueueOrigin.GetEntryId()` (normalized path/URI; **TBD P1-B1/P5-B2** exact rules).
+- Recent entry dedupe key = `QueueOrigin.GetEntryId()`: `"{kind as int}|{NormalizeLocation(sourceId or title)}"`,
+  where the key is `SourceId` when non-empty else `Title` (a loose multi-file collection has no path). Resolved in
+  P1-B1 from `QueueOrigin.cs` and verified in `models/queue.rs`: `NormalizeLocation` returns `""` for empty,
+  lowercases everything **except** an absolute URI whose scheme is not `file` (e.g. `https://Example.com/Track` keeps
+  its case), and treats Windows drive forms (`C:\x`, `C:/x`, `C|/x`) as file paths (lowercased). The kind prefix is
+  why `RecentItemKind`'s discriminants are pinned (`0|` SingleMedia, `1|` MediaCollection, `2|` Playlist, `3|` Album,
+  `4|` Artist). Timestamps in `recent_entries` use `UtcTicks`; `subtitle`/`token` are nullable (`Option<String>`).
 - Legacy Windows JSON playlists (`Playlists/*.json`, `PlaylistRecordDto`) are importable after corruption recovery
   (`Schema.cs:479`).
 

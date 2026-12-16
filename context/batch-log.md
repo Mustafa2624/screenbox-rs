@@ -477,3 +477,110 @@ never ran `cargo deny`, only the GitHub workflow did, so the local gate stayed g
   `manifest.json`; P6-B1/P8-B2/P7-B13 copy assets per `context/assets.md`.
 - Downstream plans were rewritten to drop RTL/pseudo-locale/multi-language acceptance criteria (phase 06, 07, 09 and
   their handoffs) so no later batch is scheduled work the scope does not include.
+
+---
+
+## P1-B1 — Domain models & enums
+
+- **Date:** 2026-12-16
+- **Status:** DONE
+- **Plan:** `plan/phase-01-core-runtime.md#p1-b1---domain-models--enums`
+- **Objective:** port the 16 enums (15 files) and 27 model/DTO files of `Screenbox.Core/{Enums,Models}` into
+  `screenbox-core` with exact discriminants, defaults, equality and JSON semantics — the vocabulary every later batch
+  shares.
+
+### What was done
+
+```
+crates/screenbox-core/src/time/{mod,span,date_time}.rs     TimeSpan (100 ns ticks), DateTimeOffset (UTC ticks + offset)
+crates/screenbox-core/src/enums/{mod,int_enum,media,notification,playback,recent,search,sort,ui}.rs
+                                                           16 enums via one csharp_enum! macro
+crates/screenbox-core/src/models/{mod,media,library,queue,dto,search,misc}.rs   27 upstream types
+crates/screenbox-core/tests/json_parity.rs                 9 golden-JSON parity tests
+crates/screenbox-core/tests/fixtures/json/*.json           4 tracked fixtures
+Cargo.toml, crates/screenbox-core/Cargo.toml               + serde, serde_json, uuid (v4)
+```
+
+- **Enums:** one macro generates `#[repr(i32)]` with the C# discriminants, `ALL`/`COUNT`, `as_i32`/`from_i32`,
+  `as_str`/`from_str_exact`, `Default` = first variant, `Display`, `FromStr`, and serde that writes the member name and
+  reads a name **or** an integer (what `JsonStringEnumConverter` accepts). Unknown integers/names are errors, not
+  `Unknown`: a row written by a newer version must surface, not silently degrade.
+- **Time:** `TimeSpan` and `DateTimeOffset` are newtypes over the exact .NET tick counts, so the SQLite `*_ticks`
+  columns are the wire format rather than a lossy conversion. Both serialize to the strings `System.Text.Json` writes
+  and parse more leniently than they write.
+- **Models:** plain structs with `#[serde(rename_all = "PascalCase")]`; every nullable upstream property is
+  `Option<T>`; every default matches the C# initializer. `SqlParameterDto.Value` (`object` + `DBNull`) became a
+  `SqlValue` enum so the P3 binder is an exhaustive match instead of a downcast chain.
+- **View-model inversion:** models that upstream reference `MediaViewModel`/`AlbumViewModel`/`PlaylistViewModel`/
+  `QueueItemViewModel` take strings as parameters (`QueueOrigin::*`), are generic over entity handles
+  (`MusicLibrary<S,A,R>`, `QueueSession<S>`, `SearchResult<S,A,B,P>`, `PlaylistThumbnailItem<S>`) or use a trait
+  (`MediaRecordSource`, `QueueSlot`, `Located`). P5-B3 instantiates them without touching this logic.
+- **Platform inversion:** `StorageFileQueryResult` → `NeighboringFilesQuery` trait; LibVLC `RendererItem` → a plain
+  `Renderer` description; `SearchSuggestion.Data`'s `object?` → `SearchSuggestionData` enum.
+
+### Evidence
+
+| Check | Result |
+|---|---|
+| `cargo test -p screenbox-core` | **79 tests** (70 lib + 9 parity), 0 failed |
+| `cargo clippy --workspace --all-targets --all-features -- -D warnings` | clean |
+| `./scripts/check-deps.sh` | boundaries respected (core still depends on no workspace crate, no `unsafe`) |
+| `cargo deny check` | advisories/bans/licenses/sources ok (uuid is MIT OR Apache-2.0) |
+| `./scripts/ci.sh` | CI PASSED |
+
+### Facts established
+
+- `SearchSuggestionType` has **no `History` member**; the phase plan guessed one. 8 members, `None` = 0.
+- `PlayerAutoResizeOption`'s settings default is `Never` (2), not the enum's first variant — P3-B3 must pass defaults
+  explicitly rather than relying on `Default`.
+- `QueueOrigin` rules, all verified from source and pinned by tests: `TrackItemsIndividually` = `SingleMedia ||
+  (MediaCollection && SourceId empty)`; `GetEntryId()` = `"{kind int}|{normalize(SourceId or Title)}"`;
+  `NormalizeLocation` lowercases paths but leaves absolute non-`file` URIs alone; `Matches` requires the same kind,
+  a container origin, and equal normalized ids. Windows drive paths (`C:\`, `C:/`, `C|/`) count as file paths.
+- `QueueSession` starts with `CurrentIndex = -1` (not 0) unless a constructor selects an item; `Guid.Empty` is a real
+  state the coordinator uses for "no session"; the copy constructor preserves `SessionId` and shares slot objects.
+- `RawMediaRecordDto::ToMediaInfo` takes `VideoInfo.Bitrate` from `VideoBitrate` (never the music `Bitrate` column) and
+  drops all tag columns for non-music/non-video types, keeping only title/year/duration on both tag sets.
+- `MusicLibrary.Empty` still carries non-null `UnknownAlbum`/`UnknownArtist` placeholders because callers compare them
+  by identity; the port exposes them as stable `Arc`s. Both libraries build their location index lazily and keep the
+  **first** entry for a duplicate location (`TryAdd`).
+- Tick encoding (now also in `context/architecture.md`): `date_added` = `UtcDateTime.Ticks`, `last_played` /
+  `last_updated` = `UtcTicks`, `duration_ticks` / `position_ticks` = `TimeSpan.Ticks`.
+- JSON: `System.Text.Json` writes every property (including `null` and defaults), PascalCase names, enums as names.
+  `serde_json` writes `'`/`+` literally where .NET's default encoder emits `\u0027`/`\u002B` — same parsed value,
+  different bytes; parity tests compare values, and the one byte-level check is on the date/span strings.
+
+### Bugs the implementation found
+
+1. **Civil-date conversion was off by 719 468 days.** The first `civil_from_days` reused the Unix-epoch constant, but
+   day 0 here is `0001-01-01`, so the correct shift is `+306`. Caught by the boundary table test
+   (`0 → 0001-01-01`, `738 944 → 2024-02-29`), not by the ISO round-trip, which was self-consistent.
+2. **Offset parsing validated the wrong slice.** `parse_offset` checked `rest` (which still contains the `:`) instead of
+   the hour and minute digits separately, so `+05:30` failed and `+99:99` could have passed. Fixed by splitting first.
+3. **`TimeSpan::from_millis_f64(1.000_05)` rounds to `10 001` ticks** — 0.5 tick rounds away from zero, like .NET.
+   Pinned by a test so a future "simplification" to `as` casting is caught.
+
+### Design notes
+
+- Enums serialize by name for **all** types even though only `MediaPlaybackType` has an upstream JSON contract. The
+  alternative — names for one, integers for the rest — would have needed `serde_repr` in one place and a string
+  converter in another, and a future DTO that gains a JSON contract would silently write the wrong form. Integer
+  persistence goes through `as_i32`, which is explicit at the SQL boundary.
+- `QueueSession` is generic over `QueueSlot` rather than holding `Arc<MediaViewModel>` directly. That is what lets the
+  session logic (identity, origin stamping, index bookkeeping, shuffle backup) be written and tested now, and reused by
+  P4-B6/P5-B3 with the real slot type.
+- `QueueSession::set_origin` cannot stamp a slot that another session still holds (`Arc::get_mut` returns `None`).
+  Upstream mutates the shared `QueueItemViewModel` in place. Every call site (`QueueService`, `MediaCollectionViewModel`)
+  stamps a freshly built session, so the divergence is unreachable — documented at the method rather than papered over
+  with interior mutability that would make slot identity ambiguous.
+- Golden fixtures are committed under `crates/screenbox-core/tests/fixtures/json/` because the repository-root
+  `tests/fixtures/` is regenerated and git-ignored. A JSON contract that only exists on the machine that generated it
+  is not a contract.
+
+### Follow-ups / next
+
+- **P1-B2** (next): reactive state, collections and messaging.
+- P2-B5 ports `MediaGroupingHelpers`/album-artist keys on top of `MusicLibrary`.
+- P3-B2 uses the DTOs as-is; the SQL binder maps `SqlValue` → rusqlite and `*_ticks` ↔ `TimeSpan`/`DateTimeOffset`.
+- P3-B5 replaces `SearchSuggestionData`'s placeholders with the real entities; P4-B2 keys the buffer by `QueueSlot`
+  identity; P4-B4 fills `Renderer` from the libvlc discoverer; P5-B3 instantiates the generic models.

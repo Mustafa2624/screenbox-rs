@@ -98,7 +98,7 @@ Release binary baseline: **311 KB** (318,648 bytes).
 
 ### What should be done next
 P0-B4 — see `CURRENT.md`. Note the `ui → core` dependency was removed during this batch (UI is a pure widget layer);
-`cargo::unused_dependencies` stays `allow` until P1-B1.
+`cargo::unused_dependencies` stays `allow` until P1-B3 (P1-B1 tried `warn` and got only premature hits).
 
 ---
 
@@ -162,7 +162,7 @@ opening/`.desktop`, `FilesHelpers` governs scanning. Music Tunnel is MIT, not GP
 Assets inventoried in `context/assets.md`; nothing copied into the workspace yet.
 
 ### What should be done next
-**Phase 0 is complete.** P1-B1 (domain models & enums) is active — see `CURRENT.md`. Carry-forward: P2-B2 uses
+**Phase 0 is complete.** P1-B1 (domain models & enums) is done; P1-B2 (reactive state, collections & messaging) is active — see `CURRENT.md`. Carry-forward: P2-B2 uses
 `manifest::kind_for_extension` + the `FilesHelpers` list; P8-B2 generates `MimeType=` from `manifest.json`; P6-B1,
 P7-B13 and P8-B2 copy assets per `context/assets.md`; downstream RTL/pseudo-locale criteria were removed from phases
 06/07/09 to match the English-only scope.

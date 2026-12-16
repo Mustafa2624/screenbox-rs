@@ -1,0 +1,21 @@
+{
+  "Path": "C:\\Videos\\demo.mp4",
+  "Title": "Demo Video",
+  "MediaType": "Video",
+  "DateAdded": "2024-03-01T08:30:00+00:00",
+  "Duration": "00:10:00",
+  "Year": 2024,
+  "Artist": "Director A",
+  "Album": "Short Films",
+  "AlbumArtist": "Studio B",
+  "Composers": "Composer C",
+  "Genre": "Documentary",
+  "TrackNumber": 5,
+  "Bitrate": 4000000,
+  "Subtitle": "English",
+  "Producers": "Producer D",
+  "Writers": "Writer E",
+  "Width": 3840,
+  "Height": 2160,
+  "VideoBitrate": 15000000
+}
