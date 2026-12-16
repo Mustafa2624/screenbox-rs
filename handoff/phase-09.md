@@ -24,8 +24,8 @@ Plan: `../plan/phase-09-verification-hardening.md` · Active handoff: `CURRENT.m
 ## P9-B2 — Manual-input E2E suite & visual goldens
 
 - **Status:** PENDING · **Plan:** ../plan/phase-09-verification-hardening.md#p9-b2---manual-input-e2e-suite--visual-goldens
-- **What:** Complete scenario catalog per parity matrix (keyboard-only & mouse-only journeys, DnD, multi-instance, RTL,
-  200% DPI, compact width, empty/error states), visual regression system with tolerances/HTML diff/reviewed update flow,
+- **What:** Complete scenario catalog per parity matrix (keyboard-only & mouse-only journeys, DnD, multi-instance,
+  200% DPI, compact width, empty/error states; English only — no RTL locale), visual regression system with tolerances/HTML diff/reviewed update flow,
   hardened runner + reports; run on X11/Xwayland and Wayland twice consecutively.
 - **How:** tasks T9.2.1–T9.2.5 using `scripts/input_inject.py` (XTEST shared with `DISPLAY=:0`), `scripts/screenshot.sh`,
   `tests/e2e/runner.py`, `tests/golden/`; log markers not sleeps; isolated XDG dirs.
@@ -47,9 +47,9 @@ Plan: `../plan/phase-09-verification-hardening.md` · Active handoff: `CURRENT.m
 - **Status:** PENDING · **Plan:** ../plan/phase-09-verification-hardening.md#p9-b4---stability-fuzzing-accessibility--i18n-audit
 - **What:** `cargo-fuzz`/proptest on parsers + DB corruption, 2h+ soak/adverse conditions (slow library, permission denied,
   removed media, stream drop, audio device loss, surface loss, DB locked, disk full), keyboard-only/AccessKit/contrast/
-  reduce-motion accessibility audit, hardcoded-string grep gate + pseudo-localization + RTL + key fallback tests,
+  reduce-motion accessibility audit, hardcoded-string grep gate + key fallback tests (English only — no pseudo-loc/RTL),
   security/privacy review, `reports/audit.md`.
-- **How:** tasks T9.4.1–T9.4.6; fuzz targets + committed corpus; soak scripts; goldens for pseudo-loc/RTL; `cargo deny
+- **How:** tasks T9.4.1–T9.4.6; fuzz targets + committed corpus; soak scripts; `cargo deny
   check`/`cargo audit`; fix issues and reopen earlier batch entries if functional bugs found.
 - **Next:** after P9-B1/B2/B3 → run audits, fix, re-run affected gates, document final i18n/testing facts, Phase 9
   complete → promote P10-B1.

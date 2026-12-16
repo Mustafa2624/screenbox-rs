@@ -4,7 +4,7 @@ Plan: `../plan/phase-01-core-runtime.md` · Active handoff: `CURRENT.md`
 
 | Batch | Name | Status | Completed |
 |---|---|---|---|
-| P1-B1 | Domain models & enums | PENDING | — |
+| P1-B1 | Domain models & enums | IN_PROGRESS | — |
 | P1-B2 | Reactive state, collections & messaging | PENDING | — |
 | P1-B3 | Service registry, lifecycle & diagnostics | PENDING | — |
 
@@ -12,7 +12,7 @@ Plan: `../plan/phase-01-core-runtime.md` · Active handoff: `CURRENT.md`
 
 ## P1-B1 — Domain models & enums
 
-- **Status:** PENDING · **Plan:** ../plan/phase-01-core-runtime.md#p1-b1---domain-models--enums
+- **Status:** IN_PROGRESS (started 2026-12-16) · **Plan:** ../plan/phase-01-core-runtime.md#p1-b1---domain-models--enums
 
 ### What is being done
 Port all 15 enums and 27 model/DTO types from `Screenbox.Core/Models` and `Screenbox.Core/Enums` into
@@ -24,8 +24,9 @@ models, cache/playlist/recent DTOs, search/renderer), serde parity for legacy pl
 `QueueOrigin` dedupe normalization.
 
 ### What should be done next
-After P0-B3 (P1-B1 depends only on workspace): port enums first, then models/DTOs, add golden JSON tests, run
-`cargo test -p screenbox-core` + `scripts/check-deps.sh`, update context and promote P1-B2.
+Active — see `CURRENT.md`. Port enums first (verify discriminants against `DatabaseService*.cs` SQL bindings), then
+models/DTOs with golden JSON fixtures, then the pure helpers; run `cargo test -p screenbox-core`,
+`scripts/check-deps.sh` and `./scripts/ci.sh`, update context and promote P1-B2. Phase 0 (P0-B1…P0-B5) is complete.
 
 ---
 

@@ -46,10 +46,13 @@ screenshots for the gallery are stored.
    switching (no restart); follow `System` via portal/D-Bus `org.freedesktop.portal.Settings` color-scheme +
    `xdg-desktop-portal` accent color (fallback defaults); expose `ThemeTokens` resource resolved per frame without
    allocations; animation timing tokens (honor reduce-motion/disable animations).
-4. **T6.1.4 RTL & scaling primitives** — layout direction flag for `ar-SA`/`he-IL`/`fa-IR`; logical vs physical
-   coordinates; DPI scale-change events; high-contrast/accessibility contrast variant if feasible (document parity).
+4. **T6.1.4 Scaling primitives (no RTL)** — DPI scale-change events and logical vs physical coordinates; high-contrast/
+   accessibility contrast variant if feasible (document parity). **No RTL work:** the port ships English only, which is
+   LTR (scope decision, `context/localization.md`). Layout code should still avoid hardcoded left/right where a logical
+   "start/end" is natural, so an RTL locale stays a later data drop rather than a rewrite, but no mirroring, RTL flag or
+   RTL test is required.
 5. **T6.1.5 Visual verification** — token swatch + typography + icon gallery page; capture golden screenshots
-   (light, dark, 100%, 200%, RTL) and record commands in `context/ui-design.md`.
+   (light, dark, 100%, 200%) and record commands in `context/ui-design.md`.
 
 ### Rust deliverables
 - `crates/screenbox-ui/src/{tokens,theme,fonts,icons,typography,scale}.rs`, `assets/fonts/*`,
@@ -106,7 +109,7 @@ screenshots for the gallery are stored.
    AccessKit tree assertions.
 4. **T6.2.4 Widget gallery & tests** — gallery demo exercising every widget in all states/themes; interaction tests
    using the P0-B4 input harness (keyboard tab/enter/escape/arrows, mouse hover/click, text typing incl. IME-like
-   composition events); golden screenshots light/dark/200%/RTL; performance test (10k virtualized rows, steady-state
+   composition events); golden screenshots light/dark/200%; performance test (10k virtualized rows, steady-state
    allocations counted = 0 in paint path).
 5. **T6.2.5 Fallback check** — if a blocking widget (e.g., rich text IME or a11y) cannot meet the bar, record in
    context and follow the P0-B2 fallback ADR rather than patching around it.

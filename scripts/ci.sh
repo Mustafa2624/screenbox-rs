@@ -35,6 +35,12 @@ step "cargo test"               cargo test --workspace
 step "cargo check (release)"    cargo check --workspace --release
 step "harness self-check"       python3 tests/e2e/runner.py run --dry-run
 step "harness unit tests"       python3 -m unittest discover -s tests/e2e -p 'test_*.py'
+step "generated artefacts"      python3 scripts/check-generated.py
+if command -v cargo-deny >/dev/null 2>&1; then
+  step "cargo deny"             cargo deny check
+else
+  printf '\n\033[1m==> cargo deny\033[0m\n\033[33m   skipped (cargo-deny not installed)\033[0m\n'
+fi
 
 if [[ $QUICK -eq 0 ]]; then
   step "cargo doc"              env RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps

@@ -15,7 +15,11 @@
 - Adaptive layout: XAML `VisualStateManager`/`AdaptiveTrigger` breakpoints per page (NavigationView compact/expanded/
   minimal pane, player overlay layouts, settings/pages responsiveness). Extract exact `MinWindowWidth` values in P6-B1
   (TBD table).
-- RTL: active `ar-SA`, `he-IL` (pending `fa-IR`) must mirror layout.
+- **English only (LTR).** No RTL mirroring is in scope (scope decision 2026-12-16); keep left/right layout
+  decisions phrased logically where natural, but no RTL flag or RTL golden is required. The upstream RTL locales
+  (`ar-SA`, `he-IL`) are not extracted.
+- **Assets & licences:** see `context/assets.md` for the inventory and per-batch copy plan (fonts for P6-B1, icons/
+  artwork for P8-B2, Music Tunnel visualizer for P7-B13). Nothing is copied into the workspace yet.
 - **Design tokens** (palette, radii, elevation, heights, paddings, focus stroke, animation durations/easings, type ramp):
   TBD extraction in P6-B1 into this file as JSON/tables with source line refs.
 

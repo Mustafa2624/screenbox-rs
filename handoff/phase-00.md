@@ -9,7 +9,7 @@ Active batch handoff: `CURRENT.md`
 | P0-B2 | Architecture decisions & spikes | DONE | 2026-12-16 |
 | P0-B3 | Rust workspace & quality gates | DONE | 2026-12-16 |
 | P0-B4 | Test, input-injection & benchmark harness | DONE | 2026-12-16 |
-| P0-B5 | Localization & manifest extraction pipeline | IN_PROGRESS | — |
+| P0-B5 | Localization & manifest extraction pipeline (English only) | DONE | 2026-12-16 |
 
 ---
 
@@ -119,7 +119,7 @@ placeholder `main.rs`. `scripts/ci.sh` gained `harness self-check` and `harness 
 display). The input injector / screenshot tool / headless display / spike template from P0-B2 are reused unchanged.
 
 ### Verification evidence
-7/7 E2E cases pass on the private headless display `:5` against `target/release/screenbox`; `bench.py` budget checks proven
+7/7 E2E cases pass on the private headless display `:5` against `target/release/screenbox` (8/8 after P0-B5); `bench.py` budget checks proven
 to fail on a real 100 MB / 70 MB breach and a CPU breach; range server verified for 200/206/suffix/416/404/traversal;
 20 harness unit tests pass; `./scripts/ci.sh` → CI PASSED.
 
@@ -129,17 +129,40 @@ measured 127–129 MB against a 70 MB shipping budget — the probe enforces onl
 
 ## P0-B5 — Localization & manifest extraction pipeline
 
-- **Status:** PENDING
-- **Plan:** ../plan/phase-00-foundation-and-harness.md#p0-b5---localization--manifest-extraction-pipeline
+- **Status:** DONE (2026-12-16) · **Plan:** ../plan/phase-00-foundation-and-harness.md#p0-b5
 
 ### What is being done
-Implement `.resw` parsing/generation in `screenbox-i18n` (active locales only, 7 pending locales excluded, en-US
-fallback, plural variants), key-parity tests, `Package.appxmanifest` extraction to manifest JSON, and asset/license
-inventory.
+`screenbox-i18n` is a real crate: the upstream `en-US` `.resw` files are parsed at build time into a typed `Key` enum
+(506 keys) plus plural/variant families and a lookup/format runtime. The upstream `Package.appxmanifest` is extracted
+into a committed `manifest.json` and typed Rust tables (47 file associations, 59 extensions, 42 MIME types).
+**Scope: English only** (user decision this batch) — the pipeline is locale-generic so another language is a resource
+directory, but nothing else is extracted or validated.
 
 ### How it is being done
-Planned tasks T0.5.1–T0.5.4.
+`crates/screenbox-i18n/build.rs` (quick-xml 0.41, build-dependency only) → committed `src/generated.rs`, rewritten
+only on change and `#[rustfmt::skip]`-ed. `crates/screenbox-app/build.rs` → `resources/manifest.json` +
+`$OUT_DIR/manifest_generated.rs`, wrapped by `src/manifest.rs`. `scripts/check-generated.py` (new CI step) fails on
+stale output and diffs the 4 snapshotted files against upstream when a checkout is present. The probe window now takes
+its title, sidebar labels and search placeholder from `Key`s; `--print-manifest` prints the extracted table and the
+`MimeType=` line.
+
+### Verification evidence
+`cargo test -p screenbox-i18n` 14 passed (+doctest); `cargo test -p screenbox-app` 26 passed; `check-generated.py`
+green (artefacts current, mirrors identical); E2E **8/8** on `:5` including the new `print-manifest` case; startup
+screenshot reviewed; `./scripts/ci.sh` → **CI PASSED** with the new `generated artefacts` and `cargo deny` steps.
+`cargo deny check` had been red since P0-B4 (`epaint_default_fonts`'s OFL-1.1/Ubuntu-font-1.0) because `ci.sh` never
+ran it — fixed with a crate-scoped `deny.toml` exception and a deny step in `ci.sh`. Build-script cost measured: 533 ms i18n, 2,930 ms app, 158 ms
+no-op.
+
+Facts (full detail in `context/localization.md`): 506 keys = 346 + 109 + 51 (the 518 figure carried since P0-B1 came
+from 4 `<data name=` matches inside the schema comment); 9 plural families / 5 variant families; 47 associations not
+49 (`.dvr-ms` and `.wpl` are commented out upstream); 4 file types lack `ContentType` upstream and get documented port
+fallbacks; `FilesHelpers` has 54 extensions vs the manifest's 59 (6 manifest-only, 1 helpers-only) — manifest governs
+opening/`.desktop`, `FilesHelpers` governs scanning. Music Tunnel is MIT, not GPL-3.0 (`THIRD_PARTY.md` corrected).
+Assets inventoried in `context/assets.md`; nothing copied into the workspace yet.
 
 ### What should be done next
-After P0-B3: build generator + tests; record parsed key counts, active/pending locale list, manifest associations in
-`context/localization.md`. Then promote P1-B1 (P0 completes).
+**Phase 0 is complete.** P1-B1 (domain models & enums) is active — see `CURRENT.md`. Carry-forward: P2-B2 uses
+`manifest::kind_for_extension` + the `FilesHelpers` list; P8-B2 generates `MimeType=` from `manifest.json`; P6-B1,
+P7-B13 and P8-B2 copy assets per `context/assets.md`; downstream RTL/pseudo-locale criteria were removed from phases
+06/07/09 to match the English-only scope.

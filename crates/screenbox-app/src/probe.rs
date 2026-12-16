@@ -40,8 +40,9 @@ const VIDEO_H: usize = 180;
 
 /// Run the probe window until the user closes it or `--exit-after` elapses.
 pub fn run(args: &Args, _dirs: &e2e::Dirs) -> Result<(), String> {
+    let title = window_title();
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("Screenbox")
+        .with_title(&title)
         .with_app_id("screenbox")
         .with_inner_size(geometry_size(args))
         .with_min_inner_size([480.0, 320.0]);
@@ -62,7 +63,7 @@ pub fn run(args: &Args, _dirs: &e2e::Dirs) -> Result<(), String> {
 
     let probe = Probe::new(args);
     eframe::run_native(
-        "Screenbox",
+        &title,
         options,
         Box::new(move |cc| {
             if let Some(state) = cc.wgpu_render_state.as_ref() {
@@ -79,6 +80,40 @@ pub fn run(args: &Args, _dirs: &e2e::Dirs) -> Result<(), String> {
         }),
     )
     .map_err(|err| format!("cannot start the window: {err}"))
+}
+
+/// The window title: the app's short name from `ManifestResources.resw` (`AppShortName`, "Screenbox").
+///
+/// The E2E harness focuses windows by this title, so it must stay stable; taking it from the string table means a
+/// future rename happens in one place instead of drifting between the manifest and the UI.
+pub fn window_title() -> String {
+    screenbox_i18n::from_key_name(crate::manifest::APP.short_name_key).map_or_else(
+        || "Screenbox".to_string(),
+        |key| screenbox_i18n::lookup(key).to_string(),
+    )
+}
+
+/// Placeholder for the search box: the localized "Search" plus the shortcut, which is not translated.
+fn search_hint() -> String {
+    let text =
+        screenbox_i18n::from_key_name("SearchBoxPlaceholderText").map_or("Search", screenbox_i18n::lookup);
+    format!("{text} (Ctrl+F)")
+}
+
+/// Localized sidebar entry labels, in navigation order.
+///
+/// These are real string-table lookups, not literals: it is what makes `screenbox-i18n` part of the binary rather
+/// than a crate only the tests use. P6-B4 replaces this list with the navigation shell's own item model.
+fn navigation_items() -> [(&'static str, &'static str); 6] {
+    let text = |key| screenbox_i18n::from_key_name(key).map_or(key, screenbox_i18n::lookup);
+    [
+        ("Home", text("Home")),
+        ("Videos", text("Videos")),
+        ("Music", text("Music")),
+        ("Playlists", text("Playlists")),
+        ("Network", text("Network")),
+        ("Settings", text("Settings")),
+    ]
 }
 
 /// Window size from `--geometry`, defaulting to 1000x640 (the size used by the P0-B2 spikes).
@@ -283,7 +318,7 @@ impl eframe::App for Probe {
                 let response = ui.add(
                     egui::TextEdit::singleline(&mut self.search)
                         .id(search_id())
-                        .hint_text("Search (Ctrl+F)")
+                        .hint_text(search_hint())
                         .desired_width(240.0),
                 );
                 if response.changed() {
@@ -353,8 +388,11 @@ impl eframe::App for Probe {
                 .show(ui, |ui| {
                     ui.label("Navigation");
                     ui.separator();
-                    for item in ["Home", "Videos", "Music", "Playlists", "Network", "Settings"] {
-                        ui.label(item);
+                    for (id, label) in navigation_items() {
+                        // The id stays stable for tests and accessibility; only the visible text is localized.
+                        ui.push_id(id, |ui| {
+                            ui.label(label);
+                        });
                     }
                 });
         }
@@ -438,6 +476,25 @@ mod tests {
             }),
             "ctrl+shift"
         );
+    }
+
+    #[test]
+    fn navigation_labels_come_from_the_string_table() {
+        let items = navigation_items();
+        assert_eq!(items.len(), 6);
+        // English values from `Resources.resw`; a missing key would leave the raw key name here.
+        assert_eq!(items[0], ("Home", "Home"));
+        assert_eq!(items[1], ("Videos", "Videos"));
+        assert_eq!(items[5], ("Settings", "Settings"));
+        for (id, label) in items {
+            assert!(!label.contains('_'), "{id} rendered a raw key name: {label}");
+        }
+    }
+
+    #[test]
+    fn window_title_matches_the_manifest_short_name() {
+        assert_eq!(window_title(), "Screenbox");
+        assert_eq!(search_hint(), "Search (Ctrl+F)");
     }
 
     #[test]

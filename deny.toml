@@ -32,7 +32,14 @@ allow = [
     "GPL-3.0-only",
     "GPL-3.0-or-later",
 ]
-exceptions = []
+# Font licences. `epaint_default_fonts` bundles Hack (MIT/Apache-2.0), Noto Emoji (OFL-1.1) and
+# Ubuntu Light (Ubuntu-font-1.0); the crate's own licence expression is the conjunction. Both font
+# licences allow embedding the font data in a program and redistributing it alongside it, which is
+# all the port does (the fonts are linked into the binary as byte arrays, never modified).
+# Scoped to that one crate so no ordinary dependency can slip in under these licences.
+exceptions = [
+    { crate = "epaint_default_fonts", allow = ["OFL-1.1", "Ubuntu-font-1.0"] },
+]
 
 [bans]
 multiple-versions = "warn"

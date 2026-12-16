@@ -2,7 +2,7 @@
 
 **Goal:** prove parity end-to-end. Finish porting the complete upstream unit-test suite (273 tests / 40 classes) and
 add the missing coverage; run the scripted manual-input E2E + visual golden suite across every page at multiple window
-sizes, themes, DPI, and RTL; verify performance and memory budgets with recorded baselines; audit stability (fuzzing,
+sizes, themes and DPI (English only — no RTL); verify performance and memory budgets with recorded baselines; audit stability (fuzzing,
 soak, crash-free shutdown), accessibility, and i18n.
 
 **Phase exit criteria:** all tests green on the reference machine; E2E/golden suite green on both X11/Xwayland and
@@ -72,7 +72,7 @@ soak/fuzz clean; accessibility & i18n audit checklist complete with no unresolve
    keyboard-only full journey (launch → navigate every page → play → seek/adjust volume/track/subtitle → fullscreen/PiP
    → back → settings); mouse-only journey; drag-and-drop files from file manager (simulate DnD via XTEST drag? if
    unreliable under Wayland, test via app file-drop event injection hook + X11 XDND smoke if possible); multi-instance
-   activation; RTL locale (ar-SA) layout screenshots; high-DPI (200% via X11/Wayland scale env) screenshots; compact
+   activation; high-DPI (200% via X11/Wayland scale env) screenshots; compact
    window (min width) every page; empty states (empty library/recent/queue/search/no network results); error states
    (unreadable file, corrupt DB backup notice, missing file on playlist, bad stream URL).
 2. **T9.2.2 Visual regression system** — capture goldens for every page/state at fixed window size/themes/locales/DPI
@@ -168,12 +168,11 @@ soak/fuzz clean; accessibility & i18n audit checklist complete with no unresolve
    contrast checks on theme tokens (WCAG AA text contrast for light/dark, focus indicators); reduce-motion support
    (animations disabled honoring desktop setting); high-contrast-ish theme/forced colors if feasible; screen reader
    smoke via `accerciser`/Orca not required if absent — document test method. Fix issues.
-4. **T9.4.4 i18n & RTL audit** — verify all UI strings come from `screenbox-i18n` keys (grep gate: no hardcoded
-   user-facing English literals in UI code except logs/test fixtures); check every active locale loads and falls back to
-   en-US for missing keys; pseudo-localization run (expand strings +30%, brackets) to find truncation/overlap on every
-   page golden; RTL (ar-SA/he-IL/fa-IR) layout mirroring of navigation, lists, sliders, icons with direction-agnostic
-   glyphs; plural/format-string tests for representative locales; locale switch without restart; inspect list of
-   active vs pending locales and document.
+4. **T9.4.4 i18n audit (English only)** — verify all UI strings come from `screenbox-i18n` keys (grep gate: no
+   hardcoded user-facing English literals in UI code except logs/test fixtures); verify `lookup_in` falls back to en-US
+   for an unknown locale; plural/variant/format-string coverage for the 506 en-US keys; confirm no locale switch or RTL
+   path is reachable while one language ships. **Not in scope:** other-language loading, pseudo-localization, RTL
+   mirroring, translation-completeness checks (scope decision 2026-12-16, `context/localization.md`).
 5. **T9.4.5 Security & privacy review** — check no shell injection (args passed safely to external tools), credential
    handling/logging (no passwords in logs; libvlc options not dumped in telemetry/log), file permissions of settings/
    DB (user-only 0600/0700 where appropriate), telemetry default off per `PRIVACY.md`, dependency license audit
@@ -182,15 +181,15 @@ soak/fuzz clean; accessibility & i18n audit checklist complete with no unresolve
    found and update their handoffs/logs.
 
 ### Rust deliverables
-- Fuzz targets + corpus, soak scripts (`tests/soak/*`), accessibility tests, pseudo-loc + RTL scripts,
-  `reports/audit.md`, updated privacy/security docs.
+- Fuzz targets + corpus, soak scripts (`tests/soak/*`), accessibility tests, `reports/audit.md`, updated
+  privacy/security docs.
 
 ### Verification gate
 - No fuzz crash in campaign duration (and regression seeds committed); soak passes with memory plateau; accessibility
-  audit checklist 100% with no open P1/P2 issues; hardcoded-string grep gate passes; pseudo-loc and RTL goldens
-  approved; `cargo deny check` and license audit green; audit report written.
+  audit checklist 100% with no open P1/P2 issues; hardcoded-string grep gate passes; `cargo deny check` and license
+  audit green; audit report written.
 
 ### Handoff & context updates
-- `context/localization.md`: final key counts, pseudo-loc/RTL results, active locale list; `context/testing-and-input.md`:
+- `context/localization.md`: final key counts, i18n audit result, locale list; `context/testing-and-input.md`:
   fuzz/soak commands; `context/batch-log.md`: entry; `handoff/phase-09.md`: phase complete; `handoff/CURRENT.md`:
   promote P10-B1.

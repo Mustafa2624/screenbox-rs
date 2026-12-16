@@ -43,6 +43,7 @@ screenbox-i18n = { path = "crates/screenbox-i18n", version = "0.1.0" }
 eframe = { version = "0.38", default-features = false, features = ["wgpu", "x11", "wayland", "accesskit", "default_fonts"] }
 egui = "0.38"
 libloading = "0.8"
+quick-xml = { version = "0.41", default-features = false }
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "ansi"] }

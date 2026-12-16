@@ -18,11 +18,12 @@ Plan: `../plan/phase-06-ui-foundation.md` · Active handoff: `CURRENT.md`
 ### What is being done
 Extract upstream Fluent tokens (palette, radii, elevation, control sizes, focus, animation durations, breakpoints),
 type ramp and icon glyph set; bundle Fonts (`ScreenboxFluentIcons.ttf`, `ScreenboxMDL2Assets.ttf`, open UI font);
-implement live Light/Dark/System theme engine (portal color-scheme) and RTL/DPI primitives with token/icon gallery.
+implement live Light/Dark/System theme engine (portal color-scheme) and DPI primitives with token/icon gallery (no
+RTL work — English only).
 
 ### How it is being done
 Planned tasks T6.1.1–T6.1.5; token JSON dump + source line refs; icon glyph-existence test; gallery golden screenshots
-light/dark/100%/200%/RTL.
+light/dark/100%/200%.
 
 ### What should be done next
 After P0-B2 (UI stack ADR): copy/license fonts, implement tokens/theme/icons, run glyph snapshot + theme switching tests

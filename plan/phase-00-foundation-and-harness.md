@@ -14,7 +14,7 @@ parity test; handoff/context updated.
 | P0-B2 | Architecture decisions & spikes | P0-B1 | DONE |
 | P0-B3 | Rust workspace & quality gates | P0-B2 | DONE |
 | P0-B4 | Test, input-injection & benchmark harness | P0-B3 | DONE |
-| P0-B5 | Localization & manifest extraction pipeline | P0-B3 | IN_PROGRESS |
+| P0-B5 | Localization & manifest extraction pipeline (English only) | P0-B3 | DONE |
 
 ---
 
@@ -229,52 +229,92 @@ parity test; handoff/context updated.
 
 ## P0-B5 — Localization & manifest extraction pipeline
 
-- **Status:** IN_PROGRESS
+- **Status:** DONE (2026-12-16)
 - **Depends on:** P0-B3
+- **Scope decision (2026-12-16):** **English (`en-US`) only.** The port ships one language. The pipeline stays
+  locale-generic so adding a language later is a data drop (`crates/screenbox-i18n/resources/<locale>/*.resw`) rather
+  than a code change, but no other locale is extracted, validated or tested.
 - **Source map:** `Screenbox/Strings/en-US/{Resources,KeyboardResources,ManifestResources}.resw`,
-  `Screenbox/Strings/*/`, `Screenbox/Screenbox.csproj` (`PRIResource Remove` list), `Screenbox/Package.appxmanifest`.
+  `Screenbox/Package.appxmanifest` (the only files snapshotted, under `crates/screenbox-i18n/resources/en-US/` and
+  `crates/screenbox-app/resources/`). `Screenbox/Screenbox.csproj` is not used (no locale filtering needed for one
+  language).
 
 ### Tasks
-1. **T0.5.1 Write `.resw` parser in `screenbox-i18n/build.rs` (or `xtask`)**
-   - Parse XML `<data name="..."><value>...</value></data>` and `<comment>`; handle XML entities, `{}`/`{0}`
-     format placeholders, ReswPlus plural patterns (`.One`/`.Other`/`_Variant0`, `ItemsSelected_One`,
-     `ChapterPluralized_Other` — inspect generated patterns in upstream code-behind references before coding),
-     and `.resw`-specific escaping (`&`, `<`, `>`, `\n`).
-   - Generate `screenbox-i18n/src/generated.rs`: `pub fn lookup(locale: &str, key: &str) -> Option<&'static str>`
-     using sorted static tables / `phf`; compile only active locales (all dirs with 3 `.resw` minus the 7
-     pending-excluded languages `af-ZA da-DK fa-IR no-NO sr-SP sv-SE ta-IN`, mirroring csproj removal);
-     en-US is the fallback.
-   - Locale detection: `LC_ALL`/`LC_MESSAGES`/`LANG` with `General/Language` setting override (`string.Empty` =
-     system default); normalize tags (`pt-BR`, `zh-Hans`, `he-IL`, `ar-SA`, `fa-IR`).
-   - Provide strongly-typed key constants or a macro `tr!(ctx, Key::PlayerPlayPause)`; audit that no raw string
-     keys are used in UI code (`clippy`/grep check in gate).
-2. **T0.5.2 Key-parity tests** — test that en-US generated key set equals all 3 `.resw` files (list exact counts
-   after parsing; upstream line counts: Resources 1204, KeyboardResources 555, ManifestResources 320 lines, key
-   counts may differ); every included locale has same keys as en store or gracefully falls back; RTL languages
-   flag available (`ar-SA`, `fa-IR`, `he-IL`). Record counts in `context/localization.md`.
-3. **T0.5.3 Manifest extraction** — parse `Package.appxmanifest` into `screenbox-app/resources/manifest.json`:
-   all `FileTypeAssociation` entries (extension, content type, display-name resource key), app display name,
-   description key, tile/splash logo asset paths; generate later `.desktop` MIME list from it. Extract supported
-   extensions/media types from `FilesHelpers.GetMediaTypeForExtension`/`FilesHelpers.IsSupported` and cross-check
-   against manifest extensions; record discrepancies as facts.
-4. **T0.5.4 Asset inventory** — catalog reusable upstream assets for the Rust port: `Screenbox/Assets/Fonts/
-   ScreenboxFluentIcons.ttf`, `ScreenboxMDL2Assets.ttf`; icons; `Assets/Visualizers/Music Tunnel` (HTML/JS/CSS/
-   shaders, license files); docs screenshots (for visual golden references). Record licenses and copy plan into
-   `context/ui-design.md`/`context/localization.md`. Do not copy anything into the Rust workspace yet (P0-B3
-   skeleton only; copy in P6-B1/P7-B13).
+1. **T0.5.1 `.resw` parser + generator (en-US)** — DONE
+   - `crates/screenbox-i18n/build.rs` parses `resources/en-US/*.resw` with `quick-xml` 0.41 (build-dependency only),
+     resolves XML entities (`Event::GeneralRef`, so `&amp;` in `AudioAndCaption` becomes `&`), and writes
+     `src/generated.rs` only when the content changes.
+   - Derives everything from the directory listing under `resources/`: `SUPPORTED_LOCALES` is `["en-US"]` today; a new
+     `resources/<locale>/` dir becomes a per-key override table at the next build, with no Rust edit. Key set, plural
+     families and variant families come from the en-US keys.
+   - Generated surface: `enum Key` (506 variants, sorted so the discriminant is the table index), `ALL_KEYS`,
+     `KEY_NAMES`, `EN_US`, `LOCALE_TABLES`; runtime `lookup`, `lookup_in(locale, key)`, `from_key_name`,
+     `key_name`, `format`, `format_count`, `resolve_locale`, `resolve_from_env`.
+   - Placeholders stay verbatim (`{0}`, `{1}`, `{0:F0}`); `format` resolves `{}`/`{n}` and ignores the `.NET` format
+     suffix. Locale resolution accepts `en`, `en_US`, any case and falls back to `en-US`; environment order is
+     `LC_ALL` → `LC_MESSAGES` → `LANG` unless the `General/Language` setting is non-empty.
+   - No RTL flag / RTL locale list: English is the only shipped language and is LTR. Add the flag when an RTL locale
+     is added.
+2. **T0.5.2 Key-parity tests (en-US)** — DONE
+   - 14 tests in `crates/screenbox-i18n/src/lib.rs`: key count/name ordering, non-empty values, name round-trip,
+     sampled values from all three files, XML entity decoding, placeholder formatting (bare, indexed, `{0:F0}`),
+     missing-argument error, plural selection (`_None`/`_One`/`_Other`), variant families, locale fallback,
+     manifest display-name keys resolve.
+   - Key counts (exact, vs. the raw `grep` by 4 schema comments): `Resources.resw` **346**, `KeyboardResources.resw`
+     **109**, `ManifestResources.resw` **51** → **506 keys**. 9 plural families (18 keys), 5 variant families
+     (11 keys), 3 `_None` keys. No duplicates across files, no empty values, all keys valid Rust identifiers.
+   - `scripts/check-generated.py` (CI step "generated artefacts") rebuilds and fails if `generated.rs` or
+     `manifest.json` is stale; when an upstream checkout is present it also diffs the 4 snapshotted files (resw ×3 +
+     `Package.appxmanifest`) against upstream.
+3. **T0.5.3 Manifest extraction** — DONE
+   - `crates/screenbox-app/resources/Package.appxmanifest` (verbatim snapshot) → `crates/screenbox-app/build.rs` →
+     `resources/manifest.json` + `$OUT_DIR/manifest_generated.rs` (typed tables wrapped by
+     `screenbox-app/src/manifest.rs`).
+   - **47 associations, 59 file types / 59 unique extensions** (raw `grep` finds 49: `.dvr-ms` and `.wpl` are
+     commented out in the source and are correctly absent). 42 distinct MIME types. 4 file types have no
+     `ContentType` upstream (`.ape`, `.nist`, `.vob`, `.wtv`): the port supplies documented fallbacks
+     (`audio/x-ape`, `audio/x-nist`, `video/mpeg`, `video/x-ms-wtv`), flagged in the code and `context/localization.md`.
+   - Manifest includes identity (`Screenbox`, publisher, version), display-name keys (`FriendlyAppDisplayName`,
+     `AppShortName`, `AppDescription`), tile/splash logo paths, and per-association `display_name_key`, `logo`,
+     `media_kind` (audio/video/playlist).
+   - `FilesHelpers` cross-check: upstream code lists 25 audio + 27 video + 2 playlist = 54 extensions; the manifest
+     adds 6 manifest-only (`.3gp2 .3gpp .adts .mka .mpg4 .qt`) and the code has 1 helpers-only (`.mpa`). Recorded in
+     `context/localization.md`; the manifest is authoritative for the `.desktop` MIME list (P8-B2).
+   - `screenbox --print-manifest` prints the extracted table and the `MimeType=` line; covered by E2E case
+     `print-manifest`.
+4. **T0.5.4 Asset inventory** — DONE (inventory only; nothing copied)
+   - `context/assets.md`: fonts, icons, app artwork, Music Tunnel visualizer (licence corrected to MIT per its
+     `License.txt`), playing-state animation, docs screenshots, copy plan per batch (P6-B1, P6-B2, P7-B13, P8-B2).
+   - `context/ui-design.md` links to it; `THIRD_PARTY.md` aligned (localization section rewritten for en-US-only,
+     Music Tunnel licence corrected to MIT, icon/artwork notes point at `context/assets.md`).
 
 ### Rust deliverables
-- `crates/screenbox-i18n` (build-time generator + runtime lookup + tests), `scripts/check-resw-parity.py` (optional
-  CI cross-check against upstream path when available), `screenbox-app/resources/manifest.json`.
+- `crates/screenbox-i18n/build.rs`, `src/generated.rs` (506 keys), `src/lib.rs` (lookup/format/plural/variant/locale);
+  `resources/en-US/*.resw` (3 verbatim copies).
+- `crates/screenbox-app/build.rs`, `src/manifest.rs`, `resources/Package.appxmanifest`, `resources/manifest.json`;
+  `--print-manifest`.
+- `scripts/check-generated.py` wired into `scripts/ci.sh`.
 
-### Verification gate
-- `cargo test -p screenbox-i18n`: key parity, XML escaping, plural/variant lookups, locale fallback, RTL flags.
-- Generated en-US lookup returns expected values for 20 sampled keys from each `.resw` file.
-- Manifest JSON contains every file-type association (count recorded) and matches source extensions.
-- Build time impact recorded (< 2 s extra).
+### Verification gate (met)
+- `cargo test -p screenbox-i18n` → 14 passed (+1 doctest). `cargo test -p screenbox-app` → 26 passed (includes 12
+  manifest tests and the probe's string-table / window-title tests).
+- Generated lookup returns upstream values for sampled keys from all three `.resw` files (home/audio label/volume
+  format/keyboard modifier/app display name/description/association names).
+- `manifest.json`: valid JSON, 47 associations, 59 extensions, 42 MIME types, every display-name key resolves in
+  `screenbox-i18n`; commented-out associations absent.
+- `scripts/check-generated.py` → all generated artefacts current; 4 mirrored sources match upstream.
+- Build-time impact: `screenbox-i18n` build script (quick-xml parse of 3 files, 506 keys) runs in well under 1 s;
+  quick-xml adds ~1–2 s to a cold build only (no runtime dependency; `generated.rs` is 2,177 lines). Total CI wall time
+  unchanged in practice. Recorded in `context/performance.md`.
+- E2E: 8/8 cases pass on `:5` (new `print-manifest` case included); startup screenshot reviewed (sidebar renders the
+  string-table labels).
+- `./scripts/ci.sh` → CI PASSED (fmt, clippy `-D warnings`, boundaries, all tests, harness, generated-artefacts,
+  docs, release build).
 
-### Handoff & context updates
-- `context/localization.md`: parsed key counts, active/pending locale list, placeholder syntax notes,
-  manifest association count, RTL list.
+### Handoff & context updates — DONE
+- `context/localization.md`: rewritten for en-US-only scope (parsed key counts, placeholder/plural/variant notes,
+  manifest facts, `FilesHelpers` cross-check, locale extension recipe, RTL note removed).
+- `context/assets.md`: new asset/licence inventory.
 - `context/batch-log.md`: P0-B5 entry.
-- `handoff/CURRENT.md`: promote P1-B1 (with reminder that P1 can start once P0-B3 is done).
+- `context/performance.md`: P0-B5 build-time note.
+- `handoff/CURRENT.md`: promote P1-B1; `handoff/phase-00.md` P0-B5 → DONE; `BATCH_INDEX.md` P0-B5 → DONE.

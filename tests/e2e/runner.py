@@ -230,6 +230,36 @@ def builtin_cases() -> list[Case]:
             ],
             timeout=30,
         ),
+        Case(
+            name="print-manifest",
+            description="--print-manifest lists the manifest's file-type associations and a MimeType line.",
+            tags=["cli", "i18n"],
+            steps=[
+                {
+                    "run": {
+                        "args": ["--print-manifest"],
+                        "expect_exit": 0,
+                        # 47 associations / 59 extensions, and one association with its localized display name.
+                        "expect_stdout_contains": "47 associations, 59 extensions",
+                    }
+                },
+                {
+                    "run": {
+                        "args": ["--print-manifest"],
+                        "expect_exit": 0,
+                        "expect_stdout_contains": "MPEG-4 Video",
+                    }
+                },
+                {
+                    "run": {
+                        "args": ["--print-manifest"],
+                        "expect_exit": 0,
+                        "expect_stdout_contains": "MimeType=application/mxf;",
+                    }
+                },
+            ],
+            timeout=30,
+        ),
     ]
 
 

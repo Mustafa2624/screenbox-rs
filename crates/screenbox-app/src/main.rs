@@ -11,6 +11,7 @@
 
 mod cli;
 mod e2e;
+mod manifest;
 mod probe;
 
 fn main() -> std::process::ExitCode {
@@ -40,6 +41,10 @@ fn main() -> std::process::ExitCode {
         println!("{dirs}");
         return std::process::ExitCode::SUCCESS;
     }
+    if args.print_manifest {
+        print_manifest();
+        return std::process::ExitCode::SUCCESS;
+    }
 
     if let Err(err) = dirs.prepare() {
         eprintln!("screenbox: cannot create data directories: {err}");
@@ -67,4 +72,39 @@ fn main() -> std::process::ExitCode {
             std::process::ExitCode::FAILURE
         }
     }
+}
+
+/// Print the file-type associations extracted from the upstream manifest.
+///
+/// This is the human-readable form of `resources/manifest.json`; P8-B2 generates the `MimeType=` line of the desktop
+/// entry from the same data.
+fn print_manifest() {
+    println!(
+        "{} {} — {} associations, {} extensions",
+        screenbox_i18n::lookup(
+            screenbox_i18n::from_key_name(manifest::APP.short_name_key).expect("short name key")
+        ),
+        env!("CARGO_PKG_VERSION"),
+        manifest::ASSOCIATION_COUNT,
+        manifest::EXTENSION_COUNT,
+    );
+    println!();
+    for association in manifest::associations() {
+        let display = screenbox_i18n::from_key_name(association.display_name_key)
+            .map_or(association.display_name_key, screenbox_i18n::lookup);
+        let extensions: Vec<&str> = association
+            .file_types
+            .iter()
+            .map(|(extension, _)| *extension)
+            .collect();
+        println!(
+            "{:<20} {:<10} {:<34} {}",
+            association.name,
+            format!("{:?}", association.kind).to_lowercase(),
+            display,
+            extensions.join(" ")
+        );
+    }
+    println!();
+    println!("MimeType={};", manifest::mime_types().join(";"));
 }

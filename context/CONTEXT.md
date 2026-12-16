@@ -19,7 +19,8 @@ line references, measured numbers, pitfalls). Update it in the same change that 
 | `playback.md` | Playback contracts, libvlc loading/runtime facts, event/unit mappings, queue/coordinator behavior, output bridge, audio/cast/network protocols |
 | `persistence.md` | SQLite schema (exact tables/columns), cache-vs-durable rules, recovery/migration, settings key table, playlist/recent/progress semantics, thumbnail cache |
 | `ui-design.md` | Upstream pages/controls inventory, Fluent tokens/typography/icons (as extracted in P6-B1), route table, accelerator table, gesture mapping, player modes |
-| `localization.md` | `.resw` files/key counts, active vs pending locales, RTL languages, parsing/placeholder rules, manifest string associations |
+| `localization.md` | Scope: **English only**. `.resw` key counts (506), generated `screenbox-i18n` API, placeholder/plural/variant rules, manifest extraction (47 associations/59 extensions), `FilesHelpers` cross-check, extension recipe for a new language |
+| `assets.md` | Upstream asset/licence inventory (fonts, icons, artwork, visualizer), copy plan per batch |
 | `testing-and-input.md` | Environment tool inventory, input injection (XTEST), screenshots, fixtures, E2E scenario catalog, test suite inventory/commands |
 | `performance.md` | Budgets, measurement commands, baselines collected per batch |
 | `batch-log.md` | Append-only chronological log of completed batches with facts and evidence |
@@ -45,10 +46,13 @@ line references, measured numbers, pitfalls). Update it in the same change that 
 - Tests (`Screenbox.Core.Tests`): 40 classes / 47 files / 8,542 lines / **273 `[Test]` methods** (TUnit); can run
   unpackaged because Core isolates WinRT; fakes exist (`TestMediaPlayer`, `TestPlayerService`, `TestMetadataService`,
   `MemorySettingsStorage`).
-- Localization: 36 locale directories under `Screenbox/Strings/`; 7 pending excluded by csproj (`af-ZA da-DK fa-IR
-  no-NO sr-SP sv-SE ta-IN`) → 29 active locales incl. `en-US`. `en-US` key counts: `Resources.resw` 350 keys,
-  `KeyboardResources.resw` 113, `ManifestResources.resw` 55 (verified by counting `<data name=`; file line counts are
-  much larger). RTL locales among active: `ar-SA`, `he-IL` (plus pending `fa-IR`).
+- Localization: **English only** (scope decision 2026-12-16). Upstream has 36 locale dirs (29 active incl. `en-US`, RTL:
+  `ar-SA`, `he-IL`), but the port extracts and ships ONLY `en-US`: `Resources.resw` **346** keys, `KeyboardResources.resw`
+  **109**, `ManifestResources.resw` **51** = **506** (raw `<data name=` grep gives 350/113/55/518 because 4 schema
+  comments contain the pattern). The pipeline is locale-generic: a new language is `crates/screenbox-i18n/resources/
+  <locale>/*.resw` + rebuild. Manifest: **47** active `uap:FileTypeAssociation` (49 raw — `.dvr-ms`, `.wpl` commented
+  out), **59** extensions, 42 MIME types; `FilesHelpers` has 54 (manifest-only `.3gp2 .3gpp .adts .mka .mpg4 .qt`,
+  helpers-only `.mpa`). See `context/localization.md`.
 
 ### Architecture rules (upstream docs + ADRs)
 - Layers: Views (XAML) → ViewModels → Contexts/Services/Coordinators. Contexts are observable state holders;

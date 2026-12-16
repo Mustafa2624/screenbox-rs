@@ -2525,6 +2525,7 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "egui",
+ "quick-xml",
  "screenbox-core",
  "screenbox-db",
  "screenbox-i18n",
@@ -2557,6 +2558,7 @@ dependencies = [
 name = "screenbox-i18n"
 version = "0.1.0"
 dependencies = [
+ "quick-xml",
  "thiserror 2.0.21",
 ]
 

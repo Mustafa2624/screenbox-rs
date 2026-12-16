@@ -23,8 +23,8 @@
 4. **Low memory** — RSS/PSS budgets in `context/performance.md`; no per-frame allocations in steady playback; bounded
    thumbnail/art caches; virtualized collections; lazy metadata loading.
 5. **Full parity test suite** — all 273 upstream Core tests (40 classes) have Rust equivalents; every UI flow has a
-   scripted manual-input E2E scenario (input injection + screenshot evidence); accessibility/keyboard-only, RTL and
-   locale checks pass.
+   scripted manual-input E2E scenario (input injection + screenshot evidence); accessibility and keyboard-only checks
+   pass. RTL/locale checks are limited to English (see the localization scope decision).
 6. **Packagable on Linux** — builds with stable Rust, runs on Wayland and X11, installs with `.desktop` entries and
    file associations, MPRIS2 media controls, and an acceptable license (GPL-3.0, same as upstream).
 
@@ -40,7 +40,7 @@
 | App layer | 24 pages + 6 search pages (9,653 lines), 19 control pairs (6,535), 16 behaviors (1,598), 9 Flyouts/Dialogs, 7 styles (2,455), 7 commands, 8 converters |
 | Playback | LibVLCSharp + LibVLC.UWP 3.0.24 (`VlcMediaPlayer` 595 lines, `PlayQueueCoordinator` 1,072 lines, `PlayQueueBufferManager` 178 lines) |
 | Persistence | SQLite `screenbox.db`: 6 tables — cache: `library_folders`, `media_records`, `playback_progress`, `recent_entries`; durable: `playlists`, `playlist_items`; `PRAGMA user_version=1`; corrupt recovery |
-| Localization | `en-US` `.resw`: `Resources.resw` (1,204 lines), `KeyboardResources.resw` (555), `ManifestResources.resw` (320); 36 locale dirs, 7 pending excluded (`af-ZA da-DK fa-IR no-NO sr-SP sv-SE ta-IN`) → 29 active locales incl. en-US; RTL: `ar-SA`, `fa-IR`, `he-IL` |
+| Localization | **English only** (scope decision 2026-12-16). `en-US` `.resw`: `Resources.resw` (346 keys), `KeyboardResources.resw` (109), `ManifestResources.resw` (51) → **506 keys**. Upstream ships 36 locale dirs (7 pending) and the extraction pipeline is locale-generic, so adding a language is a data drop, not a code change |
 | Tests | 40 test classes, 273 `[Test]` methods (TUnit) in `Screenbox.Core.Tests`; unpackaged tests with fakes (`TestMediaPlayer`, `TestPlayerService`, `TestMetadataService`, `MemorySettingsStorage`) |
 | Docs | `docs/PROJECT_STRUCTURE.md`, `docs/RECENT_MEDIA_TRACKING.md`, ADR-0001…0005, `.github/instructions/*` |
 | License | GPL-3.0 |
@@ -126,7 +126,7 @@ observed by ViewModels; circular deps forbidden. 33 upstream message types map 1
 | 16 | Playback engine parity (VLC events, tracks, chapters, rates, delays, aspect, snapshot, frames, options) | `VlcMediaPlayer`, `VlcPlaybackItem`, `Vlc*TrackList`, `VlcChapterList`, `VlcDialogHandler`, `VlcArgumentHelper` | `screenbox-vlc` | P4-B1…B5 |
 | 17 | Media metadata & thumbnails, subtitle discovery/preference | `StorageMetadataService`, `VlcMetadataService`, `MediaThumbnailService`, `SubtitleService`, `FilesHelpers` | `screenbox-media` | P2-B2/B3/B4 |
 | 18 | SQLite caches, playlists, progress, recent, corruption recovery, legacy JSON import | `DatabaseService*.cs`, `CoreJsonContext` | `screenbox-db` | P3-B1/B2/B4 |
-| 19 | Localization (29 active locales) + RTL | `Strings/**`, ReswPlus generated strings | `screenbox-i18n` | P0-B5, P9-B4 |
+| 19 | Localization — **English only** (pipeline locale-generic) | `Strings/en-US/*.resw`, ReswPlus patterns | `screenbox-i18n` | P0-B5, P9-B4 |
 | 20 | System media controls (Windows SMTC → MPRIS2), display sleep prevention | `SystemMediaTransportControlsService`, `DisplayRequestTracker` | `screenbox-app::platform` | P8-B1 |
 | 21 | File associations, “open file location”, OS notifications, desktop integration | `FilesService`, `OpenInFileExplorerCommand`, `appxmanifest` | `screenbox-app::platform` | P8-B2 |
 | 22 | Visualizer / Lively Wallpaper background (platform substitute decision) | `LivelyWallpaperService`, `LivelyWebWallpaperPlayer`, `Assets/Visualizers/Music Tunnel`, `AudioVisualSelector` | `screenbox-app::visualizer` | P7-B13 |
@@ -200,7 +200,7 @@ mimalloc) based on RSS data, no GC pauses (native).
    Run the app under the X11/Xwayland backend (`WINIT_UNIX_BACKEND=x11`) so XTEST events land reliably; each UI
    batch defines concrete scenarios (key sequence → expected state/screenshot assertion).
 4. **Visual regression** — golden screenshots per page at fixed window sizes, light/dark, 100%/200% DPI,
-   LTR + one RTL locale; compare with pixel tolerance.
+   English only (LTR); compare with pixel tolerance.
 5. **Performance/memory harness** — `scripts/bench.py` samples `/proc/<pid>/status` (VmRSS/VmHWM), `smaps_rollup`
    (PSS), frame timings from app tracing, `perf stat`; baseline stored under `tests/baselines/`.
 
@@ -238,7 +238,7 @@ Player · `mpv` · GTK4 4.24, SDL2 2.32, Qt6 present. Missing: `xdotool`, `ydoto
 | Windows-only features (Lively, Xbox, WinRT tokens, SMTC) | Scope creep | Explicit Linux substitutes in P7-B13/P8; mark any unsupported as documented platform difference with approval |
 | UWP/WinRT file access model assumes sandbox tokens | Data-flow bugs | P2-B2 path-based model with XDG dirs; token column preserved for schema compatibility but Linux resolution is path-based |
 | Performance regressions across batches | Slow drift | Budgets + baseline harness from P0-B4; P9-B3 is a hard gate; CI scripts compare baselines |
-| Localization volume (3 `.resw`, 29 locales) | Missing strings / encoding bugs | P0-B5 generated compile-time key table + key-parity tests; RTL audit in P9-B4 |
+| Localization encoding/placeholder bugs (3 `.resw`, 506 en-US keys) | Missing strings / broken formatting | P0-B5 compile-time key enum + build-time parse (a malformed `.resw` fails the build) + placeholder/entity tests; `check-generated.py` catches drift |
 
 ---
 

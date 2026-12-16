@@ -55,7 +55,7 @@ Every batch: real core services in app path, ≥1 scripted injected-input E2E sc
 - **What:** Music landing/Songs/Albums/Artists pages, AlbumDetails/ArtistDetails headers/track lists/links, sort selectors
   (`Values/Songs|Albums/SortOrder`) persisted, unknown album/artist buckets, artwork cache.
 - **How:** tasks T7.4.1–T7.4.4; port music page VM tests; E2E `music_library` (counts/orderings/persistence/details/play/
-  enqueue, RTL header), goldens + artwork cache RSS stress.
+  enqueue, header layout), goldens + artwork cache RSS stress.
 - **Next:** after P7-B1 + P5-B3 → implement + E2E, update context, promote P7-B5.
 
 ## P7-B5 — Playlists pages & dialogs
@@ -99,10 +99,11 @@ Every batch: real core services in app path, ≥1 scripted injected-input E2E sc
 
 - **Status:** PENDING · **Plan:** ../plan/phase-07-pages-and-features.md#p7-b9---settings-page
 - **What:** Full Settings layout (General/Library/Player/Playback/Advanced sections, every control/binding/description,
-  relaunch flags), two-way context bindings with conversions/clamps, live theme/language/RTL, frame-capture folder &
+  relaunch flags), two-way context bindings with conversions/clamps, live theme (language picker hidden while only en-US
+ships), frame-capture folder &
   Lively path pickers, global args validation.
 - **How:** tasks T7.9.1–T7.9.4; port SettingsPageViewModel tests; exhaustive key→control test; E2E `settings_page` toggles/
-  theme/language(RTL)/steps/folder + restart persistence; section goldens light/dark/RTL.
+  theme/steps/folder + restart persistence; section goldens light/dark.
 - **Next:** after P7-B1 + P3-B3 → implement + E2E, finalize settings UI mapping in `context/persistence.md`, promote P7-B10.
 
 ## P7-B10 — Player page & playback surface

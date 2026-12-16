@@ -11,7 +11,7 @@ dependencies (`scripts/check-deps.sh`).
 
 | Batch | Name | Depends on | Status |
 |---|---|---|---|
-| P1-B1 | Domain models & enums | P0-B3 | PENDING |
+| P1-B1 | Domain models & enums | P0-B3 | IN_PROGRESS |
 | P1-B2 | Reactive state, collections & messaging | P1-B1 | PENDING |
 | P1-B3 | Service registry, lifecycle & diagnostics | P1-B2 | PENDING |
 
@@ -19,6 +19,7 @@ dependencies (`scripts/check-deps.sh`).
 
 ## P1-B1 — Domain models & enums
 
+- **Status:** IN_PROGRESS (started 2026-12-16)
 - **Depends on:** P0-B3
 - **Source map:** `Screenbox.Core/Models/**` (27 files: `MediaInfo`, `MusicInfo`, `VideoInfo`, `IMediaProperties`,
   `MediaMetadata`, `ChapterInfo`, `LanguageInfo`, `MusicLibrary`, `VideosLibrary`, `MediaPlaybackProgress`,

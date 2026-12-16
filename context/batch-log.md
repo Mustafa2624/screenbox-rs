@@ -311,7 +311,7 @@ Everything below was executed on 2026-12-16 against `target/release/screenbox`.
 scripts/make_fixtures.py      25 files / 9.4 MB from ffmpeg lavfi sources (no binaries in git)
 scripts/serve_fixtures.py     HTTP server with real byte-range support
 scripts/bench.py              /proc-based RSS/PSS/CPU/thread sampler + budget gate
-tests/e2e/runner.py           declarative E2E driver, 7 cases, JUnit output
+tests/e2e/runner.py           declarative E2E driver, 7 cases at P0-B4 (8 after P0-B5 added print-manifest), JUnit output
 tests/e2e/test_runner.py      20 harness unit tests (no display, no binary needed)
 tests/baselines/budgets.json  shipping budgets + separate harness regression guards
 crates/screenbox-app/src/{cli,e2e,probe}.rs   real window with SBX_E2E hooks
@@ -372,3 +372,108 @@ eframe/egui/wgpu/fonts are linked), first frame **137–455 ms**, probe idle RSS
   lower bound, not a target.
 - `scripts/screenshot.sh` is still Wayland-`grim`-only and unused by the harness; either retire it in P9-B2 or make it
   delegate to `screenshot_x11.py`.
+
+---
+
+## P0-B5 — Localization & manifest extraction pipeline
+
+**Date:** 2026-12-16 · **Status:** DONE · **Plan:** `plan/phase-00-foundation-and-harness.md#p0-b5`
+
+**Scope decision (user, this batch):** the port ships **English only**. No other language's `.resw` is extracted,
+validated or tested. The pipeline is locale-generic so a second language is a resource directory, not a code change —
+but every deliverable below is en-US.
+
+### What was done
+
+```
+crates/screenbox-i18n/resources/en-US/*.resw   3 verbatim upstream files (96,819 B)
+crates/screenbox-i18n/build.rs                 .resw -> src/generated.rs (quick-xml, build-dep only)
+crates/screenbox-i18n/src/generated.rs         506 keys, 2,177 lines, 62 KB, #[rustfmt::skip]
+crates/screenbox-i18n/src/lib.rs               lookup/format/plural/variant/locale + 14 tests
+crates/screenbox-app/resources/Package.appxmanifest   verbatim upstream manifest (30,035 B)
+crates/screenbox-app/build.rs                  manifest -> resources/manifest.json + typed Rust tables
+crates/screenbox-app/src/manifest.rs           typed wrapper + 12 tests; `--print-manifest`
+scripts/check-generated.py                     staleness + upstream-drift gate (wired into ci.sh)
+context/assets.md                              asset/licence inventory + per-batch copy plan
+```
+
+### Evidence
+
+| Check | Result |
+|---|---|
+| `cargo test -p screenbox-i18n` | **14 passed** + 1 doctest |
+| `cargo test -p screenbox-app` | **26 passed** (12 manifest + probe string-table/window-title tests) |
+| `python3 scripts/check-generated.py` | all generated artefacts current; 4 mirrored sources identical to upstream |
+| `screenbox --print-manifest` | 47 associations / 59 extensions / 42 MIME types; every display key resolves |
+| `runner.py run` on `:5` | **8/8 cases** (new `print-manifest` case) |
+| `./scripts/ci.sh` | **CI PASSED** (fmt, clippy `-D warnings`, boundaries, tests, harness, generated artefacts, docs, release build) |
+| Build-script cost | i18n rebuild **533 ms**, app rebuild incl. i18n **2,930 ms**, no-op **158 ms** |
+
+### Facts established (details in `context/localization.md`)
+
+- **506 en-US keys**: `Resources.resw` 346, `KeyboardResources.resw` 109, `ManifestResources.resw` 51. The raw
+  `<data name=` grep counts 350/113/55 = 518 because **4 matches are inside the `<xsd:schema>` comment block** — a
+  discrepancy that had been carried as "518 keys" since P0-B1.
+- 9 plural families (18 keys, 3 with a `_None` form), 5 variant families (11 keys). One `&amp;` entity in the whole
+  set (`AudioAndCaption` = "Audio & captions"), no newlines/tabs/backslashes/non-ASCII, longest value 150 chars, all
+  keys valid Rust identifiers.
+- **Manifest: 47 associations, 59 extensions** — the raw `grep` finds 49 because **`.dvr-ms` and `.wpl` are commented
+  out** in the source. 22 audio / 24 video / 1 playlist association; 26/31/2 extensions; 42 distinct MIME types.
+- 4 file types have **no `ContentType` upstream** (`.ape`, `.nist`, `.vob`, `.wtv`). Windows resolves those from the
+  registry; a `.desktop` file must name one, so the build supplies documented fallbacks and marks them as
+  not-upstream in the code.
+- `FilesHelpers` cross-check: 54 extensions in code vs 59 in the manifest → 6 manifest-only (`.3gp2 .3gpp .adts .mka
+  .mpg4 .qt`, openable but not library-indexed) and 1 helpers-only (`.mpa`, indexed but not double-clickable). No
+  media-kind disagreements on the 53 shared ones. Manifest is authoritative for opening/`.desktop`; `FilesHelpers`
+  for scanning. Recorded rather than merged.
+- **Music Tunnel is MIT, not GPL-3.0** — its own `License.txt` (© 2023 Dani John) is authoritative. `THIRD_PARTY.md`
+  corrected.
+
+### Three bugs the implementation found
+
+1. **`<Identity/>` and `<uap:SplashScreen/>` are self-closing.** The first parser pass only handled `Event::Start`, so
+   identity name/publisher/version came out empty and the splash path was dropped. Caught by reading the generated
+   JSON, not by a test — the fix went into the `Event::Empty` arm and tests now pin the identity.
+2. **`Box::leak` in an accessor.** The generated table first stored a slice of `GeneratedFileType` structs while the
+   runtime API exposed `(extension, mime)` tuples, so `associations()` had to reshape them. The first attempt
+   allocated per call; the second cached it in a `OnceLock` with `Box::leak` — still an unnecessary leak. Fixed at
+   the source: the generator now emits the tuple slices directly, `associations()` is an allocation-free
+   `map` over the static table, and a test asserts repeated calls hand out the same memory.
+3. **`cargo fmt` fought the generator.** `rustfmt.toml`'s `ignore` is nightly-only, so the generated file was
+   reformatted on every `cargo fmt` and regenerated on every build — an endless diff. `#[rustfmt::skip]` on the
+   module fixes it; `check-generated.py` verifies freshness instead of formatting.
+
+### Design notes
+
+- Generated code is committed, not written to `OUT_DIR`: 506 keys are reviewable in a diff and greppable. It is only
+  rewritten when the content changes, and CI fails if it is stale, so "committed" cannot mean "out of date".
+- Key enum is sorted by name, so the discriminant is the table index (O(1) lookup) and `from_key_name` binary-searches.
+- `lookup_in(locale, key)` falls back per key, which is what upstream's own build does (e.g. `ca-ES` has no
+  `KeyboardResources.resw`). A partially translated locale is therefore valid by construction.
+- The app actually uses the table: window title, sidebar labels and the search placeholder come from `Key`s, so
+  `screenbox-i18n` is in the binary rather than only in tests. `--print-manifest` renders association names through
+  `ManifestResources` keys.
+- No RTL flag, no pseudo-localisation, no locale switch UI: dead code and untestable paths while one LTR language
+  ships. The language picker is specified as hidden until `SUPPORTED_LOCALES` has a second entry (P7-B9).
+
+### Licence audit failure fixed (pre-existing, surfaced here)
+
+`cargo deny check` was **red on `main`** and nobody knew: P0-B4 made `default_fonts` mandatory (without it egui renders
+empty boxes) which pulls in `epaint_default_fonts`, whose licence expression is
+`(MIT OR Apache-2.0) AND OFL-1.1 AND Ubuntu-font-1.0` — two font licences absent from the allow-list. `scripts/ci.sh`
+never ran `cargo deny`, only the GitHub workflow did, so the local gate stayed green. Fixed by:
+
+- `deny.toml`: `exceptions = [{ crate = "epaint_default_fonts", allow = ["OFL-1.1", "Ubuntu-font-1.0"] }]` — scoped to
+  that one crate so no ordinary dependency can use a font licence by accident.
+- `scripts/ci.sh`: a `cargo deny` step (skipped with a visible notice when the binary is absent, so a bare runner
+  still passes). The local gate now matches the workflow.
+- `THIRD_PARTY.md`: a section listing the bundled fonts and their licences, with the P10-B1 packaging obligation to
+  ship the licence texts.
+
+### Follow-ups / next
+
+- **P1-B1** (next): domain models & enums.
+- P2-B2 uses `manifest::kind_for_extension` + the `FilesHelpers` list; P8-B2 generates `MimeType=` from
+  `manifest.json`; P6-B1/P8-B2/P7-B13 copy assets per `context/assets.md`.
+- Downstream plans were rewritten to drop RTL/pseudo-locale/multi-language acceptance criteria (phase 06, 07, 09 and
+  their handoffs) so no later batch is scheduled work the scope does not include.

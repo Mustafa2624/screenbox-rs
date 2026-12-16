@@ -14,18 +14,39 @@ Everything in this file is copied or derived from the upstream Screenbox reposit
 The `.ufo` sources under `assets/fonts/` are the generation inputs and are **not** copied into this port; only the
 compiled `.ttf` outputs are needed at runtime.
 
+## Fonts bundled by the UI toolkit
+
+`eframe` is built with `default_fonts` (mandatory — without it egui has no glyph atlas and every character renders as
+an empty box; see `context/batch-log.md` P0-B4). That pulls in `epaint_default_fonts` 0.38.1, which embeds:
+
+| Font | Licence |
+|---|---|
+| Hack Regular | MIT OR Apache-2.0 |
+| Noto Emoji Regular | SIL Open Font License 1.1 (`OFL.txt` in the crate) |
+| Ubuntu Light | Ubuntu Font Licence 1.0 (`UFL.txt` in the crate) |
+| egui icon font / emoji icon font | MIT (`emoji-icon-font-mit-license.txt` in the crate) |
+
+Both font licences permit embedding the font data in a program and redistributing it with that program, which is all
+the port does (the fonts are linked in as byte arrays and never modified). `deny.toml` allows `OFL-1.1` and
+`Ubuntu-font-1.0` **only** for `epaint_default_fonts`, so no other dependency can use those licences by accident. The
+full licence texts ship inside the crate and are reproduced in a source distribution of this port; a binary-only
+release must include them (P10-B1 packaging step).
+
 ## Visualizer — "Music Tunnel"
 
 | File | Notes |
 |---|---|
-| `index.html`, `styles/style.css`, `js/script.js` | Project code, GPL-3.0. |
+| `index.html`, `styles/style.css`, `js/script.js` | Music Tunnel by Rocksdanister — **MIT** (© 2023 Dani John), per the bundled `License.txt`. |
+| `shaders/tunnel.frag` | Music Tunnel / **MIT**; shader after Inigo Quilez "Deform - square tunnel" (MIT). |
 | `js/three.min.js` | three.js — MIT. |
 | `js/jquery.min.js` | jQuery — MIT. |
 | `js/dat.gui.min.js` | dat.GUI — Apache-2.0. |
 | `js/color-thief.umd.js` | Color Thief — MIT. |
-| `shaders/tunnel.frag` | Project shader, GPL-3.0. |
-| `media/background.jpg`, `preview.gif`, `thumbnail.jpg` | Project artwork, GPL-3.0. |
-| `License.txt`, `LivelyInfo.json`, `LivelyProperties.json` | Lively Wallpaper packaging metadata; retained for attribution. |
+| `media/background.jpg`, `preview.gif`, `thumbnail.jpg` | Music Tunnel artwork — MIT. |
+| `License.txt`, `LivelyInfo.json`, `LivelyProperties.json` | Lively Wallpaper packaging metadata and the MIT attribution text; retained for attribution. |
+
+The whole visualizer directory is MIT, not GPL-3.0: the bundled `License.txt` is authoritative. (An earlier draft of
+this table marked the project files GPL-3.0; corrected in P0-B5 from `License.txt`.)
 
 Decision (ADR-R7): the visualizer is reimplemented as a native wgpu renderer in `screenbox-app::visualizer` rather
 than hosting a WebKitGTK web view. The shader and colour-extraction logic are ported; the JavaScript libraries are
@@ -34,13 +55,18 @@ than hosting a WebKitGTK web view. The shader and colour-extraction logic are po
 ## Icons and images
 
 `assets/images/` and `Screenbox/Assets/` contain application artwork and documentation screenshots. These are part of
-the GPL-3.0 project and are carried over as-is where the port needs them.
+the GPL-3.0 project and are carried over as-is where the port needs them. The full per-file inventory (fonts, 50
+association icons, app artwork variants, the playing-state Lottie animation, docs screenshots), sizes, licences and
+the batch that copies each item is `context/assets.md`. No asset is copied into the Rust workspace in P0-B5.
 
 ## Localization
 
-`.resw` resource files under `Screenbox/Strings/` are extracted at build time by `screenbox-i18n` (P0-B5). Translations
-are contributed upstream via Crowdin; the port keeps the same locale set (29 active locales of 36 directories) and the
-same English fallback. No translation text is modified by the port.
+Only the English (`en-US`) `.resw` resources under `Screenbox/Strings/en-US/` are used, snapshotted verbatim into
+`crates/screenbox-i18n/resources/en-US/` and extracted at build time by `screenbox-i18n` (P0-B5). **English is the only
+language the port ships** (scope decision 2026-12-16); no other locale's text is extracted, modified or validated.
+The generator is locale-generic, so upstream translations can be added later as resource directories. No string text
+is modified by the port. `crates/screenbox-app/resources/Package.appxmanifest` is a verbatim snapshot of upstream
+`Screenbox/Package.appxmanifest` (GPL-3.0) used to derive the file associations; it is not shipped in the binary.
 
 ## Runtime libraries (not bundled)
 

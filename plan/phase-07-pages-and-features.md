@@ -8,7 +8,7 @@ screenshots.
 
 **Phase exit criteria:** every page in the parity matrix renders with real data and every documented command works;
 all page-focused upstream ViewModel tests pass; the full E2E scenario catalog (happy paths + keyboard-only paths) is
-green; visual goldens exist for every page at default & compact sizes, light/dark, one RTL locale.
+green; visual goldens exist for every page at default & compact sizes, light/dark (English only — no RTL locale).
 
 **Batch rules:** every UI batch must (a) wire its page to the real core services (no fake data in the app path),
 (b) add at least one scripted input-injection scenario under `tests/e2e/` with deterministic fixtures, (c) add
@@ -179,7 +179,7 @@ playback or large lists, (e) update handoff/context before DONE.
    parameter passing; unknown album/artist edge cases.
 4. **T7.4.4 Tests & E2E** — port music page VM tests; E2E `music_library`: seeded tagged fixtures (various artists,
    unknown album/artist, multi-disc?), verify counts/ordering, switch sort orders and restart to confirm persistence,
-   open album/artist details via injected clicks, play/shuffle, enqueue, goldens incl. RTL header behavior.
+   open album/artist details via injected clicks, play/shuffle, enqueue, goldens for the header layout.
 
 ### Rust deliverables
 - `crates/screenbox-app/src/pages/music/*` (music_page, songs, albums, artists, album_details, artist_details),
@@ -362,15 +362,17 @@ playback or large lists, (e) update handoff/context before DONE.
    indicators, expander/advanced sections, reset/feedback links? (audit); settings search? (if upstream has none, skip).
 2. **T7.9.2 Bind to settings contexts** — each control two-way binds to its `SettingsContext` key with exact
    conversion (enum mappings from P3-B3, clamp rules e.g. volume max, step ranges); live effects where upstream applies
-   immediately (theme, language→i18n switch + RTL layout update, captions visibility, etc.); relaunch-required prompt/
+   immediately (theme, captions visibility, etc.); relaunch-required prompt/
    InfoBar where applicable; folder picker for frame capture folder + revert-to-default; Lively path picker/validator;
    advanced mode toggle reveals advanced items; global arguments validation/apply.
-3. **T7.9.3 Language & theme controls** — language ComboBox lists locales (native names from resources or
-   `CultureInfo` equivalents), applies immediately with `screenbox-i18n`; theme combo (Light/Dark/System).
+3. **T7.9.3 Language & theme controls** — theme combo (Light/Dark/System) always. The language control is **hidden
+   while only `en-US` ships** (a one-entry picker is noise); `screenbox-i18n::SUPPORTED_LOCALES` drives it, so it
+   appears automatically when a second `resources/<locale>/` directory is added. No language switch/RTL E2E is
+   required in this phase.
 4. **T7.9.4 Tests & E2E** — port SettingsPageViewModel tests; exhaustive binding test (each descriptor → control
    exists & default displayed); E2E `settings_page`: open Settings via sidebar, scroll sections, toggle ShowRecent,
-   change theme, change language (to e.g. de-DE and ar-SA RTL), adjust volume/repeat defaults, change seek steps, set
-   frame capture folder, restart and verify persistence; screenshots of every section light/dark + RTL.
+   change theme, adjust volume/repeat defaults, change seek steps, set frame capture folder, restart and verify
+   persistence; screenshots of every section light/dark.
 
 ### Rust deliverables
 - `crates/screenbox-app/src/pages/settings.rs` (+ section widgets), scenarios + goldens.

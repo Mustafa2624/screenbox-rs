@@ -121,6 +121,27 @@ Instrument note: `bench.py` samples `/proc/<pid>/status` VmRSS/VmHWM/Threads, `/
 `/proc/<pid>/stat` CPU; `--check` compares against `tests/baselines/budgets.json` and exits non-zero on a breach (proven by a
 deliberate 100 MB / 70 MB breach and a CPU breach during P0-B4).
 
+### P0-B5 build-time impact (measured 2026-12-16)
+
+The i18n generator runs as a build script, so its cost is per build where its inputs change, never at runtime. The
+binary gains one `&'static str` per UI string used and no new runtime dependency: `quick-xml` is a **build-dependency
+only** for both `screenbox-i18n` and `screenbox-app` (`cargo tree -e normal -i quick-xml` shows no edge from either;
+the `quick-xml` that does appear in `screenbox-app`'s normal tree comes from `wayland-scanner` via winit, i.e. it was
+already there). The generated `Key` lookup is a slice index.
+
+| Measurement | Result |
+|---|---|
+| `screenbox-i18n` build script re-run (parse 3 `.resw`, 506 keys, write 62 KB `generated.rs`) + lib rebuild | **533 ms** |
+| `screenbox-app` build script re-run + full app rebuild (incl. i18n) | **2,930 ms** |
+| No-op incremental `cargo build -p screenbox-i18n` | **158 ms** |
+| Generated artefacts | `generated.rs` 2,177 lines / 61.8 KB; `manifest.json` 21.5 KB |
+| Release binary | **15,263,416 B** (15.3 MB) vs 15,172,536 B at P0-B4 → **+88.9 KB**, which covers the 506-key string table, the manifest tables and the probe's new string-table calls |
+
+The P0-B5 gate was < 2 s extra; the generator itself is well under 1 s. The 2.9 s app figure is dominated by
+recompiling `screenbox-app` (egui/wgpu dependents), not by parsing. A cold build pays the one-time compile of
+`quick-xml` (~1–2 s). `scripts/check-generated.py` adds one forced rebuild of the two crates to CI (the step runs
+about 4 s total) and fails if either committed file would change.
+
 ## 4. Design rules behind the budgets
 
 Canonical media entities in a slot store (`Arc`/id) with thin container wrappers; bounded LRU image/texture cache keyed

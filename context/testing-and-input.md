@@ -208,7 +208,8 @@ Planned/required scenarios (created batch-by-batch): `shell_startup` (P7-B1), `h
 (P7-B3), `music_library` (P7-B4), `playlists_crud` (P7-B5), `search_flow` (P7-B6), `network_stream` (P7-B7),
 `play_queue` (P7-B8), `settings_page` (P7-B9), `player_core` (P7-B10), `player_controls` (P7-B11), `player_actions`
 (P7-B12), `visualizer` (P7-B13), `mpris_control` (P8-B1), `file_activation` (P8-B2), `network_page` (P8-B3),
-`cast_ui` (P8-B4); plus P9-B2 keyboard-only/mouse-only journeys, RTL/DPI/compact-width/empty/error states.
+`cast_ui` (P8-B4); plus P9-B2 keyboard-only/mouse-only journeys, DPI/compact-width/empty/error states. English only
+(no RTL locale screenshots) per the localization scope decision.
 
 ## 5. Tooling & commands
 
