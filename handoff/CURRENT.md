@@ -4,153 +4,152 @@
 **Project:** Screenbox → Linux (Rust) port, workspace `/home/zain/Projects/screenbox-rs`
 **Reference source:** `/home/zain/Projects/screenbox` @ `e267e222` (GPL-3.0, read-only)
 **Knowledge graph:** `/home/zain/Projects/screenbox/graphify-out/` (8,784 nodes, 22,318 edges, 308 communities)
-**Active batch:** **P1-B2 — Reactive state, collections & messaging** (`IN_PROGRESS`)
-**Plan:** `plan/phase-01-core-runtime.md#p1-b2---reactive-state-collections--messaging`
-**Previous batches:** Phase 0 complete — P0-B1…P0-B5 all DONE; **P1-B1 DONE** (2026-12-16)
+**Active batch:** **P1-B3 — Service registry, lifecycle & diagnostics** (`IN_PROGRESS`)
+**Plan:** `plan/phase-01-core-runtime.md#p1-b3---service-registry-lifecycle--diagnostics`
+**Previous batches:** Phase 0 complete — P0-B1…P0-B5 all DONE; P1-B1 DONE; **P1-B2 DONE** (2026-12-16)
 
 ---
 
 ## 1. What is being done
 
-Port the reactive runtime that everything above the domain layer is written against:
+Port the runtime plumbing that turns the P1-B1/P1-B2 vocabulary into a running core:
 
-- an observable state primitive matching CommunityToolkit.Mvvm `ObservableRecipient` + `[ObservableProperty]` +
-  `[NotifyPropertyChangedFor]` + `[NotifyPropertyChangedRecipients]` (setter returns whether it changed, no-op sets
-  do not notify, property-changed listeners, optional broadcast onto the message bus);
-- the 12 Contexts (`Player`, `PlayQueue`, `Library`, `Playlists`, `Recent`, `Cast`, `Window`, plus 4 settings
-  contexts) with **exact upstream property lists and defaults** — state containers only, no coordinator logic;
-- a cancellable timer primitive (`DispatcherTimer` equivalent: one-shot, repeating, pause/resume/cancel) driven by a
-  clock so tests are deterministic;
-- `BulkObservableCollection<T>` semantics: batch add/remove/reset with one reset notification, plus the range change
-  events (insert / remove / move / replace / reset) a virtualized UI needs;
-- a typed message broker (broadcast, value-changed old/new, request→oneshot reply, async request, "suspending"
-  collection of tasks to await on shutdown, recipient registration with automatic cleanup) and **all** message types
-  under `Screenbox.Core/Messages/` with exact payloads;
-- the `Dispatcher` abstraction: **synchronous closures only** (ADR-0003 equivalent), a `TestDispatcher` for tests, and
-  the winit proxy later in P7-B1.
+- **Registration graph** — an explicit `AppServices` builder replacing
+  `ServiceHelpers.PopulateCoreServices` (no runtime reflection): the 31 ViewModel constructors (3 of them
+  singletons), the 12 Contexts (singletons), 4 Coordinators + buffer manager + progress tracker (singletons), 17
+  services (singletons) and 4 factories. Traits + `Arc<dyn Trait>` (or generic wiring), constructor injection
+  only, **no global service locator**.
+- **Lifecycle & shutdown** — startup order (DB init → settings load → playback services → contexts → coordinators
+  start → background library/playlist/recent loads), graceful shutdown via the `SuspendingMessage` task
+  collection (flush playback progress, recent, playlists, DB WAL checkpoint), re-entrancy-safe dispose order,
+  cancellation tokens for background jobs.
+- **Logging, tracing & diagnostics** — local `tracing` setup (structured logs, file/stdio sinks; telemetry
+  **off by default** per upstream `PRIVACY.md`), E2E marker support (`SBX_E2E` log lines — see P0-B4 contract),
+  a panic hook that logs and flushes, no silent `catch {}` swallowing.
+- **Error model** — crate-level `thiserror` error enums at service boundaries, UI-friendly messages via resource
+  keys (`IStringKey` equivalent in `screenbox-i18n`, English only), VLC-style critical errors mapped to Linux
+  equivalents (`CriticalErrorMessage`).
+- **Tests** — port `Screenbox.Core.Tests/Services/ServiceHelpersTests.cs` so the full registration graph resolves
+  with fakes; probe that the app binary starts a headless "services ready" path under the E2E env and exits cleanly.
 
-No coordinator behaviour, no UI, no I/O. The Contexts are written by coordinators in P4-B6/P5-B1/P5-B2; this batch
-only makes the containers and the plumbing they write through.
+Also in this batch's scope (deferred here from P1-B2):
+
+- Flip `cargo::unused_dependencies` from `allow` to `warn` in the workspace `Cargo.toml` (the rationale comment
+  says "flip in P1-B3"; `screenbox-core`'s `tracing` dep gets its real initialization here).
+- `tracing` initialization lives here; the dependency is already in `crates/screenbox-core/Cargo.toml`.
+
+No UI, no libvlc, no SQLite I/O (the DB layer is P3-B1 — the lifecycle calls into a trait, tested with a fake).
 
 ## 2. How it is being done
 
-### Tasks (T1.2.1 – T1.2.5, full text in the plan file)
+### Tasks (T1.3.1 – T1.3.5, full text in the plan file)
 
-1. **State primitives (`screenbox-core::state`).** `Observable<T>` / notification model; Context structs; timers.
-   Port the property/default tables from `Screenbox.Core/Contexts/**` including `Contexts/Settings/*.cs` — the
-   defaults are already inventoried in `context/persistence.md` §2 (e.g. `PlayerAutoResizeOption` default is
-   `Never`, volume 100, desktop gesture defaults).
-2. **Collections.** `BulkObservableCollection<T>` + range change events. Read
-   `Screenbox.Core/Helpers/BulkObservableCollection.cs` and `Screenbox.Core.Tests/Helpers/BulkObservableCollectionTests.cs`
-   first; behavior must match the tests, not just the class. Groups (`ObservableAlbumGroup` etc.) stay in P2-B5.
-3. **Messaging (`screenbox-core::messaging` + `messages/`).** Broker + every message type. The plan lists 33 names
-   from memory; **audit `Screenbox.Core/Messages/` yourself** — there are exactly **33 files** on disk (see list
-   below), and P1-B1 already found that plan guesses can be wrong (`SearchSuggestionType` has no `History`).
-   Record the final inventory table (message, payload fields, broadcast vs request, reply type) in
-   `context/architecture.md`.
-4. **Dispatcher.** Sync-only closure queue; `TestDispatcher` with deterministic ordering (including nested
-   invokes); never an async closure in the API.
-5. **Tests.** Port `BulkObservableCollectionTests`, `DispatcherQueueTests`, `RecentContextTests` basics and the
-   settings-context tests that need no storage backend; add broker tests (request/reply, collection responses,
-   unsubscribe/cleanup) and a non-brittle stress check (event/dispatch throughput logged, not asserted on wall time
-   in CI).
+1. **Registration graph (T1.3.1).** Mirror `ServiceHelpers.PopulateCoreServices` as an explicit builder in
+   `crates/screenbox-core/src/runtime/registry.rs`. Counts from the upstream audit: 31 ViewModel constructors
+   (transient except `CommonViewModel`, `PlaybackSessionViewModel`, `VolumeViewModel` singleton), 12 Contexts
+   singleton, 4 Coordinators + buffer manager + progress tracker singleton, 17 services singleton, 4 factories.
+   Keep interface/impl separation (`Arc<dyn Trait>` or generic wiring) and constructor injection only.
+2. **Lifecycle & shutdown (T1.3.2).** `runtime/lifecycle.rs`: startup sequence and shutdown that drains the
+   `SuspendingMessage` task list (P1-B2's `SuspendingMessage::add_task`), in a fixed order, re-entrancy-safe.
+   Background jobs get `CancellationToken`s (`screenbox_core::helpers::CancellationToken`, already ported).
+3. **Logging, tracing & diagnostics (T1.3.3).** Inspect upstream `Microsoft.Extensions.Logging` + Sentry usage
+   (`Screenbox/Services/SentryTelemetryService.cs`, `ITelemetryService.cs`) and `PRIVACY.md`; record the
+   observation in `context/batch-log.md`. Implement local `tracing` setup (file/stdio sinks, opt-in telemetry off
+   by default), keep `SBX_E2E` markers working exactly as the P0-B4 harness expects, add a panic hook that logs and
+   flushes.
+4. **Error model (T1.3.4).** `runtime/errors.rs` with `thiserror` enums at service boundaries; `IStringKey`
+   equivalent (resource keys, English only) in `screenbox-i18n`; map VLC-style critical errors.
+5. **Port ServiceHelpersTests (T1.3.5).** Assert the full graph resolves with fakes, singletons share identity,
+   transients do not.
 
-### What already exists to build on (from P1-B1)
+### What already exists to build on (from P1-B2)
 
-- `crates/screenbox-core/src/enums/` — 16 enums with `as_i32`/`from_i32` (`RecentItemKind`, `NotificationKind`,
-  `NotificationLevel`, `SearchSuggestionType`, `PlaybackActionKind`, `TrackNavigationDirection`, …). Messages that
-  carry an enum use these.
-- `crates/screenbox-core/src/time/` — `TimeSpan` (see `time/span.rs` and `time/date_time.rs`); `DateTimeOffset`.
-- `crates/screenbox-core/src/models/` — `MediaInfo`/`MusicInfo`/`VideoInfo`/`MediaMetadata`/`ChapterInfo`/
-  `LanguageInfo` (media.rs), `MusicLibrary`/`VideosLibrary` (library.rs), `QueueOrigin`/`QueueSession`/`QueueSlot`/
-  `MediaSlot`/`ShuffleBackup`/`PlaybackNavigationResult`/`SessionId` (queue.rs), all persistence DTOs (`dto.rs`),
-  `SearchResult`/`SearchSuggestion`/`SearchSuggestionData` (search.rs), `PositionChangedResult`/`Renderer`/
-  `PlaylistThumbnailItem` (misc.rs).
-- `crates/screenbox-core/src/state/mod.rs`, `messages/mod.rs`, `testing/mod.rs` are still **placeholder modules**;
-  `lib.rs` already declares `state`, `messages`, `testing`, `helpers`, `services`, `coordinators`, … so no new
-  `pub mod` lines are needed unless you add a module (`messaging`, `collections`, `dispatch` inside existing dirs or
-  new ones — keep `lib.rs` tidy).
-- `crates/screenbox-core/Cargo.toml` deps: `serde`, `thiserror`, `tracing`, `uuid`; dev: `serde_json`. No tokio or
-  async runtime yet — do not add one for this batch unless a task truly needs it; timers can be a `Clock` trait
-  plus a deterministic fake in tests.
+- `crates/screenbox-core/src/state/contexts.rs` — all 12 Contexts (singletons in this batch's graph; they are
+  `Rc`-free plain structs, so the registry will hold them as `Arc<Mutex<…>>` or make the graph own them on the
+  UI thread — decide and document). `SettingsStorage`/`SettingsStorageExt` are object-safe and `MemorySettingsStorage`
+  is available from `screenbox_core::testing`.
+- `crates/screenbox-core/src/messaging/mod.rs` — `MessageBus` (thread-confined `Rc`), `MessageSender`,
+  `Subscription`, `ReplySlot`. `SuspendingMessage` (`messages/suspending.rs`) already collects
+  `SuspendingTask(Box<dyn FnOnce() + Send>)`.
+- `crates/screenbox-core/src/dispatch.rs` — `Dispatcher` trait + `QueueDispatcher`, `ThreadDispatcher`,
+  `InlineDispatcher`, `ClosedDispatcher`, `TestDispatcher`.
+- `crates/screenbox-core/src/helpers/cancellation.rs` — `CancellationToken`.
+- `crates/screenbox-core/src/messages/*` — 34 messages incl. `CriticalErrorMessage`, `NotificationMessage`
+  (`NotificationLevel::Error` etc.), `SuspendingMessage`.
+- `crates/screenbox-core/src/testing/mod.rs` — `TestClock`, `TestDispatcher`, `MemorySettingsStorage`.
+- `crates/screenbox-core/src/lib.rs` declares `coordinators`, `media_source`, `playback`, `services` (all still
+  placeholder modules) but **not** `runtime` — add `pub mod runtime;` with this batch. `tracing` is already a
+  dependency of `screenbox-core` and currently unused (that is why `cargo::unused_dependencies` is `allow`).
+- `screenbox-app` exists (P0-B4 window + `SBX_E2E` markers in `crates/screenbox-app/src/{cli,e2e,probe}.rs`).
+  See `tests/e2e/runner.py` and `tests/baselines/budgets.json` — **do not modify** them.
 
 ### Constraints & decisions already made (do not re-litigate)
 
 - Licence GPL-3.0-only. `screenbox-core` depends on **no** workspace crate and must not use `unsafe`
-  (`scripts/check-deps.sh`). Std + external crates only.
-- **Localisation is English only**; no user-facing text in `screenbox-core` (keys live in `screenbox-i18n`). Context
-  defaults that are strings are raw values (e.g. empty language `""`), not localized labels.
+  (`scripts/check-deps.sh`). Only `screenbox-app` depends on `screenbox-ui`/`screenbox-vlc`; only
+  `screenbox-vlc` may use `unsafe`/`libloading`; `screenbox-i18n` depends on no workspace crate.
+- **Localisation is English only**; no user-facing text in `screenbox-core` (keys live in `screenbox-i18n`).
+  Keep message *keys* structured for later languages.
 - CI must pass with no libvlc installed; unit tests use fakes from `screenbox-core::testing`.
 - Do **not** modify the P0-B4 harness (`tests/e2e/runner.py`, `budgets.json`, `SBX_E2E` contract).
-- `cargo::unused_dependencies` is still `allow` **on purpose** — flipping it to `warn` in P1-B1 produced 5
-  premature warnings (`screenbox-core`'s `tracing` is unused until P1-B3; `screenbox-app` does not reference
-  db/media/ui/vlc yet). Flip it in **P1-B3**, not here (comment in workspace `Cargo.toml`).
+- **`cargo::unused_dependencies` flips to `warn` in P1-B3** (was `allow`; rationale comment in workspace
+  `Cargo.toml`).
+- No tokio/async runtime in `screenbox-core`; background work is thread + `Dispatcher` + `CancellationToken`.
 - Commit signing is unavailable: write the message to a file, then `git -c commit.gpgsign=false commit -F <file>`.
   Path deps carry `version = "0.1.0"`; new deps must be in `deny.toml`'s licence allow-list.
+- User's "End Note" in `plan/phase-0{1,2,3}*.md`: when phase 1 is complete, move to phase 2 **without asking**.
 
 ### Practical commands
 
 ```bash
 cd /home/zain/Projects/screenbox-rs
 cargo test -p screenbox-core --lib        # fast inner loop
-cargo clippy -p screenbox-core --all-targets --all-features -- -D warnings
+cargo test -p screenbox-core              # lib + integration tests (collections, json_parity, state_and_messaging)
+cargo clippy --workspace --all-targets --all-features -- -D warnings
 RUSTDOCFLAGS='-D warnings' cargo doc -p screenbox-core --no-deps
 ./scripts/check-deps.sh
-./scripts/ci.sh                           # full gate (fmt, clippy, deps, tests, deny, docs, release)
+./scripts/ci.sh                           # full gate (fmt, clippy, deps, tests, deny, harness self-check, docs, release)
 ./scripts/ci.sh --quick                   # skip docs + release while iterating
 ```
 
 ## 3. What should be done next
 
-1. **Audit upstream state & messaging surface.** Read, in this order:
-   - `Screenbox.Core/Contexts/*.cs` (7 files) + `Contexts/Settings/*.cs` (5 files) — list every property, its type,
-     default, and whether it is `[ObservableProperty]`; note any property whose setter has side effects.
-   - `Screenbox.Core/Helpers/BulkObservableCollection.cs` (and its tests), `CollectionExtensions.cs`,
-     `DispatcherQueueExtensions.cs`, `MessengerExtensions.cs` (messenger semantics in use: what is broadcast, what
-     is a request, what is awaited).
-   - `Screenbox.Core/Messages/*.cs` — all 33 files. For each: payload fields (nullable?), whether it is a
-     `RequestMessage<T>` / `ValueChangedMessage<T>`, and the reply type.
-   - `Screenbox.Core.Tests/Helpers/{BulkObservableCollectionTests,DispatcherQueueTests}.cs`,
-     `Screenbox.Core.Tests/Contexts/*Tests.cs` (find them: `find Screenbox.Core.Tests -name '*Context*Tests.cs'`).
-2. **Design the primitives before writing them.** Suggested layout (adjust if discovery says otherwise):
-   - `state/observable.rs` — `Observable<T>` with change listeners and a change-event struct; or a small
-     `ObservableProperty<T>` type with `get`/`set`; decide whether Contexts are plain structs with explicit
-     `set_*` methods (single-writer, no hidden interior mutability) or hold `Observable<T>` fields. ADR-R4 says
-     "single-writer Contexts"; keep the write API visible.
-   - `state/contexts/` — one file per context or grouped by phase; **all 12** upstream contexts exist as types even
-     if their storage wiring waits for P3-B3 (settings contexts: typed accessors + defaults only).
-   - `state/timer.rs` — `Timer`/`TimerHandle` + `Clock` trait; `TestClock` in `testing/`.
-   - `collections.rs` — `BulkObservableCollection<T>` + `CollectionChange` enum (range insert/remove/move/replace/
-     reset). Keep the change type UI-agnostic; the UI layer maps it to egui in P6.
-   - `messaging.rs` — `MessageBus` with typed registration; decide recipient lifetime handling (upstream uses
-     `WeakReferenceMessenger`; Rust has no weak refs to closures — use registration tokens/handles and document the
-     cleanup rule, with tests for drop/unsubscribe).
-   - `messages/` — the 33 message types; keep names 1:1 (drop the `Message` suffix? no — keep upstream names
-     mapped 1:1, e.g. `PlayMediaMessage`, so the port is greppable against upstream).
-3. **Port tests as you go**, not at the end. `cargo test -p screenbox-core` after each module; record discoveries
-   (message inventory table, exact default values, collection edge cases) in `context/architecture.md` and the
-   P1-B2 entry in `context/batch-log.md`.
-4. **Resolve any plan-vs-source mismatch in favour of source** and write the correction into the batch log (P1-B1
-   set the precedent for `SearchSuggestionType`).
-5. `cargo test -p screenbox-core`, `./scripts/check-deps.sh`, `RUSTDOCFLAGS='-D warnings' cargo doc -p
-   screenbox-core --no-deps`, `cargo deny check`, then `./scripts/ci.sh` to green.
-6. Flip P1-B2 → DONE in `BATCH_INDEX.md`, `plan/phase-01-core-runtime.md`, `handoff/phase-01.md`; fill the P1-B2
-   section in `handoff/phase-01.md`; promote **P1-B3** in `handoff/CURRENT.md`; append the P1-B2 entry to
-   `context/batch-log.md`; commit with a `P1-B2: …` message via message file.
+1. **Audit upstream for P1-B3.** Read, in this order:
+   - `Screenbox.Core/Common/ServiceHelpers.cs` — exact registration list, lifetimes, constructor deps;
+   - `Screenbox.Core.Tests/Services/ServiceHelpersTests.cs` — what resolving with fakes asserts;
+   - `Screenbox.Core/Helpers/{DefaultLogging,SystemInformation}.cs` — logging shape;
+   - `Screenbox/Services/{ITelemetryService,SentryTelemetryService}.cs` + `PRIVACY.md` — telemetry policy;
+   - `Screenbox.Core/Common/{IContentFrame,IDialog,IPropertiesDialog,IStringKey,NavigationMetadata}.cs` —
+     interface shapes to mirror;
+   - `crates/screenbox-app/src/{cli,e2e,probe}.rs` — current `SBX_E2E` markers and startup path.
+2. **Design the registry before writing it.** Decide (and record in `context/architecture.md`) how the 12 Contexts
+   (UI-thread-confined `&mut self` writers, `Rc<MessageBus>`) are held by a registry that also holds `Send + Sync`
+   services. Likely: `Arc<AppServices>` of `Send + Sync` service/factory singletons + a UI-thread `Contexts`
+   bundle created/destroyed on that thread; no global locator — the graph is passed by `Arc`/refs.
+3. **Implement** `runtime/{mod,registry,lifecycle,errors}.rs`, the `tracing` setup module (file/stdio sink, panic
+   hook, `SBX_E2E`-compatible log lines), an `app` wiring stub, and the `ServiceHelpersTests` equivalent.
+4. **Flip `cargo::unused_dependencies` to `warn`** and clean up whatever it surfaces.
+5. **Docs:** registry table (service → trait → impl crate), startup/shutdown sequence in
+   `context/architecture.md`; `context/batch-log.md` P1-B3 entry incl. upstream Sentry/privacy observation;
+   `handoff/phase-01.md` P1-B3 section; flip P1-B3 → DONE and **promote P2-B1** in `handoff/CURRENT.md` (phase 2
+   begins without asking — End Note).
+6. **Verify:** `cargo test -p screenbox-core`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`,
+   `RUSTDOCFLAGS='-D warnings' cargo doc -p screenbox-core --no-deps`, `./scripts/check-deps.sh`,
+   `cargo deny check`, headless "services ready" `SBX_E2E` run, then `./scripts/ci.sh`; commit `P1-B3: …`.
 
 ## 4. Environment gotchas (all verified)
 
 - Commits: `git -c commit.gpgsign=false commit -F <msg-file>`; avoid inline heredoc backticks in zsh.
 - Headless display: `./scripts/headless_x.sh start 5 1280x720` → `DISPLAY=:5`; E2E:
   `python3 tests/e2e/runner.py run` (not in `ci.sh`; never run it while a release build is replacing the binary).
-  P1-B2 has **no** E2E/UI work — the harness contract must stay untouched.
-- `tests/fixtures/` and `tests/e2e/out/` are git-ignored; P1-B1 put its golden JSON fixtures under
-  `crates/screenbox-core/tests/fixtures/json/` (tracked) — do the same for any new test data.
+- `tests/fixtures/` and `tests/e2e/out/` are git-ignored; tracked test data goes under `crates/.../tests/fixtures/`.
 - `scripts/ci.sh` runs fmt, clippy `-D warnings`, check-deps, `cargo test --workspace`, `cargo deny`, harness
-  self-check, `check-generated.py`, docs (`-D warnings`) and the release build. Rustdoc `-D warnings` caught two
-  redundant explicit links at the end of P1-B1 — run the doc step before declaring green, don't rely on
-  `--quick`.
+  self-check, `check-generated.py`, docs (`-D warnings`) and the release build. Run the doc step (`--quick` skips
+  it) — redundant explicit rustdoc links fail `-D warnings`.
 - Toolchain: rustc/cargo 1.100.1, clippy 0.1.100, rustfmt 1.11.0, cargo-nextest, cargo-deny 0.22.3,
   cargo-llvm-cov. No sudo, no `xdotool`/`xwininfo`/`Xvfb`; `import`/ImageMagick capture is broken — use
   `scripts/screenshot_x11.py`.
 - `cargo fmt --all` **after** any manual Python edit of `.rs` files; CI's first step is `cargo fmt --check`.
+- `cargo clippy` rejects `field_reassign_with_default` in tests (use struct update syntax), `redundant_closure`
+  (`Arc::ptr_eq` not `|a, b| Arc::ptr_eq(a, b)`), `items_after_test_module` (keep `impl` blocks before `mod tests`),
+  and `type_complexity` (type-alias listener tuples).

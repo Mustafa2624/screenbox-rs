@@ -40,6 +40,12 @@ impl TimeSpan {
     pub const MIN: Self = Self { ticks: i64::MIN };
     /// The largest representable interval (`TimeSpan.MaxValue`).
     pub const MAX: Self = Self { ticks: i64::MAX };
+    /// The "never expires" interval (`System.Threading.Timeout.InfiniteTimeSpan`), -1 ms.
+    ///
+    /// Timers treat it as "run once, never reschedule"; the OSD uses it as "keep showing until replaced".
+    pub const INFINITE: Self = Self {
+        ticks: -TICKS_PER_MILLISECOND,
+    };
 
     /// Wraps a raw tick count (100 ns units).
     #[must_use]
@@ -159,6 +165,12 @@ impl TimeSpan {
     #[must_use]
     pub const fn is_zero(self) -> bool {
         self.ticks == 0
+    }
+
+    /// True when this is [`Self::INFINITE`], the `Timeout.InfiniteTimeSpan` sentinel.
+    #[must_use]
+    pub const fn is_infinite(self) -> bool {
+        self.ticks == -TICKS_PER_MILLISECOND
     }
 
     /// True when the interval is negative.

@@ -584,3 +584,160 @@ Cargo.toml, crates/screenbox-core/Cargo.toml               + serde, serde_json, 
 - P3-B2 uses the DTOs as-is; the SQL binder maps `SqlValue` → rusqlite and `*_ticks` ↔ `TimeSpan`/`DateTimeOffset`.
 - P3-B5 replaces `SearchSuggestionData`'s placeholders with the real entities; P4-B2 keys the buffer by `QueueSlot`
   identity; P4-B4 fills `Renderer` from the libvlc discoverer; P5-B3 instantiates the generic models.
+
+---
+
+## P1-B2 — Reactive state, collections & messaging
+
+- **Date:** 2026-12-16
+- **Status:** DONE
+- **Plan:** `plan/phase-01-core-runtime.md#p1-b2---reactive-state-collections--messaging`
+- **Objective:** port the reactive runtime every later batch is written against — observable state primitives, the
+  12 Contexts with exact properties and defaults, clock-driven timers, `BulkObservableCollection<T>` semantics and
+  range change events, a typed message broker with all message types, a sync-only `Dispatcher`, deterministic test
+  doubles, and the ported upstream tests.
+
+### What was done
+
+```
+crates/screenbox-core/src/state/{mod,property,contexts,timer}.rs
+                                                    Property<T>, ContextNotifier, 12 contexts, settings storage/cache/
+                                                    settings_context! macro, Clock/SystemClock/TimerQueue/Timer
+crates/screenbox-core/src/collections.rs            ObservableCollection, BulkObservableCollection, CollectionChange,
+                                                    DeferredScope, sync_items{,_by}, clear_items, ObservableList
+crates/screenbox-core/src/messaging/mod.rs          MessageBus, Subscription, MessageSender, ReplySlot<T>,
+                                                    PropertyChangedMessage<T>, AsyncRequestMessage trait
+crates/screenbox-core/src/messages/{mod,value,request,dialog,notification,plain,suspending}.rs
+                                                    34 message types (33 source files) + SettingChangedMessage<C,T>
+crates/screenbox-core/src/dispatch.rs               Dispatcher trait + Queue/Thread/Inline/Closed dispatchers
+crates/screenbox-core/src/helpers/cancellation.rs   CancellationToken
+crates/screenbox-core/src/testing/mod.rs            TestClock, TestDispatcher, MemorySettingsStorage
+crates/screenbox-core/tests/collections.rs          32 tests (13 BulkObservableCollection + 17 CollectionExtensions
+                                                    + 2 change-event)
+crates/screenbox-core/tests/state_and_messaging.rs  19 tests (SettingsContextTests, RecentContextTests, contexts,
+                                                    broker lifetime, P1-B2 stress check)
+```
+
+- **Observable state:** `Property<T>` owns value + local `(SubscriptionId, FnMut(&old, &new))` listeners; `set`
+  checks equality first and returns `false` without notifying. Contexts are plain structs where writes take
+  `&mut self` (single writer, ADR-R4), reads return `&T`/`T`, and every property has an `on_x_changed` listener slot.
+  `ContextNotifier` carries a monotonic `ContextId` and an optional `Rc<MessageBus>`; a context with no bus still
+  notifies local listeners, and a context outliving its bus is a no-op on the dead bus (tested).
+- **12 contexts**, exact upstream property/default tables (incl. 5/4/6/21 settings properties): `PlayerContext<P>`,
+  `LibraryContext<S,A,R,V>`, `PlaylistsContext<P>`, `PlayQueueContext<S>`, `RecentContext<I>` (`MAX_RECENT_ITEMS =
+  100`), `CastContext<W>`, `WindowContext`, and `General/Library/Playback/PlayerSettingsContext`.
+  `PlayQueueContext.items` and `PlaylistsContext.playlists` expose the collections for in-place mutation
+  (`items_mut()`, `items()`, `replace_items`).
+- **Settings:** object-safe `SettingsStorage` (`Box<dyn Any + Send + Sync>` store) + blanket `SettingsStorageExt`
+  with typed `get_value`/`set_value` returning the default on a missing **or mistyped** key. `SettingsCache` caches
+  by key with the enum cached as the enum, storage written as `i32`; an invalid stored enum integer reads as the
+  default. Write order: cache-hit-and-equal → `false` (no write, no notification); otherwise cache, storage,
+  local listener, `PropertyChangedMessage<T>`, `SettingChangedMessage<Self,T>`. First write reads the previous
+  value from storage (`T::default()` when absent) and always writes and notifies. `settings_context!` generates the
+  typed accessors from one `Field: Type => { key, default, get, set }` table per context (dispatch through the
+  `SettingKind` trait, not `as`).
+- **Timers:** `TimerQueue::with_now(Box<dyn Fn() -> u128>)` owns all timers; `poll`/`poll_until` fire due timers in
+  `(deadline, creation order)`; repeating re-arms at `deadline + interval`; `INFINITE`/zero/negative never arm;
+  callback may arm/stop/debounce others; dropping the last `Timer` handle unregisters (weak registry); `clone_handle()`
+  for self-referential callbacks; `debounce(cb, delay, restart)`.
+- **Collections:** `ObservableCollection<T>` (one event per mutation; `Insert`/`Remove`/`Replace`/`Move`/`Reset`;
+  `Reset` raises `Count`, `Item[]`, then `Reset`); `BulkObservableCollection<T>` derefs to it and adds
+  `add_range`/`remove_range`/`remove_range_by`/`replace_all` with upstream's single-Reset rules and nested
+  `defer_notifications` (outermost drop emits one `Reset` only if something changed). `sync_items`/`sync_items_by`
+  reproduce `CollectionExtensions.SyncItems` event-for-event (never `Move`; comparer variants exist because
+  `Arc<S>` compares by value while upstream's `IndexOf` compares references).
+- **Messaging:** thread-confined `MessageBus` (`Rc<RefCell<Registry>>`), `subscribe::<T>(FnMut(&mut T))` returns a
+  RAII `Subscription`; `broadcast` calls handlers of the exact type in registration order and returns the count.
+  Handlers may subscribe/unsubscribe; same-registration re-entry panics (documented + tested); a panicking handler
+  propagates but leaves the bus usable; `MessageSender` holds a `Weak` and no-ops on a dropped bus. `ReplySlot<T>`
+  is the only `Send` piece (`Arc<Mutex>` + `Condvar`) — request messages carry it; `claim` then `reply` from another
+  thread; `AsyncRequestMessage` trait exposes `claim`/`reply`/`slot`. `SuspendingMessage` collects
+  `SuspendingTask(Box<dyn FnOnce() + Send>)`.
+- **Dispatcher:** `Dispatcher` trait (`try_enqueue`, `has_thread_access`, `try_execute_or_enqueue`) with
+  `QueueDispatcher` (FIFO drain), `ThreadDispatcher::new(ui_thread_id, post)` + `DispatcherGuard`,
+  `InlineDispatcher`, `ClosedDispatcher`, `TestDispatcher`. Sync closures only — no `Future`/async entry point
+  anywhere in the API (the API-level form of upstream ADR-0003).
+- **Testing doubles:** `TestClock` (advanceable `Rc<Cell<u128>>`, `queue()`, `advance_and_poll`), `TestDispatcher`
+  (`run_pending` runs nested FIFO, `run_next`, `clear`, `detached()` for background-thread modelling),
+  `MemorySettingsStorage` (clone-shared, typed reads, mistyped key → default).
+- **Enums:** three WinRT enums added in `enums/system.rs` (`ElementTheme`, `MediaPlaybackAutoRepeatMode`,
+  `NavigationViewDisplayMode`, registered in the contiguity test); `PersistedEnum` trait in `enums/mod.rs`;
+  `TimeSpan::INFINITE` + `is_infinite()`; `QueueSession<S>: Clone` (shares slot handles); `Size` in `models/misc.rs`.
+
+### Evidence
+
+| Check | Result |
+|---|---|
+| `cargo test -p screenbox-core` | **221 tests** (161 lib + 32 collections + 9 JSON + 19 state/messaging) + 3 doc tests, 0 failed |
+| `cargo clippy --workspace --all-targets --all-features -- -D warnings` | clean |
+| `RUSTDOCFLAGS='-D warnings' cargo doc -p screenbox-core --no-deps` | clean |
+| `./scripts/check-deps.sh` | boundaries respected (`screenbox-core` still depends on no workspace crate and has no `unsafe`) |
+| `cargo deny check` | ok |
+| Stress check (`--test state_and_messaging stress -- --nocapture`) | **100 000 collection events + 10 000 broadcasts in 18.4 ms (167 ns/event)** — gate ≤ 100 ms, logged not asserted in CI |
+| `./scripts/ci.sh` | CI PASSED |
+
+Ported upstream tests: all **13** `BulkObservableCollectionTests`, the **17** non-group `CollectionExtensionsTests`
+(`SyncObservableGroups` stays in P2-B5 with the grouping types), **6** `SettingsContextTests` equivalents, **2**
+`RecentContextTests` equivalents. Three upstream tests are structurally unportable (they pass the collection itself
+or a read-only wrapper over it as the `ReplaceAll`/`AddRange` argument, which Rust's borrow rules reject); a
+filtered-copy test pins the same collect-before-mutate behaviour. `DispatcherQueueTests` has no upstream file (only
+`DispatcherQueueTestHelper.cs`, a WinRT queue bootstrap); ordering/nesting tests live in `testing` and
+`dispatch.rs` instead.
+
+### Plan-vs-source corrections
+
+1. **Message count: 33 files, 34 message types.** `QueuePlaybackStateChangedMessage.cs` declares
+   `QueuePlaybackStateChangedMessage`, `QueuePlaybackStateRequestMessage` and the `QueuePlaybackState` record.
+   `SettingChangedMessage<TContext, TValue>` is upstream's own file/type (the plan did not list it); no extra
+   message was invented.
+2. **The plan said "timers … (tokio time in tests)".** No tokio: an `Rc<Cell<u128>>` clock in `testing/` is
+   deterministic, and `screenbox-core` still has no async runtime.
+3. **`PlayerContext`/window/cast property discovery** matched the plan; `PlayQueueContext`'s collections are mutated
+   in place rather than replaced, so they are exposed by `&mut` rather than a cloned snapshot.
+4. **Library context is generic** (`LibraryContext<S,A,R,V>`) because `MusicLibrary`/`VideosLibrary` are (P1-B1);
+   P5-B3 instantiates with its real handles.
+
+### Facts established
+
+- Message inventory table (all 34 types, files/kinds/payloads/reply types) and API summary are in
+  `context/architecture.md` under "State, collections, messaging, dispatcher & timers".
+- Settings write order and the `GetCore`/`SetCore` first-write semantics are pinned by
+  `tests/state_and_messaging.rs` (including: a mistyped stored value reads as default and an equal write leaves the
+  mistyped value in place; an enum setting caches as the enum, so an int read of the same key misses the cache).
+- The first write's previous value is read from storage (`T::default()` when absent) and the first write always
+  notifies even when equal to the default — unlike a warm-cache equal write which is a no-op.
+- Collection event expectations pinned: SyncItems removes non-contiguous items from the back in order
+  `[4, 2, 1]`, inserts at the middle with one `Insert`, replaces as `Remove@i` + `Insert@i`, moves to front as
+  `Remove@last` + `Insert@0` (never `Move`), a `None` item removes at its index, an empty reference on a bulk
+  collection emits one `Reset`, and clearing emits one `Reset` with `Count`/`Item[]`.
+- `BulkObservableCollection::remove_range` removes **all** occurrences; `add_range` with one item outside a defer
+  emits `Insert`; `replace_all` always emits `Reset`; an empty `clear` emits nothing.
+- `ObservableCollection::move_item(from, to)` returns `false` on out-of-range or `from == to`; `remove_at` /
+  `replace` return `None` out of range rather than panicking.
+
+### Design notes
+
+- **Message bus is thread-confined by design.** Payloads are view-model types that are not `Send`; making the bus
+  `Send` would have forced every message payload to be thread-safe for no benefit. Background threads never touch
+  the bus directly: they enqueue a sync closure on the `Dispatcher`, which runs on the UI thread and broadcasts.
+  `ReplySlot<T>` is separate and is `Send` when the reply is, so a background requester can block on a UI answer.
+- **`Property<T>` is a cell, not a hidden global observer.** Contexts own their state as plain fields and call the
+  notifier only on actual changes, so the broadcast site is greppable. The generated `[ObservableProperty]` pattern
+  maps to an explicit setter; `settings_context!` keeps the 36 settings one-liners in tables.
+- **`sync_items_by` comparer variants** were needed because the queue stores `Arc<S>` handles and upstream compares
+  slot identity; `Arc::eq` compares values, so the port exposes a predicate-taking variant for the queue and keeps
+  the plain `PartialEq` variant for the rest.
+- **`BulkObservableCollection` derefs rather than reimplementing** the single-item API; `DeferredScope` is generic
+  over an `EndDefer` trait so nested scopes over a `&mut` parent compile with `?Sized` targets.
+- **Timer registry holds `Weak<RefCell<TimerShared>>`** so a dropped `Timer` handle disarms immediately even
+  without a `stop()`; the queue only ever holds the callback while firing, which is what allows a callback to
+  arm/stop/debounce other timers.
+
+### Follow-ups / next
+
+- **P1-B3** (next): service registry, lifecycle & diagnostics; flip `cargo::unused_dependencies` to `warn`; the
+  `tracing` initialization that `screenbox-core` already depends on lands there.
+- P2-B5: `ObservableGroup`/`ObservableAlbumGroup`/`ObservableArtistGroup`/`ObservableMediaGroup` +
+  `SyncObservableGroups` (the change-event interface is ready).
+- P3-B3: JSON/backing settings store implementing `SettingsStorage`; P4/P5 coordinators write through these
+  contexts; P6 maps `CollectionChange<T>` to egui.

@@ -253,3 +253,6 @@ playlists/recent/progress services tests green; search tests + benchmark green.
 ### Handoff & context updates
 - `context/batch-log.md`: P3-B5 entry (matching semantics documented).
 - `handoff/phase-03.md`: phase complete; `handoff/CURRENT.md`: promote P4-B1.
+
+### End Note
+- Move to the next phase when phase 3 is compeleted. You don't need to ask to move to nth phase.

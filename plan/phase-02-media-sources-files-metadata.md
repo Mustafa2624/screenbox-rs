@@ -233,3 +233,6 @@ Linux path/XDG behavior verified; helper test classes from upstream pass; no Win
 ### Handoff & context updates
 - `context/batch-log.md`: P2-B5 entry; context/playback.md gets argument parsing rules.
 - `handoff/phase-02.md`: phase complete; `handoff/CURRENT.md`: promote P3-B1.
+
+### End Note
+- Move to the next phase when phase 2 is compeleted. You don't need to ask to move to nth phase.

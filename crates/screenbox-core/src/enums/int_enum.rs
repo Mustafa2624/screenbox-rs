@@ -91,6 +91,16 @@ macro_rules! csharp_enum {
             }
         }
 
+        impl $crate::enums::PersistedEnum for $name {
+            fn to_i32(self) -> i32 {
+                self.as_i32()
+            }
+
+            fn from_i32(value: i32) -> Option<Self> {
+                Self::from_i32(value)
+            }
+        }
+
         impl std::fmt::Display for $name {
             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 f.write_str(self.as_str())

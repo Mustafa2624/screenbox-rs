@@ -393,6 +393,20 @@ pub struct QueueSession<S: QueueSlot> {
     neighboring_files_query: Option<Arc<dyn NeighboringFilesQuery>>,
 }
 
+impl<S: QueueSlot> Clone for QueueSession<S> {
+    /// Shares the slot handles; the session-scoped state is copied.
+    fn clone(&self) -> Self {
+        Self {
+            items: self.items.clone(),
+            current_index: self.current_index,
+            shuffle_mode: self.shuffle_mode,
+            session_id: self.session_id,
+            shuffle_backup: self.shuffle_backup.clone(),
+            neighboring_files_query: self.neighboring_files_query.clone(),
+        }
+    }
+}
+
 impl<S: QueueSlot> QueueSession<S> {
     /// Builds a session from slots, inheriting session-scoped state from `reference`
     /// (`QueueSession(IReadOnlyList<QueueItemViewModel>, reference)`).

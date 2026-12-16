@@ -15,6 +15,10 @@
 //! Enums are grouped by the part of the app that owns them rather than one file each; the grouping mirrors how the
 //! values are used together. The 15 upstream `Enums/*.cs` files declare 16 enums because `SettingsOptions.cs`
 //! holds two.
+//!
+//! `system` holds three enums that upstream takes from WinRT instead of declaring: `ElementTheme`,
+//! `MediaPlaybackAutoRepeatMode` and `NavigationViewDisplayMode`. They are settings values and message payloads, so
+//! the port needs them with their exact WinRT numeric values.
 
 mod int_enum;
 
@@ -24,6 +28,7 @@ mod playback;
 mod recent;
 mod search;
 mod sort;
+mod system;
 mod ui;
 
 pub use media::{MediaPlaybackType, MediaProperty};
@@ -34,7 +39,21 @@ pub use playback::{
 pub use recent::RecentItemKind;
 pub use search::SearchSuggestionType;
 pub use sort::{AlbumSortOrder, SongSortOrder};
+pub use system::{ElementTheme, MediaPlaybackAutoRepeatMode, NavigationViewDisplayMode};
 pub use ui::{PlayerAutoResizeOption, PlayerVisibilityState, VideoUpscaleOption, WindowViewMode};
+
+/// An enum whose values are stored as integers.
+///
+/// Settings (`SettingsContextBase.Set<TEnum>`) and SQLite columns both store enums as `int`, so both need the same
+/// two conversions. Declaring them as a trait lets the settings cache and the future SQL binder be written once
+/// instead of per enum; the `csharp_enum!` macro implements it for every ported enum.
+pub trait PersistedEnum: Copy + std::default::Default + std::fmt::Debug + PartialEq + 'static {
+    /// The persisted integer value.
+    fn to_i32(self) -> i32;
+
+    /// Decodes a persisted integer; `None` when it is not a member.
+    fn from_i32(value: i32) -> Option<Self>;
+}
 
 #[cfg(test)]
 mod tests {
@@ -138,6 +157,17 @@ mod tests {
             WindowViewMode::ALL,
             WindowViewMode::as_i32,
             WindowViewMode::from_i32,
+        );
+        check(ElementTheme::ALL, ElementTheme::as_i32, ElementTheme::from_i32);
+        check(
+            MediaPlaybackAutoRepeatMode::ALL,
+            MediaPlaybackAutoRepeatMode::as_i32,
+            MediaPlaybackAutoRepeatMode::from_i32,
+        );
+        check(
+            NavigationViewDisplayMode::ALL,
+            NavigationViewDisplayMode::as_i32,
+            NavigationViewDisplayMode::from_i32,
         );
     }
 

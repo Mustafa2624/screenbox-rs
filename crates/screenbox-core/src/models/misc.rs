@@ -10,6 +10,59 @@ use std::sync::Arc;
 use crate::models::library::Located;
 use crate::time::TimeSpan;
 
+/// A width/height pair (`Windows.Foundation.Size`).
+///
+/// Both fields are `f64` because the only values that matter are the ones the aspect-ratio picker builds:
+/// `(0, 0)` means "fit the video as-is", `(NaN, NaN)` means "fill the window", and anything else is a crop box in
+/// pixels. `NaN` therefore has to survive as a real value here — [`PartialEq`] is derived, so `Size { NaN, NaN }` is
+/// never *equal* to itself (as in C#), and code comparing sizes must use [`Size::is_fill`] / [`Size::is_fit`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Size {
+    /// Width in pixels, or `0`/`NaN` for the two sentinel sizes.
+    pub width: f64,
+    /// Height in pixels, or `0`/`NaN` for the two sentinel sizes.
+    pub height: f64,
+}
+
+impl Size {
+    /// The "fit" sentinel, `new Size(0, 0)`.
+    pub const FIT: Self = Self {
+        width: 0.0,
+        height: 0.0,
+    };
+
+    /// The "fill" sentinel, `new Size(double.NaN, double.NaN)`.
+    pub const FILL: Self = Self {
+        width: f64::NAN,
+        height: f64::NAN,
+    };
+
+    /// Creates a size from its parts (`new Size(width, height)`).
+    #[must_use]
+    pub const fn new(width: f64, height: f64) -> Self {
+        Self { width, height }
+    }
+
+    /// True for [`Self::FIT`] (`width == 0 && height == 0`), which is also `Size`'s C# default value.
+    #[must_use]
+    pub fn is_fit(self) -> bool {
+        self.width == 0.0 && self.height == 0.0
+    }
+
+    /// True when either dimension is `NaN` (`double.IsNaN(width) || double.IsNaN(height)`).
+    #[must_use]
+    pub fn is_fill(self) -> bool {
+        self.width.is_nan() || self.height.is_nan()
+    }
+}
+
+impl Default for Size {
+    /// `default(Size)` is `(0, 0)`, the fit sentinel.
+    fn default() -> Self {
+        Self::FIT
+    }
+}
+
 /// The outcome of a seek (`PositionChangedResult`, a `readonly record struct`).
 ///
 /// `original_position` is the position the seek started from, so the caller can compute a delta after a

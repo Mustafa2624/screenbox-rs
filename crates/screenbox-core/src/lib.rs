@@ -9,11 +9,14 @@
 
 #![forbid(unsafe_code)]
 
+pub mod collections;
 pub mod coordinators;
+pub mod dispatch;
 pub mod enums;
 pub mod helpers;
 pub mod media_source;
 pub mod messages;
+pub mod messaging;
 pub mod models;
 pub mod playback;
 pub mod services;

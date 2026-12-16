@@ -37,7 +37,7 @@ pub use dto::{
 };
 pub use library::{Located, MusicLibrary, VideosLibrary};
 pub use media::{ChapterInfo, LanguageInfo, MediaInfo, MediaMetadata, MediaProperties, MusicInfo, VideoInfo};
-pub use misc::{PlaylistThumbnailItem, PositionChangedResult, Renderer};
+pub use misc::{PlaylistThumbnailItem, PositionChangedResult, Renderer, Size};
 pub use queue::{
     MediaSlot, NeighboringFilesQuery, PlaybackNavigationResult, QueueOrigin, QueueSession, QueueSlot,
     SessionId, ShuffleBackup, normalize_location,

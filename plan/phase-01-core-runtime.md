@@ -12,8 +12,8 @@ dependencies (`scripts/check-deps.sh`).
 | Batch | Name | Depends on | Status |
 |---|---|---|---|
 | P1-B1 | Domain models & enums | P0-B3 | DONE |
-| P1-B2 | Reactive state, collections & messaging | P1-B1 | IN_PROGRESS |
-| P1-B3 | Service registry, lifecycle & diagnostics | P1-B2 | PENDING |
+| P1-B2 | Reactive state, collections & messaging | P1-B1 | DONE |
+| P1-B3 | Service registry, lifecycle & diagnostics | P1-B2 | IN_PROGRESS |
 
 ---
 
@@ -75,6 +75,7 @@ dependencies (`scripts/check-deps.sh`).
 
 ## P1-B2 — Reactive state, collections & messaging
 
+- **Status:** DONE (2026-12-16)
 - **Depends on:** P1-B1
 - **Source map:** `Screenbox.Core/Contexts/**` (12 files), `Screenbox.Core/Helpers/BulkObservableCollection.cs`,
   `Observed*`/`Observable*` helpers, `CollectionExtensions.cs`, `MessengerExtensions.cs`,
@@ -186,3 +187,6 @@ dependencies (`scripts/check-deps.sh`).
 - `context/batch-log.md`: P1-B3 entry including upstream Sentry/privacy observation.
 - `handoff/phase-01.md`: phase complete; `handoff/CURRENT.md`: promote P2-B1 (or P3-B1 in parallel if preferred;
   keep P2-B1 first per critical path).
+
+### End Note
+- Move to the next phase when phase 1 is compeleted. You don't need to ask to move to 2nd phase.
