@@ -1,0 +1,7 @@
+# Spell-check configuration (cargo install typos-cli).
+[files]
+extend-exclude = ["spikes/", "graphify-out/", "target/"]
+
+[default.extend-words]
+# Domain vocabulary that is not in the dictionary.
+ba = "ba"

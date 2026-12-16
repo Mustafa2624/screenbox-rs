@@ -1,0 +1,27 @@
+[package]
+name = "screenbox-app"
+description = "Application binary: composition root, pages, player surface and platform integration"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+screenbox-core.workspace = true
+screenbox-media.workspace = true
+screenbox-db.workspace = true
+screenbox-vlc.workspace = true
+screenbox-ui.workspace = true
+screenbox-i18n.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[[bin]]
+name = "screenbox"
+path = "src/main.rs"

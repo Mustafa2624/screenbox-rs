@@ -1,0 +1,15 @@
+/target
+**/*.rs.bk
+*.pdb
+
+# Local harness output (spike screenshots, metrics, E2E artifacts)
+/spikes/*/app.log
+/spikes/*/metrics.txt
+/spikes/*/frames.txt
+/tests/e2e/out/
+
+# Editor/OS noise
+.DS_Store
+.idea/
+.vscode/
+*.swp

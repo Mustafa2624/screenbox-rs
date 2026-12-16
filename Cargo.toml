@@ -1,0 +1,72 @@
+# Screenbox for Linux — Rust workspace
+#
+# Port of huynhsontung/Screenbox (UWP/C#/WinUI 3) to Linux/Rust with the same design,
+# performance and memory behaviour. See PLAN.md, BATCH_INDEX.md and plan/.
+#
+# Architecture rules enforced by scripts/check-deps.sh:
+#   - screenbox-vlc is the only crate allowed to touch libvlc / FFI
+#   - screenbox-core depends on no UI, DB, VLC or OS-integration crate
+#   - screenbox-ui depends on no DB/VLC crate
+[workspace]
+resolver = "3"
+members = [
+    "crates/screenbox-core",
+    "crates/screenbox-media",
+    "crates/screenbox-db",
+    "crates/screenbox-vlc",
+    "crates/screenbox-ui",
+    "crates/screenbox-i18n",
+    "crates/screenbox-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "GPL-3.0-only"
+repository = "https://github.com/huynhsontung/Screenbox"
+authors = ["Screenbox contributors"]
+
+[workspace.dependencies]
+# Internal crates (path deps keep versioning in one place).
+screenbox-core = { path = "crates/screenbox-core", version = "0.1.0" }
+screenbox-media = { path = "crates/screenbox-media", version = "0.1.0" }
+screenbox-db = { path = "crates/screenbox-db", version = "0.1.0" }
+screenbox-vlc = { path = "crates/screenbox-vlc", version = "0.1.0" }
+screenbox-ui = { path = "crates/screenbox-ui", version = "0.1.0" }
+screenbox-i18n = { path = "crates/screenbox-i18n", version = "0.1.0" }
+
+# Third-party: pinned at workspace level so every crate agrees.
+libloading = "0.8"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+rust_2018_idioms = { level = "deny", priority = -1 }
+
+[workspace.lints.cargo]
+# Skeleton crates list their full dependency set before the code that uses it exists.
+# Flip this to "warn" in P1-B1 once screenbox-core has real modules.
+unused_dependencies = "allow"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+# Pedantic is opt-in per crate for now (P0-B3 keeps the gate green while crates are empty).
+# Re-enable per crate as its code lands; see plan/phase-00-foundation-and-harness.md T0.3.3.
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
+debug = 0
+
+[profile.dev]
+debug = 1
+
+[profile.bench]
+inherits = "release"
