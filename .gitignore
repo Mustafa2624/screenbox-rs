@@ -7,9 +7,15 @@
 /spikes/*/metrics.txt
 /spikes/*/frames.txt
 /tests/e2e/out/
+# Regenerable by scripts/make_fixtures.py (deterministic; no binary blobs in git)
+/tests/fixtures/
 
 # Editor/OS noise
 .DS_Store
 .idea/
 .vscode/
 *.swp
+
+# Python bytecode from harness scripts (py_compile / imports)
+__pycache__/
+*.pyc

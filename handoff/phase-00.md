@@ -7,9 +7,9 @@ Active batch handoff: `CURRENT.md`
 |---|---|---|---|
 | P0-B1 | Graphify & source inventory | DONE | 2026-12-16 |
 | P0-B2 | Architecture decisions & spikes | DONE | 2026-12-16 |
-| P0-B3 | Rust workspace & quality gates | IN_PROGRESS | — |
-| P0-B4 | Test, input-injection & benchmark harness | PENDING | — |
-| P0-B5 | Localization & manifest extraction pipeline | PENDING | — |
+| P0-B3 | Rust workspace & quality gates | DONE | 2026-12-16 |
+| P0-B4 | Test, input-injection & benchmark harness | DONE | 2026-12-16 |
+| P0-B5 | Localization & manifest extraction pipeline | IN_PROGRESS | — |
 
 ---
 
@@ -76,44 +76,56 @@ RSS toward the ≤70 MB budget; P0-B4 builds the real E2E runner on the `headles
 
 ## P0-B3 — Rust workspace & quality gates
 
-- **Status:** PENDING
+- **Status:** DONE (2026-12-16)
 - **Plan:** ../plan/phase-00-foundation-and-harness.md#p0-b3---rust-workspace--quality-gates
 
 ### What is being done
-Create the 7-crate Rust workspace (`screenbox-core`, `screenbox-media`, `screenbox-db`, `screenbox-vlc`,
+Created the 7-crate Rust workspace (`screenbox-core`, `screenbox-media`, `screenbox-db`, `screenbox-vlc`,
 `screenbox-ui`, `screenbox-i18n`, `screenbox-app`) with release profile, lints, format config, dependency checker,
-CI workflow, and license/provenance files.
+CI workflow, and licence/provenance files.
 
 ### How it is being done
-Planned tasks T0.3.1–T0.3.5 in the plan file (workspace manifest, crate skeletons, `scripts/ci.sh`,
-`scripts/check-deps.sh`, `.github/workflows/rust-ci.yml`, LICENSE/NOTICE/THIRD_PARTY).
+Workspace manifest (edition 2024, rust 1.100, GPL-3.0-only, thin LTO, `codegen-units=1`, strip, panic=abort); crate
+skeletons with the module layout from the plan; `scripts/ci.sh` (fmt, clippy `-D warnings`, boundary check, tests,
+release check, docs, release build); `scripts/check-deps.sh` driven by `cargo metadata` with 32 forbidden edges and 3
+single-owner rules; `.github/workflows/rust-ci.yml`; `deny.toml`; LICENSE/NOTICE/THIRD_PARTY.
+
+### Verification evidence
+`./scripts/ci.sh` → CI PASSED (6 tests). `cargo deny check` → advisories/bans/licenses/sources all ok. Boundary checker
+proven in both directions: a temporary `screenbox-core → screenbox-vlc` edge and a stray `unsafe` block each produced a
+named violation and exit 1, then were reverted. Clippy proven to fail on a deliberate `&Vec<u32>` (`clippy::ptr_arg`).
+Release binary baseline: **311 KB** (318,648 bytes).
 
 ### What should be done next
-Only after P0-B2 DONE. Gate: fmt/clippy/test green; dependency check passes and fails on intentional forbidden edge;
-release build size baseline recorded.
+P0-B4 — see `CURRENT.md`. Note the `ui → core` dependency was removed during this batch (UI is a pure widget layer);
+`cargo::unused_dependencies` stays `allow` until P1-B1.
 
 ---
 
 ## P0-B4 — Test, input-injection & benchmark harness
 
-- **Status:** PENDING
+- **Status:** DONE (2026-12-16)
 - **Plan:** ../plan/phase-00-foundation-and-harness.md#p0-b4---test-input-injection--benchmark-harness
 
 ### What is being done
-Build the dependency-free input injector (`scripts/input_inject.py`, ctypes XTEST — already shipped as a seed),
-screenshot helper (`scripts/screenshot.sh` — already shipped as a seed), fixture generator (`make_fixtures.py`),
-HTTP range fixture server, perf/memory sampler (`bench.py`), E2E runner skeleton (`tests/e2e/runner.py`), and
-budgets file; prove the loop with a probe window.
+Completed the verification harness: deterministic ffmpeg fixtures, a local HTTP range server, a `/proc`-based perf
+sampler that enforces budgets, an E2E runner with declarative cases and JUnit output, and a probe window in
+`screenbox-app` that emits `SBX_E2E` markers.
 
 ### How it is being done
-Planned tasks T0.4.1–T0.4.6. Note: `input_inject.py` and `screenshot.sh` exist now; remaining scripts are created
-in this batch. XTEST requires the app under X11/Xwayland (`WINIT_UNIX_BACKEND=x11`) for deterministic E2E.
+`scripts/make_fixtures.py`, `scripts/serve_fixtures.py`, `scripts/bench.py`, `tests/e2e/runner.py`,
+`tests/e2e/test_runner.py`, `tests/baselines/budgets.json`; `crates/screenbox-app/src/{cli,e2e,probe}.rs` replace the
+placeholder `main.rs`. `scripts/ci.sh` gained `harness self-check` and `harness unit tests` steps (both green with no
+display). The input injector / screenshot tool / headless display / spike template from P0-B2 are reused unchanged.
+
+### Verification evidence
+7/7 E2E cases pass on the private headless display `:5` against `target/release/screenbox`; `bench.py` budget checks proven
+to fail on a real 100 MB / 70 MB breach and a CPU breach; range server verified for 200/206/suffix/416/404/traversal;
+20 harness unit tests pass; `./scripts/ci.sh` → CI PASSED.
 
 ### What should be done next
-After P0-B3: implement fixture/bench/E2E scripts, run harness self-test, document exact commands in
-`context/testing-and-input.md` and `context/performance.md`.
-
----
+P0-B5 — see `CURRENT.md`. Carry-forward: P7-B1 must keep the `SBX_E2E` contract; P6-B1/P9-B3 own the RSS gap (probe
+measured 127–129 MB against a 70 MB shipping budget — the probe enforces only a 150 MB regression guard).
 
 ## P0-B5 — Localization & manifest extraction pipeline
 

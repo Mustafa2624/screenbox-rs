@@ -4,77 +4,104 @@
 **Project:** Screenbox → Linux (Rust) port, workspace `/home/zain/Projects/screenbox-rs`
 **Reference source:** `/home/zain/Projects/screenbox` @ `e267e222` (GPL-3.0, read-only)
 **Knowledge graph:** `/home/zain/Projects/screenbox/graphify-out/` (8,784 nodes, 22,318 edges, 308 communities)
-**Active batch:** **P0-B3 — Rust workspace & quality gates** (`IN_PROGRESS`)
-**Plan:** `plan/phase-00-foundation-and-harness.md#p0-b3---rust-workspace--quality-gates`
-**Previous batch:** P0-B2 — DONE (ADRs accepted + spikes measured)
+**Active batch:** **P0-B5 — Localization & manifest extraction pipeline** (`IN_PROGRESS`)
+**Plan:** `plan/phase-00-foundation-and-harness.md#p0-b5---localization--manifest-extraction-pipeline`
+**Previous batches:** P0-B1, P0-B2, P0-B3, P0-B4 — all DONE (2026-12-16)
 
 ---
 
 ## 1. What is being done
 
-Create the actual Rust workspace: seven crates with enforced dependency boundaries, workspace lints, formatting, a CI
-script and a dependency-edge checker, plus licence/provenance files. Nothing from upstream is ported yet — this batch
-exists so that every later batch can be checked by one command (`scripts/ci.sh`) and so that an illegal dependency edge
-(e.g. `screenbox-core` reaching into libvlc or SQLite) fails the build instead of rotting the architecture.
+Turn the upstream `.resw` resources and `Package.appxmanifest` into Rust data the app can use, and prove the conversion
+is faithful. No UI work yet: this batch makes `screenbox-i18n` a real crate (generated locale tables + lookup) and
+produces a manifest JSON that the later `.desktop`/MIME and file-association batches consume.
 
-State at start of batch: `screenbox-rs` contains only plan/handoff/context docs and `scripts/`. It is **not** a git repo
-yet. No Rust code exists.
+The upstream facts are already audited (do not re-derive them):
+
+- 36 locale dirs under `Screenbox/Strings/`; 7 excluded as pending in `Screenbox/Screenbox.csproj`
+  (`af-ZA da-DK fa-IR no-NO sr-SP sv-SE ta-IN`) → **29 active** including `en-US`.
+- Active set uses `zh-Hans`/`zh-Hant`, a bare `vi`, `si-LK`; RTL among active is `ar-SA`, `he-IL`.
+  **`context/localization.md` is authoritative** and was verified against the source; the table already in
+  `crates/screenbox-i18n/src/lib.rs` matches it and is guarded by 6 tests.
+- Three `.resw` files per locale: `Resources.resw`, `KeyboardResources.resw`, `ManifestResources.resw`.
+- `Package.appxmanifest` has 49 `uap:FileTypeAssociation` entries.
+- `FilesHelpers.GetMediaTypeForExtension` / `IsSupported` define the media types and need cross-checking against the
+  manifest extensions; record any discrepancy rather than silently picking one.
 
 ## 2. How is it being done
 
-### Decisions carried in from P0-B2 (do not re-litigate)
+### Steps (T0.5.1 – T0.5.4 in the plan file)
 
-- **UI stack:** `egui` 0.38 + `wgpu` + `winit`, custom Fluent layer, AccessKit. Slint rejected (see ADR-R1).
-- **libvlc:** dynamic `libloading` with **two ABI modules** (`abi::v3`, `abi::v4`) chosen by probing
-  `libvlc_media_player_event_manager`; preload `libvlccore` by absolute path with `RTLD_GLOBAL` before loading
-  `libvlc.so` (this removes any `LD_LIBRARY_PATH` requirement — verified). 3.0.24 test runtime lives at
-  `~/.local/share/screenbox-rs/dev/vlc3/root/usr/lib`; 4.0.0-dev at `~/.local/share/cone-player/usr/lib`.
-- **Persistence:** `rusqlite` with `bundled` SQLite, WAL, XDG directories.
-- **Licence:** GPL-3.0-only.
-- **CI must pass with no libvlc installed.** Any playback integration test is gated on `SCREENBOX_LIBVLC_DIR`.
+1. **`.resw` parser + generator.** Put the generator in `crates/screenbox-i18n/build.rs` (or an `xtask` if build.rs
+   gets unwieldy) reading from the upstream path. Parse `<data name="..."><value>...</value></data>` (ignore
+   `<comment>`); decode XML entities; preserve `{}`/`{0}` format placeholders verbatim. The generated file must expose a
+   lookup by `(locale, key)` over `&'static str`, with `en-US` fallback. Decide on flat sorted slices vs `phf` —
+   `phf` avoids a runtime map but adds a build dependency; measure build-time impact and record it.
+   - Note the locale-table test in `screenbox-i18n` asserts `ACTIVE_LOCALES.len() == 29`; keep that invariant.
+   - Filenames/tags in the generator must be derived from the real directory listing, not typed by hand (a previous
+     hand-typed table was wrong — see `context/batch-log.md` P0-B3 "Important correction").
+2. **Key-parity tests.** Assert the en-US key set equals the union of the three `.resw` files; assert every active
+   locale's keys are a subset or fall back gracefully; test XML entities, `{}` placeholders, plural/variant patterns
+   (inspect the real keys first — ReswPlus naming is not guaranteed to match the plan's guesses), fallback chain, RTL flag.
+   Record exact key counts per file in `context/localization.md`.
+3. **Manifest extraction.** Parse `Package.appxmanifest` → `crates/screenbox-app/resources/manifest.json`: every
+   `uap:FileTypeAssociation` (extension, content type, display-name key), app display name, description key, tile/splash
+   asset paths. Cross-check the extension list against `FilesHelpers`. Record the count (expected 49).
+4. **Asset inventory.** Catalog fonts (`ScreenboxFluentIcons.ttf`, `ScreenboxMDL2Assets.ttf`), icons, the Music Tunnel
+   visualizer, docs screenshots with their licences into `context/ui-design.md` / `context/localization.md`.
+   **Do not copy assets into the Rust workspace yet** — that is P6-B1/P7-B13. Licensing notes already drafted in
+   `THIRD_PARTY.md` at the repo root; keep it consistent.
 
-### Concrete steps
+### Decisions already made (do not re-litigate)
 
-1. `Cargo.toml` workspace: members `screenbox-{core,media,db,vlc,ui,i18n,app}`, `resolver = "3"`, edition 2024,
-   `rust-version = "1.100"`, `license = "GPL-3.0-only"`. Release profile `opt-level=3, lto="thin",
-   codegen-units=1, strip="symbols", panic="abort", debug=0`; dev `debug=1`; bench inherits release.
-2. Crate skeletons with the module layout from the plan, `#![forbid(unsafe_code)]` everywhere except `screenbox-vlc`
-   (which gets a tightly scoped `#![deny(unsafe_op_in_unsafe_fn)]` + documented `unsafe` blocks).
-3. Workspace lints in `[workspace.lints]`: `unsafe_code = "forbid"`, clippy all + a curated pedantic allow-list,
-   `unused_must_use`, `rust_2018_idioms`.
-4. `scripts/ci.sh` — `fmt --check`, `clippy --workspace --all-targets -D warnings`, `check-deps.sh`, `test`, `doc`.
-5. `scripts/check-deps.sh` — assert the crate dependency graph by parsing `cargo metadata` (not `cargo tree` text) and
-   fail on forbidden edges; must be **self-tested** with an intentional violation.
-6. `.github/workflows/rust-ci.yml`, `LICENSE`, `NOTICE.md`, `THIRD_PARTY.md`, `rustfmt.toml`, `deny.toml`,
-   `nextest.toml`, `_typos.toml`.
+- Licence GPL-3.0-only. `screenbox-i18n` depends on **no** workspace crate and `#![forbid(unsafe_code)]`
+  (`scripts/check-deps.sh` enforces both; a new workspace crate needs a rule entry there).
+- `screenbox-ui` does not depend on `screenbox-core` (pure widget layer); `screenbox-app` is the only composition root.
+- CI must pass with no libvlc installed. Release profile is fixed (`opt-level=3, lto="thin", codegen-units=1, strip,
+  panic="abort"`).
+- `cargo::unused_dependencies` is `allow` until P1-B1; do not be surprised by unused-dep lints in skeletons.
 
-### Barriers / notes
+### Practical commands
 
-- **`/tmp` is a 3.9 GB tmpfs** — keep `CARGO_TARGET_DIR` inside the workspace (default `target/` is fine here).
-- `cargo` 1.100.1, `clippy` 0.1.100, `rustfmt` 1.11.0, `cargo-nextest`, `cargo-deny`, `cargo-llvm-cov` are installed.
-- The workspace has no git history; initialise a repo and make the first commit at the end of this batch (GPL-3.0
-  headers/provenance already drafted).
-- Do not edit `/home/zain/Projects/screenbox`.
+```bash
+cd /home/zain/Projects/screenbox-rs
+cargo test -p screenbox-i18n          # fast inner loop for the generator
+./scripts/ci.sh                       # full gate (now includes harness dry-run + 20 python tests)
+./scripts/ci.sh --quick               # skip doc + release build (~faster)
+cargo deny check                      # licence/advisory/bans audit
+```
 
 ## 3. What should be done next
 
-1. Finish the workspace + skeletons, then run the gate:
-   `cd ~/Projects/screenbox-rs && ./scripts/ci.sh`.
-2. Prove the dependency checker actually fails: temporarily add a forbidden `screenbox-core → screenbox-vlc` edge, run
-   `scripts/check-deps.sh`, confirm non-zero exit, revert.
-3. Record `cargo build --release` binary size (empty app) as the baseline in `context/performance.md`.
-4. Append the P0-B3 entry to `context/batch-log.md`, update `context/architecture.md` (final crate list + checker path),
-   flip `BATCH_INDEX.md` / `handoff/phase-00.md`, then promote **P0-B4 — Test, input-injection & benchmark harness**.
-5. After P0-B4 → P0-B5 (localization/manifest) → P1-B1 (domain models).
+1. Inspect real key shapes before writing the parser:
+   `ls /home/zain/Projects/screenbox/Screenbox/Strings/en-US/` and sample keys/plurals from each `.resw`
+   (remember upstream is read-only — never write under `/home/zain/Projects/screenbox`).
+2. Implement the generator, regenerate, run the parity tests, record counts.
+3. Extract the manifest JSON and cross-check extensions against `FilesHelpers`.
+4. Write the asset inventory; append the P0-B5 `context/batch-log.md` entry; flip P0-B5 → DONE in `BATCH_INDEX.md`,
+   `plan/phase-00-foundation-and-harness.md`, `handoff/phase-00.md`; promote the next batch (P1-B1) in this file.
+5. Commit with a `P0-B5: …` message (build the message in a file, not an inline shell heredoc — backticks inside
+   `zsh` double quotes have bitten before).
+6. After P0-B5, phase 0 is complete; P1-B1 (core domain models) can start. `P0-B5` says "P1 can start once P0-B3 is
+   done", so P1 work is not blocked on this batch, but finish P0 first unless asked otherwise.
 
----
+## 4. Environment gotchas (all verified this session)
 
-## Quick reference
-
-- Batch index/status: `BATCH_INDEX.md`
-- Plan files: `plan/phase-00-foundation-and-harness.md` … `plan/phase-10-packaging-release.md`
-- Context index: `context/CONTEXT.md`; batch facts: `context/batch-log.md`
-- ADRs: `context/architecture.md` (ADR-R1…R7, all accepted)
-- Test/E2E harness: `context/testing-and-input.md`, `scripts/README.md`
-- Spike evidence: `spikes/{egui,egui-wayland,slint,slint-wayland}/`
-- Source graph queries: `cd /home/zain/Projects/screenbox && graphify query "<question>"`
+- **XTEST drops events to an unfocused window** with no error. The E2E runner now auto-focuses, but any manual
+  `input_inject.py` invocation must run `focus-window Screenbox` first on the headless display.
+- Headless display: `./scripts/headless_x.sh start 5 1280x720` → `DISPLAY=:5`, then
+  `./scripts/headless_x.sh stop 5`. `weston` is already running on that host; `status 5` checks Xwayland.
+- E2E: `python3 tests/e2e/runner.py run` (starts `:5` itself if needed). Release binary is `target/release/screenbox`.
+  A release rebuild with the egui/wgpu stack takes several minutes (incremental ~1–5 min), so batch edits before
+  rebuilding.
+- **Never run an E2E test while a build is replacing the binary** — a race during P0-B4 made a fresh binary appear only
+  after the run started. Build first, then run.
+- `ffmpeg` metadata flags are `-metadata key=value`, not `--title` etc. Fixtures under `tests/fixtures/` are generated
+  by `scripts/make_fixtures.py` and git-ignored (deterministic, so any clone reproduces them; run the script once after a
+  fresh clone). `tests/e2e/out/` is also ignored.
+- `./scripts/ci.sh` includes `python3 tests/e2e/runner.py run --dry-run` and the 20 python unit tests — these need no
+  display. The live E2E suite is **not** in `ci.sh` (it needs an X server and a built release binary); run it manually.
+- VLC 3 test runtime: `~/.local/share/screenbox-rs/dev/vlc3/root/usr/lib`; VLC 4 (Cone):
+  `~/.local/share/cone-player/usr/lib`. Not needed for P0-B5.
+- Toolchain: rustc/cargo 1.100.1, clippy 0.1.100, rustfmt 1.11.0, cargo-nextest, cargo-deny 0.22.3, cargo-llvm-cov.
+- No sudo, no `xdotool`/`xwininfo`/`Xvfb`; `import`/ImageMagick capture is broken here — use `scripts/screenshot_x11.py`.

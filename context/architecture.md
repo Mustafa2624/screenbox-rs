@@ -67,6 +67,16 @@ screenbox-app ──► screenbox-ui ──► screenbox-i18n
       └──► screenbox-vlc (implements core playback traits; only crate linking/loading libvlc)
 ```
 
+Verified by `scripts/check-deps.sh` (P0-B3), which reads `cargo metadata` and fails on any violation:
+
+- **`screenbox-ui` does not depend on `screenbox-core`.** The UI is a pure design/widget/input layer; `screenbox-app`
+  wires domain data into it. (This changed during P0-B3: the original plan had `ui → core`, which would have let
+  widgets import domain types and grow into a second business layer.)
+- Only `screenbox-app` may depend on `screenbox-ui` and `screenbox-vlc`.
+- Only `screenbox-vlc` may use `unsafe` or `libloading`.
+
+Crate responsibilities (implemented as skeletons in P0-B3):
+
 - `screenbox-core`: domain models/enums/DTOs, messages, state/Contexts, traits (playback, media source, services,
   coordinator interfaces), view-model state, helpers, queue logic, testing fakes. **No UI, libvlc, SQLite, OS
   shell.** `unsafe_code = "forbid"`.
@@ -81,8 +91,8 @@ screenbox-app ──► screenbox-ui ──► screenbox-i18n
 - `screenbox-i18n`: generated locale tables from `.resw` + lookup/format helpers.
 - `screenbox-app`: binary entry, composition root, page components + UI-bound ViewModels, platform integrations
   (MPRIS2, desktop activation, screen saver, notifications, wallpaper/visualizer host).
-- Enforced by `scripts/check-deps.sh` (P0-B3): forbidden edges fail (core ↛ vlc/db/ui/os, ui ↛ db/vlc/core services,
-  only `screenbox-vlc` may reference libvlc/FFI).
+- Enforcement lives in `scripts/check-deps.sh`; the rules and their rationale are listed above. The checker also fails
+  when a new workspace crate is added without a rule entry.
 
 ### ADR-R decisions (status: **ACCEPTED** 2026-12-16 unless marked otherwise)
 

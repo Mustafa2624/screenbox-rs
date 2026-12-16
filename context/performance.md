@@ -50,7 +50,9 @@ recorded per batch below; regressions block the batch gate. No Rust build exists
 
 | Batch | Date | Metric | Budget | Measured | Notes |
 |---|---|---|---|---|---|
-| — | — | (none yet — no Rust workspace/build) | — | — | Seed facts: upstream is native AOT C#; libvlc decode cost dominates playback RSS |
+| P0-B3 | 2026-12-16 | Release binary size (empty app) | record baseline | **311 KB** (318,648 B, stripped) | `target/release/screenbox`, prints version only. Floor before UI/deps land. |
+| P0-B3 | 2026-12-16 | Cold `cargo build --workspace --release` (warm registry) | — | ~24 s | 7 crates, 6 deps. |
+| — | — | (no runtime metrics yet) | — | — | Seed facts: upstream is native AOT C#; libvlc decode cost dominates playback RSS |
 
 ### P0-B2 spike numbers (measured 2026-12-16)
 
@@ -94,6 +96,30 @@ Filled in each batch's "Handoff & context updates": P2-B3 metadata probe through
 load 10k; P4-B3 dummy-vout playback CPU/RSS; P4-B5 output bridge bench + 1080p/4K RSS/frame times; P5-B1 scan 10k; P6-B1/B2
 gallery frame/alloc + widget scroll; P7-B1 startup; P7-B10 playback baseline; P7-B13 visualizer CPU/RSS; P9-B3 final
 table in `reports/performance.md` + `tests/baselines/latest.json`.
+
+### P0-B4 probe-window baseline (measured 2026-12-16)
+
+First real binary measurements through the harness (release build, headless Weston + Xwayland on `:5`, 1000x640 window,
+probe holding a live 320x180 RGBA texture and a 10,000-row virtualised list):
+
+| Metric | Measured | Probe guard | Shipping budget | Note |
+|---|---|---|---|---|
+| Release binary (with eframe/egui/wgpu) | **15.2 MB** (15,172,536 B) | — | — | vs 311 KB for the empty P0-B3 binary; egui+wgpu+default fonts account for the jump |
+| First frame after spawn | **137–455 ms** (5 runs: 137, 156, 175, 250, 357, 423) | ≤ 800 ms | ≤ 350 ms warm / ≤ 600 ms cold | noisy; includes process start + wgpu adapter init. P9-B3 uses median-of-10 |
+| Idle RSS (probe, 10k list + live texture) | **127–129 MB** (PSS 87 MB, 14 threads) | ≤ 150 MB | ≤ 70 MB (empty library) | the probe is not the shipping Home page; see caveat below |
+| Idle CPU | ~205–215 % of one core | — | ≤ 1 % | **artefact of the probe**, not a leak: it rebuilds a 320x180 texture and requests a repaint every frame on purpose to exercise the video path. The real app must only repaint on frame arrival |
+| Frame p50 / p95 (probe) | 13–26 ms / 15–45 ms | — | ≤ 16.7 ms p95 | probe redraws at max rate plus texture upload; not a UI benchmark |
+
+**The RSS gap is not new and not hidden.** 127–129 MB under Xwayland matches the P0-B2 egui spike (132 MB X11, 81 MB native
+Wayland). Three causes, all to be addressed in P6-B1/P6-B2/P9-B3: Xwayland lacks DRI3 on this headless host so presentation
+copies; the probe keeps a 10k-row list and a 1000x640 window; egui's font atlas plus wgpu device allocations are present at
+idle. The probe case therefore enforces `harness.probe_idle_rss_mb.max` (150 MB) as a **regression guard** only — the
+shipping 70 MB budget is untouched in `budgets.json` and remains the target for P6-B1. Do not re-baseline the shipping
+budget to make a probe pass.
+
+Instrument note: `bench.py` samples `/proc/<pid>/status` VmRSS/VmHWM/Threads, `/proc/<pid>/smaps_rollup` PSS, and
+`/proc/<pid>/stat` CPU; `--check` compares against `tests/baselines/budgets.json` and exits non-zero on a breach (proven by a
+deliberate 100 MB / 70 MB breach and a CPU breach during P0-B4).
 
 ## 4. Design rules behind the budgets
 

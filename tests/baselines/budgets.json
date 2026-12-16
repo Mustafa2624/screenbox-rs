@@ -1,0 +1,75 @@
+{
+  "_comment": "Budgets from PLAN.md section 6. Every value is a hard ceiling unless noted.",
+  "version": 1,
+  "updated": "2026-12-16",
+  "budgets": {
+    "startup_first_frame_ms": {
+      "warm": 350,
+      "cold": 600,
+      "unit": "ms",
+      "metric": "startup",
+      "note": "process spawn -> Home first frame marker"
+    },
+    "idle_rss_mb": {
+      "empty_library": 70,
+      "library_10k": 130,
+      "unit": "MB",
+      "metric": "rss",
+      "note": "Home visible; 10k variant after a full library scan"
+    },
+    "playback_rss_mb": {
+      "local_1080p30": 220,
+      "local_4k": 300,
+      "unit": "MB",
+      "metric": "rss",
+      "note": "includes libvlc decode buffers"
+    },
+    "frame_time_p95_ms": {
+      "playback": 16.7,
+      "scroll": 16.7,
+      "unit": "ms",
+      "metric": "frames",
+      "note": "at 60 Hz"
+    },
+    "seek_latency_ms": {
+      "osd_feedback": 50,
+      "local_completion": 250,
+      "unit": "ms",
+      "metric": "latency"
+    },
+    "scan_rate_files_per_sec": {
+      "warm_cache": 500,
+      "unit": "files/s",
+      "metric": "throughput"
+    },
+    "thumbnail_scroll_fps": {
+      "avg": 58,
+      "unit": "fps",
+      "metric": "frames"
+    },
+    "idle_cpu_percent": {
+      "max": 1.0,
+      "unit": "%",
+      "metric": "cpu",
+      "note": "of one core, idle or paused; no busy loops"
+    },
+    "search_query_ms": {
+      "songs_50k": 16,
+      "unit": "ms",
+      "metric": "latency"
+    }
+  },
+  "harness_budgets": {
+    "_comment": "Regression guards for the P0-B4 probe window, NOT the shipping budgets above. The probe holds a live 320x180 texture plus a 10,000-row list and runs under headless Xwayland, which lacks DRI3 and so takes a presentation copy path; both inflate RSS relative to the shipping target. Re-baseline in P6-B1/P9-B3 once the real shell exists.",
+    "probe_idle_rss_mb": {
+      "max": 150,
+      "unit": "MB",
+      "note": "measured 127-131 MB on 2026-12-16 under :5 (Xwayland). Native Wayland measured 81 MB in the P0-B2 spike."
+    },
+    "probe_first_frame_ms": {
+      "max": 800,
+      "unit": "ms",
+      "note": "measured 198-354 ms on 2026-12-16; cold start on a loaded machine is the tail"
+    }
+  }
+}

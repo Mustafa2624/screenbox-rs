@@ -187,3 +187,188 @@ explicit P6-B1/P6-B2 tuning task) in `context/performance.md`.
 - Carried into P6-B1/P6-B2: bring idle RSS down from the spike's 81–132 MB toward ≤70 MB (allocator, atlas/texture reuse,
   no per-frame allocation) or re-baseline the budget with data in P9-B3.
 - Carried into P0-B4: build the real E2E runner on the `headless_x.sh` + `spike_run.sh` pattern.
+
+---
+
+## P0-B3 — Rust workspace & quality gates
+
+**Date:** 2026-12-16 · **Status:** DONE · **Plan:** `plan/phase-00-foundation-and-harness.md#p0-b3`
+
+### What was done
+
+Created the real workspace: seven crates, one quality gate, and a dependency-boundary checker that actually fails on
+violations. The workspace is now a git repository with the first commit (`P0-B3: create the Rust workspace and quality
+gates`).
+
+```
+Cargo.toml                 workspace, edition 2024, rust 1.100, GPL-3.0-only
+crates/screenbox-core      models enums messages playback media_source state services coordinators helpers testing
+crates/screenbox-media     files sources metadata thumbnails subtitles search
+crates/screenbox-db        schema cache playlists recent progress
+crates/screenbox-vlc       abi/{v3,v4} player            (only crate allowed `unsafe` + libloading)
+crates/screenbox-ui        tokens theme fonts widgets input shell video
+crates/screenbox-i18n      29-locale table + resolution helpers (6 tests)
+crates/screenbox-app       main.rs (binary `screenbox`), shell pages player view_models platform visualizer
+```
+
+Release profile: `opt-level=3, lto="thin", codegen-units=1, strip="symbols", panic="abort", debug=0`. Dev keeps
+`debug=1`. Bench inherits release.
+
+### How the boundaries are enforced
+
+`scripts/check-deps.sh` parses `cargo metadata --no-deps` and asserts rules, rather than grepping `cargo tree` text:
+
+| Rule | Meaning |
+|---|---|
+| core → nothing internal | `screenbox-core` is the bottom of the graph |
+| ui → no core/media/db/vlc | the UI is a pure design/widget layer; the app supplies data |
+| vlc → no media/db/ui | `screenbox-vlc` only implements core contracts |
+| media, db → core only | |
+| i18n → no workspace crate | |
+| only `screenbox-app` may depend on `screenbox-ui` and `screenbox-vlc` | the binary is the only composition root |
+| `unsafe` outside `screenbox-vlc` | source scan of every crate except the FFI boundary |
+
+Also rejected at manifest level: a new workspace crate with no rule entry fails the check (so a crate cannot be added
+silently). Proven in both directions — injecting `screenbox-core → screenbox-vlc` produced
+`✗ screenbox-core -> screenbox-vlc (normal): forbidden edge` and exit 1; injecting an `unsafe` block into
+`screenbox-core/src/helpers/mod.rs` produced `✗ …: `unsafe` outside screenbox-vlc` and exit 1; both reverted clean.
+
+Note: the workspace lint `unsafe_code = "forbid"` makes the source-scan rule mostly redundant, but it also catches
+`unsafe` reached through macros or in `#[allow]`-annotated code, and it documents intent in the checker itself.
+
+### Gate results (all green)
+
+```
+cargo fmt --all -- --check                                   ok
+cargo clippy --workspace --all-targets --all-features -D warnings   ok
+scripts/check-deps.sh   7 crates, 32 forbidden edges, 3 single-owner rules   ok
+cargo test --workspace                                      6 passed (screenbox-i18n)
+cargo check --workspace --release                            ok
+cargo doc --workspace --no-deps (RUSTDOCFLAGS=-D warnings)   ok
+cargo build --workspace --release                            ok
+cargo deny check            advisories ok, bans ok, licenses ok, sources ok
+```
+
+Clippy was verified to actually fail: a deliberately bad `fn f(v: &Vec<u32>)` produced
+`error: writing &Vec instead of &[_] … clippy::ptr_arg` and a non-zero exit.
+
+**Binary baseline:** `target/release/screenbox` = **318,648 bytes (311 KB)**, stripped, printing
+`screenbox 0.1.0 (not yet wired up)`. This is the empty-app floor; record it as the P0-B3 baseline.
+
+### Decisions and fixes made along the way
+
+- **`screenbox-ui` does not depend on `screenbox-core`.** The original plan had `ui → core`; that would let widgets
+  import domain types and slowly turn the UI into a second business layer. The UI is now purely tokens/widgets/input,
+  and `screenbox-app` does the wiring. Recorded in `context/architecture.md` §2.
+- **`screenbox-vlc` cannot inherit `[lints] workspace = true`** and override `unsafe_code`, so it declares its own lint
+  table (`unsafe_code = "allow"`, `unsafe_op_in_unsafe_fn = "deny"`, plus the workspace's other lints).
+- `cargo::unused_dependencies` is set to `allow` while crates are skeletons; flip it to `warn` in P1-B1 when
+  `screenbox-core` has real modules.
+- Workspace path dependencies carry `version = "0.1.0"` because `cargo-deny` bans version-less ("wildcard") path
+  dependencies in publishable crates.
+- `cargo-deny` allow-list includes `LGPL-2.1-*` (libvlc is loaded dynamically) and excludes `GPL-2.0-only`, which is
+  incompatible with the project's GPL-3.0-only licence.
+
+### Important correction to an earlier fact
+
+The `screenbox-i18n` locale table was first written from memory and was **wrong** (it invented `zh-CN`, `sr-Latn-RS`,
+`nb-NO`, and included the pending locales `fa-IR`/`da-DK`/`sv-SE`). Re-checked against
+`Screenbox/Strings/` + the csproj exclusions: upstream uses **`zh-Hans`/`zh-Hant`, `sr-SP`, `si-LK`, a bare `vi`,
+`no-NO`** — and 29 active locales with `af-ZA da-DK fa-IR no-NO sr-SP sv-SE ta-IN` excluded. The table in
+`crates/screenbox-i18n/src/lib.rs` now matches the source and is guarded by tests that assert the count, the pending
+exclusions, and that every RTL locale is active. `context/localization.md` was already correct.
+
+### Artifacts
+
+- Workspace: `Cargo.toml`, `Cargo.lock`, 7 crates, `rustfmt.toml`, `nextest.toml`, `deny.toml`, `_typos.toml`,
+  `.gitignore`.
+- Scripts: `scripts/ci.sh`, `scripts/check-deps.sh`.
+- CI: `.github/workflows/rust-ci.yml` (gate, licence audit, and an opt-in libvlc integration job gated on
+  `vars.RUN_VLC_TESTS`).
+- Provenance: `LICENSE` (GPL-3.0, copied from upstream), `NOTICE.md`, `THIRD_PARTY.md`.
+- Git: first commit `P0-B3: create the Rust workspace and quality gates`.
+
+### Follow-ups / next
+
+- **P0-B4** (active): fixture generator, HTTP range server, `bench.py`, E2E runner on the `headless_x.sh` +
+  `spike_run.sh` pattern, `tests/e2e` skeleton, `tests/baselines/budgets.json`.
+- P1-B1: turn `cargo::unused_dependencies` back to `warn`; add `clippy::pedantic` per crate as code lands.
+- P4-B1: the `abi::v3`/`abi::v4` modules are declared but empty — the dual-backend loader lands there.
+
+---
+
+## P0-B4 — Test, input-injection & benchmark harness
+
+**Date:** 2026-12-16 · **Status:** DONE · **Plan:** `plan/phase-00-foundation-and-harness.md#p0-b4`
+
+### What was done
+
+The harness is no longer a set of scripts that *should* work — it runs the real binary on a private display, injects real
+XTEST input, asserts on markers the app emits, captures screenshots, samples memory and fails the build on a regression.
+Everything below was executed on 2026-12-16 against `target/release/screenbox`.
+
+```
+scripts/make_fixtures.py      25 files / 9.4 MB from ffmpeg lavfi sources (no binaries in git)
+scripts/serve_fixtures.py     HTTP server with real byte-range support
+scripts/bench.py              /proc-based RSS/PSS/CPU/thread sampler + budget gate
+tests/e2e/runner.py           declarative E2E driver, 7 cases, JUnit output
+tests/e2e/test_runner.py      20 harness unit tests (no display, no binary needed)
+tests/baselines/budgets.json  shipping budgets + separate harness regression guards
+crates/screenbox-app/src/{cli,e2e,probe}.rs   real window with SBX_E2E hooks
+```
+
+### Evidence
+
+| Check | Result |
+|---|---|
+| `python3 scripts/make_fixtures.py` | 25 files, 9.4 MB; `ffprobe` confirms 2 audio + 2 subtitle tracks + 3 chapters in the MKV and 9 tags in the MP3 |
+| Range server | 200 full / 206 `bytes=0-99` / 206 suffix / 206 open-ended / 416 unsatisfiable / 404 missing / 404 traversal |
+| `bench.py` budget gate | 100 MB process vs 70 MB budget → `BREACH`, exit 1; CPU hog vs 1 % → `BREACH`, exit 1; bad PID → exit 2 |
+| `runner.py run` | **7/7 cases pass** on `:5` (startup, input, click, scroll, idle-memory, bad-args, print-dirs) |
+| `python3 -m unittest discover -s tests/e2e` | 20 passed |
+| `./scripts/ci.sh` | **CI PASSED** — fmt, clippy `-D warnings`, boundary check, 19 Rust tests, 20 harness tests, release check, docs, release build |
+
+Measured baselines (recorded in `context/performance.md` §3): release binary **15.2 MB** (up from 311 KB once
+eframe/egui/wgpu/fonts are linked), first frame **137–455 ms**, probe idle RSS **127–129 MB** (PSS 87 MB, 14 threads).
+
+### Four real bugs the harness found by being run, not just written
+
+1. **XTEST silently drops events to an unfocused window.** The `startup` case never focused the window, so `ctrl+q` did
+   nothing and the case hung for 10 s before failing. Fixed by auto-focusing inside `Runner.inject()` before the first
+   injected event, so no case can forget; `focus` remains an explicit step. This is the same trap recorded in P0-B2 —
+   now it is structurally impossible to hit.
+2. **All markers shared one timestamp.** The runner stamped markers when it *read* the log file, so a whole batch got
+   the same `t`. Every marker now carries `at=<ms since start>` emitted by the app, and the runner prefers it. Any
+   latency assertion written against the old scheme would have been meaningless.
+3. **Every glyph rendered as an empty box.** `eframe` was declared with `default-features = false` and without
+   `default_fonts`, so there was no font atlas. Caught only by looking at a captured screenshot (24 KB → 61 KB after the
+   fix). Two assertions now guard it: `assert_screenshot_not_blank` (distinct-colour count) and
+   `assert_screenshot_has_text` (horizontal luminance edge count, ~11k on a real frame vs a near-zero count when text is
+   missing), computed with a stdlib-only PNG decoder so CI needs no Pillow.
+4. **`budgets.json` conflated shipping budgets with probe measurements.** Comparing a probe window against the 70 MB
+   shipping idle budget is meaningless and would have led to either a weakened budget or a permanently red suite. Split
+   into `budgets` (shipping, untouched) and `harness_budgets` (prefix `harness.`, regression guards).
+
+### Design notes
+
+- Markers are `SBX_E2E <event> at=<ms> k=v …`, values percent-encoded for space/`=`/`%`/newline. Emitted only with
+  `--test-mode` (or `--test-fast-animations`, which implies it) so normal runs stay quiet.
+- Each case gets a private XDG data/config/cache tree under `tests/e2e/out/<case>/xdg/`, so runs cannot leak state into
+  each other or into the developer's real library.
+- Button clicks use the app's own reported root coordinates (`button` marker with `sx`/`sy`) instead of guessed pixel
+  offsets. When a backend cannot report the window origin, `click_button` fails loudly rather than clicking blind.
+- `frame` markers report fps/p50/p95/max; the probe redraws continuously on purpose to exercise the video path, which is
+  why its idle CPU is ~205 % of a core. That is a property of the probe, not of the shipping app, and is documented as
+  such so nobody "fixes" a non-bug.
+- Fixtures are generated, never committed: `make_fixtures.py` is deterministic, so CI and a fresh clone produce identical
+  files. `.gitignore` excludes `tests/e2e/out/`.
+
+### Follow-ups / next
+
+- **P0-B5** (active): `.resw` extraction pipeline, key-parity tests, manifest extraction, asset inventory.
+- P7-B1 replaces the probe window with the real shell; the `SBX_E2E` contract (markers, flags, `--print-dirs`) should be
+  preserved so every E2E case keeps working.
+- P9-B2/P9-B3 extend the case catalog per page and re-measure budgets on the real compositor; the probe numbers are a
+  lower bound, not a target.
+- `scripts/screenshot.sh` is still Wayland-`grim`-only and unused by the harness; either retire it in P9-B2 or make it
+  delegate to `screenshot_x11.py`.

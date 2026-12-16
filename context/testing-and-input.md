@@ -95,19 +95,88 @@ SPIKE_CLICK=button clicks=1
 XTEST events reached the app only after `focus-window` succeeded; without it, keys are delivered to the root window and
 silently dropped (no error, no log marker) — a trap worth remembering when a future E2E step "does nothing".
 
-### Planned in P0-B4 (not yet created)
+### P0-B4 harness (created and verified 2026-12-16)
 
-- `scripts/make_fixtures.py` (ffmpeg-based deterministic fixtures: MP4 H.264/AAC 320×240 60 s w/ burned timecode; MKV
-  2 audio + 2 subtitles (srt/ass) + chapters; tagged MP3/FLAC/OGG/M4A; silent/portrait/4K-on-demand; m3u/m3u8; nested
-  library tree; corrupt file; local HTTP range server).
-- `scripts/serve_fixtures.py` (local HTTP range streaming fixture).
-- `scripts/bench.py` (perf/memory sampling: `/proc/<pid>/status` VmRSS/VmHWM, `smaps_rollup` PSS, CPU%, threads; JSON
-  timeline; budget checks from `tests/baselines/budgets.json`).
-- `tests/e2e/runner.py` (isolated XDG dirs, `SCREENBOX_TEST=1`, `WINIT_UNIX_BACKEND=x11`, fixed geometry, wait for
-  `SBX_E2E ready` log marker, steps `key/type/click/wait_for_log/assert_log/screenshot`, artifacts under
-  `tests/e2e/out/<run>/`).
-- App test hooks contract (P7-B1): log lines `SBX_E2E <event> <json>` on stdout; flags `--geometry WxH+X+Y`,
-  `--test-fast-animations`, deterministic data dir; startup marker for bench.
+The planned items above now exist and have been exercised for real:
+
+#### `scripts/make_fixtures.py` — deterministic media fixtures
+
+`python3 scripts/make_fixtures.py [--big] [--only GROUP] [--force]` → `tests/fixtures/`. Everything is generated from
+`ffmpeg` lavfi sources, so there are no binary blobs in git and output is reproducible. 25 files, ~9.4 MB for the
+default set.
+
+| Group | Files | Purpose |
+|---|---|---|
+| `video` | `clip-h264-aac.mp4` (12 s, burned-in timecode), `clip-multitrack.mkv` (2 audio + 2 subtitle tracks + 3 chapters), `clip-silent.mp4`, `clip-portrait.mp4` (240x426) | playback, track/chapter selection, aspect ratio, "no audio track" state |
+| `audio` | `track.mp3` / `.flac` / `.ogg` / `.m4a`, all tagged (title/artist/album/album_artist/genre/date/track/disc/composer) | metadata, codec coverage, grouping |
+| `subs` | `sub-en.srt`, `sub-fr.srt`, `sub-styled.ass` | subtitle discovery, ASS styling |
+| `playlists` | `playlist.m3u`, `playlist.m3u8`, `playlist-with-missing.m3u` | playlist parsing; the missing-file one asserts a skip, not a failure |
+| `library` | 7 files across `music/Artist/Album/…` and `videos/{Films,Home}/…` | scan, grouping, nesting |
+| `broken` | `truncated.mp4`, `not-media.mp4`, `empty.mkv` | error handling |
+
+Verified with `ffprobe`: the MKV really has `eng`/`fra` audio and subtitle tracks plus 3 chapters, and the MP3 carries
+all nine tags. Note for future edits: ffmpeg metadata uses `-metadata key=value`, **not** `--title`-style flags.
+
+#### `scripts/serve_fixtures.py` — HTTP range server
+
+`python3 scripts/serve_fixtures.py [--port 8765] [--dir tests/fixtures/media] [--print-url]`. Stdlib only. Serves
+`tests/fixtures/media` by default with `/__health` and `/__files` endpoints.
+
+Verified responses: full `GET` → 200 with correct length; `Range: bytes=0-99` → 206 + 100 bytes; suffix
+`bytes=-50` → 206 + 50; open-ended `bytes=100-` → 206; unsatisfiable → 416 with `Content-Range: bytes */<size>`;
+missing file → 404; `../../Cargo.toml` → 404 (path traversal refused).
+
+#### `scripts/bench.py` — memory/CPU sampler and budget gate
+
+`python3 scripts/bench.py --pid N | --spawn "cmd" [--duration 10] [--interval 0.25] [--out timeline.json] [--check KEY...]`.
+Reads `/proc/<pid>/status` (VmRSS/VmHWM/Threads), `/proc/<pid>/smaps_rollup` (PSS) and `/proc/<pid>/stat` (CPU seconds),
+so no extra packages are needed. `--list-budgets` prints every key it can enforce.
+
+Verified both ways: a 100 MB process against the 70 MB budget printed `BREACH` and exited 1; a spinning process against
+the 1 % CPU budget printed `BREACH` and exited 1; a 40 MB process under a generous budget passed with exit 0; a bad PID
+exited 2. Budgets live in `tests/baselines/budgets.json`.
+
+#### `tests/e2e/runner.py` — the E2E driver
+
+`python3 tests/e2e/runner.py list | run [--case X] [--tag T] [--display :N] [--bin PATH] [--junit FILE] [--dry-run]`.
+Cases are declarative step lists (`launch`, `wait_window`, `wait_marker`, `focus`, `key`, `type`, `click`,
+`click_button`, `scroll`, `screenshot`, `expect`, `expect_absent`, `assert_marker_below`, `bench`, `quit`, `run`).
+Each case gets its own XDG data/config/cache tree under `tests/e2e/out/<case>/xdg/`, plus `app.log`, `result.txt`,
+screenshots and bench JSON. `--junit` writes JUnit XML for CI.
+
+Seven built-in cases: `startup`, `input`, `click`, `scroll`, `idle-memory`, `bad-args`, `print-dirs`.
+
+**Verified live on `:5` (headless Weston + Xwayland) against `target/release/screenbox`** — real injected input, real
+markers, real screenshots. Two genuine harness bugs were found and fixed by doing this rather than trusting the design:
+
+1. **`quit` silently failed in the `startup` case** because that case never focused the window, and XTEST to an
+   unfocused window is dropped with no error. The runner now auto-focuses inside `inject()` before the first injected
+   event, so a case cannot forget; `focus` remains available as an explicit step.
+2. **Every `frame` marker shared one timestamp**, because the runner stamped markers when it *read* the log file. The app
+   now emits `at=<ms since start>` on every marker and the runner prefers it. Without this, any latency assertion would
+   have been meaningless.
+
+Also found: `idle RSS` measured 127–131 MB under Xwayland, against a 70 MB shipping budget. This is the same gap the
+P0-B2 spikes recorded (132 MB X11 / 81 MB native Wayland) — the probe holds a live 320x180 texture plus a 10k-row list,
+and Xwayland lacks DRI3 so presentation copies. It is **not** treated as a regression to ignore: `budgets.json` now has a
+separate `harness_budgets` group (prefix `harness.`) that guards against *regressions* in the probe (150 MB / 800 ms),
+while the shipping budgets stay untouched and owned by P6-B1/P6-B2/P9-B3. Do not weaken the shipping numbers to make a
+probe pass.
+
+#### App-side test hooks (in `screenbox-app`, temporary until P7-B1)
+
+`--test-mode` enables `SBX_E2E` markers on stdout, `--test-fast-animations` implies it, `--geometry WxH+X+Y`,
+`--data-dir`/`--config-dir`/`--cache-dir`, `--print-dirs`, `--exit-after MS`. Marker format:
+`SBX_E2E <event> at=<ms> k=v …` with values percent-encoded for space/`=`/`%`/newline. Events: `startup`, `window`,
+`first_frame`, `texture`, `button` (with `sx`/`sy` root coordinates for clicking), `frame`, `key`, `action`, `text`,
+`quit`, `shutdown`. The window title is `Screenbox` and `with_app_id("screenbox")` is set.
+
+#### `tests/e2e/test_runner.py` — harness unit tests
+
+17 tests over marker parsing (encoding, rejection of malformed lines), case-definition invariants (unique names, one key
+per step, GUI cases launch before using the app and always quit, CLI cases never launch) and budget-file validity. These
+run with no display and no binary, so `scripts/ci.sh` executes them on a headless runner.
+
 
 ## 3. Upstream test suite inventory (verified)
 

@@ -5,6 +5,9 @@
 #   scripts/ci.sh              # full gate (fmt, clippy, deps, test, doc)
 #   scripts/ci.sh --quick      # skip doc + release build
 #
+# The harness self-check validates the E2E case definitions and the marker parser but
+# starts no window, so this stays green on a headless CI runner with no X server.
+#
 # Everything here must pass with **no libvlc installed**: unit tests use fakes from
 # `screenbox-core::testing`, and playback integration tests are gated on SCREENBOX_LIBVLC_DIR.
 set -uo pipefail
@@ -30,6 +33,8 @@ step "cargo clippy"             cargo clippy --workspace --all-targets --all-fea
 step "dependency boundaries"    ./scripts/check-deps.sh
 step "cargo test"               cargo test --workspace
 step "cargo check (release)"    cargo check --workspace --release
+step "harness self-check"       python3 tests/e2e/runner.py run --dry-run
+step "harness unit tests"       python3 -m unittest discover -s tests/e2e -p 'test_*.py'
 
 if [[ $QUICK -eq 0 ]]; then
   step "cargo doc"              env RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps

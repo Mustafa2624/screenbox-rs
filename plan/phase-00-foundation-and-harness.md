@@ -11,10 +11,10 @@ parity test; handoff/context updated.
 | Batch | Name | Depends on | Status |
 |---|---|---|---|
 | P0-B1 | Graphify & source inventory | — | DONE |
-| P0-B2 | Architecture decisions & spikes | P0-B1 | IN_PROGRESS |
-| P0-B3 | Rust workspace & quality gates | P0-B2 | PENDING |
-| P0-B4 | Test, input-injection & benchmark harness | P0-B3 | PENDING |
-| P0-B5 | Localization & manifest extraction pipeline | P0-B3 | PENDING |
+| P0-B2 | Architecture decisions & spikes | P0-B1 | DONE |
+| P0-B3 | Rust workspace & quality gates | P0-B2 | DONE |
+| P0-B4 | Test, input-injection & benchmark harness | P0-B3 | DONE |
+| P0-B5 | Localization & manifest extraction pipeline | P0-B3 | IN_PROGRESS |
 
 ---
 
@@ -118,7 +118,7 @@ parity test; handoff/context updated.
 
 ## P0-B3 — Rust workspace & quality gates
 
-- **Status:** PENDING
+- **Status:** DONE (2026-12-16)
 - **Depends on:** P0-B2
 - **Source map:** `Screenbox.slnx`, `Directory.Build.props`, `Directory.Packages.props`, `.github/workflows/*`
 
@@ -166,7 +166,7 @@ parity test; handoff/context updated.
 
 ## P0-B4 — Test, input-injection & benchmark harness
 
-- **Status:** PENDING
+- **Status:** DONE (2026-12-16)
 - **Depends on:** P0-B3
 - **Source map:** `Screenbox.Core.Tests/**` (TUnit patterns, fakes), environment inventory in
   `context/testing-and-input.md`.
@@ -229,7 +229,7 @@ parity test; handoff/context updated.
 
 ## P0-B5 — Localization & manifest extraction pipeline
 
-- **Status:** PENDING
+- **Status:** IN_PROGRESS
 - **Depends on:** P0-B3
 - **Source map:** `Screenbox/Strings/en-US/{Resources,KeyboardResources,ManifestResources}.resw`,
   `Screenbox/Strings/*/`, `Screenbox/Screenbox.csproj` (`PRIResource Remove` list), `Screenbox/Package.appxmanifest`.
