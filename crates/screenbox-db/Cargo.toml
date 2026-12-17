@@ -10,8 +10,3 @@ authors.workspace = true
 
 [lints]
 workspace = true
-
-[dependencies]
-screenbox-core.workspace = true
-thiserror.workspace = true
-tracing.workspace = true

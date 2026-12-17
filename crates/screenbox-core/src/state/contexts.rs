@@ -82,6 +82,18 @@ pub trait SettingsStorageExt: SettingsStorage {
 
 impl<T: SettingsStorage + ?Sized> SettingsStorageExt for T {}
 
+/// Sharing one storage between contexts: an `Arc<dyn SettingsStorage + Send + Sync>` is itself a
+/// [`SettingsStorage`], so each settings context can box a cheap handle to the same store.
+impl<T: SettingsStorage + ?Sized> SettingsStorage for Arc<T> {
+    fn get_stored(&self, key: &str) -> Option<Box<dyn Any + Send + Sync>> {
+        (**self).get_stored(key)
+    }
+
+    fn set_stored(&self, key: &str, value: Box<dyn Any + Send + Sync>) {
+        (**self).set_stored(key, value);
+    }
+}
+
 /// A type that can be stored in [`SettingsStorage`].
 ///
 /// Implemented for the value kinds settings use: `bool`, `i32`, `f64` and `String`. Enums are stored through their

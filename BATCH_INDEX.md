@@ -14,8 +14,8 @@ Context (important facts from each batch) → `context/batch-log.md` + domain fi
 | P0-B5 | Localization & manifest extraction pipeline (English only) | P0 | P0-B3 | `screenbox-i18n`, `manifest.json` | DONE |
 | P1-B1 | Domain models & enums | P1 | P0-B3 | `screenbox-core::models`, `::enums` | DONE |
 | P1-B2 | Reactive state, collections & messaging | P1 | P1-B1 | `screenbox-core::state`, `::messaging`, `::collections` | DONE |
-| P1-B3 | Service registry, lifecycle & diagnostics | P1 | P1-B2 | `screenbox-core::runtime`, logging/crash hooks | IN_PROGRESS |
-| P2-B1 | Media source contracts & implementations | P2 | P1-B1 | `screenbox-core::media_source`, `screenbox-media::sources` | PENDING |
+| P1-B3 | Service registry, lifecycle & diagnostics | P1 | P1-B2 | `screenbox-core::runtime`, logging/crash hooks | DONE |
+| P2-B1 | Media source contracts & implementations | P2 | P1-B1 | `screenbox-core::media_source`, `screenbox-media::sources` | IN_PROGRESS |
 | P2-B2 | FilesService & Linux filesystem integration | P2 | P1-B3, P2-B1 | `screenbox-media::files`, XDG dirs, pickers | PENDING |
 | P2-B3 | Metadata probing & thumbnail extraction | P2 | P2-B2 | `screenbox-media::metadata`, `::thumbnails` | PENDING |
 | P2-B4 | Playlist thumbnails & subtitle services | P2 | P2-B3 | `screenbox-media::playlist_thumbnails`, `::subtitles` | PENDING |
@@ -62,5 +62,5 @@ Context (important facts from each batch) → `context/batch-log.md` + domain fi
 | P10-B1 | Release builds, packaging & distribution | P10 | P9 | release binaries, flatpak/AppImage/AUR/deb | PENDING |
 | P10-B2 | Documentation, migration notes & closeout | P10 | P10-B1 | final docs, parity sign-off | PENDING |
 
-**Currently active:** P1-B3 — Service registry, lifecycle & diagnostics.
-**Next after that:** P1-B3 completes phase 1 → phase 2 (P2-B1 media sources).
+**Currently active:** P2-B1 — Media source contracts & implementations.
+**Next after that:** P2-B2 — FilesService & Linux filesystem integration.

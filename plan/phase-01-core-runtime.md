@@ -13,7 +13,7 @@ dependencies (`scripts/check-deps.sh`).
 |---|---|---|---|
 | P1-B1 | Domain models & enums | P0-B3 | DONE |
 | P1-B2 | Reactive state, collections & messaging | P1-B1 | DONE |
-| P1-B3 | Service registry, lifecycle & diagnostics | P1-B2 | IN_PROGRESS |
+| P1-B3 | Service registry, lifecycle & diagnostics | P1-B2 | DONE |
 
 ---
 
@@ -145,6 +145,7 @@ dependencies (`scripts/check-deps.sh`).
 
 ## P1-B3 — Service registry, lifecycle & diagnostics
 
+- **Status:** DONE (2026-12-17)
 - **Depends on:** P1-B2
 - **Source map:** `Screenbox.Core/Common/ServiceHelpers.cs`, `Screenbox.Core.Tests/Services/ServiceHelpersTests.cs`,
   `Screenbox.Core/Helpers/DefaultLogging.cs`, `Screenbox.Core/Helpers/SystemInformation.cs`,

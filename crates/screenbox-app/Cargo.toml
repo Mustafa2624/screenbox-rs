@@ -11,12 +11,9 @@ authors.workspace = true
 [lints]
 workspace = true
 
+
 [dependencies]
 screenbox-core.workspace = true
-screenbox-media.workspace = true
-screenbox-db.workspace = true
-screenbox-vlc.workspace = true
-screenbox-ui.workspace = true
 screenbox-i18n.workspace = true
 eframe.workspace = true
 egui.workspace = true

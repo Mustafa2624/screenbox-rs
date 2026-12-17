@@ -4,7 +4,7 @@ Plan: `../plan/phase-02-media-sources-files-metadata.md` · Active handoff: `CUR
 
 | Batch | Name | Status | Completed |
 |---|---|---|---|
-| P2-B1 | Media source contracts & implementations | PENDING | — |
+| P2-B1 | Media source contracts & implementations | IN_PROGRESS | — |
 | P2-B2 | FilesService & Linux filesystem integration | PENDING | — |
 | P2-B3 | Metadata probing & thumbnail extraction | PENDING | — |
 | P2-B4 | Playlist thumbnails & subtitle services | PENDING | — |
@@ -14,7 +14,7 @@ Plan: `../plan/phase-02-media-sources-files-metadata.md` · Active handoff: `CUR
 
 ## P2-B1 — Media source contracts & implementations
 
-- **Status:** PENDING · **Plan:** ../plan/phase-02-media-sources-files-metadata.md#p2-b1---media-source-contracts--implementations
+- **Status:** IN_PROGRESS (started 2026-12-17) · **Plan:** ../plan/phase-02-media-sources-files-metadata.md#p2-b1---media-source-contracts--implementations
 
 ### What is being done
 Port engine-neutral media-source traits (`IMediaSource`, file/URI/expandable/factory) and implementations including
@@ -25,8 +25,9 @@ Planned tasks T2.1.1–T2.1.4: traits in core, file/URI normalization, m3u parsi
 ported tests.
 
 ### What should be done next
-After P1-B1: implement contracts + file/URI/m3u, run ported `MediaSourceTests`, verify no OS/VLC deps in core,
-promote P2-B2.
+Active — see `CURRENT.md`. Audit the 10 upstream files under `Screenbox.Core/MediaSources/` and
+`MediaSourceTests.cs` (318 lines, ~11 tests), port contracts + file/URI/m3u into `screenbox-core::media_source`,
+run the ported tests, verify no OS/VLC deps in core, then update docs and promote P2-B2.
 
 ---
 

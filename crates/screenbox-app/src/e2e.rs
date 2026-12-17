@@ -162,20 +162,6 @@ impl fmt::Display for Dirs {
     }
 }
 
-/// Initialise logging. Level comes from `RUST_LOG`, defaulting to `info`; E2E runs use `warn` so marker lines
-/// are not interleaved with framework chatter.
-pub fn init_logging(args: &crate::cli::Args) {
-    use tracing_subscriber::EnvFilter;
-
-    let default = if args.test_mode { "warn" } else { "info" };
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default));
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_target(false)
-        .with_writer(std::io::stderr)
-        .try_init();
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

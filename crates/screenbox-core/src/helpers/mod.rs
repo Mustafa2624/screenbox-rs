@@ -5,5 +5,7 @@
 //! [`crate::collections`], grouping in P2-B5).
 
 mod cancellation;
+mod string_key;
 
 pub use cancellation::CancellationToken;
+pub use string_key::StringKey;

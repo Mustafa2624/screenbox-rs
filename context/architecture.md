@@ -181,12 +181,16 @@ because plugins are loaded lazily and a wrong path fails at *play* time, not at 
   stop coordinators, flush playback progress & pending playlist/recent writes, DB WAL checkpoint, release libvlc
   handles, release inhibitor/MPRIS name.
 
-### Service registry (upstream counts verified from `ServiceHelpers.cs` audit)
+### Service registry (71 registrations, verified against `ServiceHelpers.cs` in P1-B3)
 
-- 31 ViewModels registered (transient except singletons such as `CommonViewModel`, `PlaybackSessionViewModel`,
-  `VolumeViewModel` — confirm again in P1-B3), 12 Contexts (singleton), 6 Coordinators + buffer manager + progress
-  tracker (singleton), 17 Services (singleton), 4 Factories. Target mirrors this as explicit `AppServices` builder
-  (constructor injection, no reflection/global locator).
+`PopulateCoreServices` registers **71 entries**: **33 ViewModels** (30 transient + `CommonViewModel`,
+`PlaybackSessionViewModel`, `VolumeViewModel` singleton), **5 factories**, **11 contexts** (7 application + 4
+settings, all singleton), **5 coordinators** (all singleton: `ILibraryCoordinator`→`LibraryCoordinator`,
+`IPlayQueueCoordinator`→`PlayQueueCoordinator`, `IPlayQueueBufferManager`→`PlayQueueBufferManager`,
+`IPlaybackProgressTracker`→`PlaybackProgressTracker`, `IRecentMediaCoordinator`→`RecentMediaCoordinator`) and **17
+services** (all singleton). There is no `Microsoft.Extensions.DependencyInjection` container, no reflection and no
+`Ioc.Default` global locator: the port has an explicit typed `AppServices` container (constructor injection) plus
+`CORE_REGISTRATIONS`, a data-only migration checklist of the 71 upstream slots. See the P1-B3 section below.
 
 ### Startup / activation flow (upstream → target)
 
@@ -275,16 +279,17 @@ where explicitly noted. `crates/screenbox-core/src/` modules:
 | Module | Upstream source | Contents |
 |---|---|---|
 | `state/property.rs` | `ObservableRecipient` / `[ObservableProperty]` | `Property<T>` (value + local listeners; `set` returns `false` for an equal write and does not notify), `ContextId` (monotonic u64), `SubscriptionId`, `ContextNotifier` (id + optional `Rc<MessageBus>`), `same_arc` / `same_handle` (identity comparison) |
-| `state/contexts.rs` | `Screenbox.Core/Contexts/**` (12 files) | 12 contexts, `SettingsStorage` / `SettingsStorageExt` / `SettingsCache` / `SettingsContextCore`, `SettingKind`, `settings_context!` |
+| `state/contexts.rs` | `Screenbox.Core/Contexts/**` (11 contexts + `SettingsContextBase.cs`) | 11 contexts (7 app + 4 settings), `SettingsStorage` / `SettingsStorageExt` (`Arc<T>` forwarding impl) / `SettingsCache` / `SettingsContextCore`, `SettingKind`, `settings_context!` |
 | `state/timer.rs` | `DispatcherQueueTimer` + `Debounce` | `Clock` trait, `SystemClock`, `TimerQueue` (owns all timers), `Timer` handle (`start`, `stop`, `pause`, `resume`, `set_callback`, repeating), debounce |
 | `collections.rs` | `BulkObservableCollection.cs`, `CollectionExtensions.cs` | `ObservableCollection<T>`, `BulkObservableCollection<T>`, `CollectionChange<T>`, `DeferredScope`, `sync_items` / `sync_items_by` / `clear_items`, `ObservableList<T>` |
 | `messaging/mod.rs` | `IMessenger` + `MessageBus` | `MessageBus`, `Subscription` (RAII guard), `MessageSender` (weak), `ReplySlot<T>` (`Arc`+`Mutex`+`Condvar`, the only `Send` type here), `PropertyChangedMessage<T>` |
 | `messages/*.rs` | `Screenbox.Core/Messages/*.cs` (33 files) | 34 message types + `SettingChangedMessage<C,T>`; grouped as `value`, `request`, `dialog`, `notification`, `plain`, `suspending` |
-| `dispatch.rs` | `DispatcherQueueExtensions` | `Dispatcher` trait (`try_enqueue`, `has_thread_access`, `try_execute_or_enqueue`), `QueueDispatcher`, `ThreadDispatcher` + `DispatcherGuard`, `InlineDispatcher`, `ClosedDispatcher` |
-| `testing/` | `MemorySettingsStorage`, `DispatcherQueueTestHelper` | `TestClock` (+ `queue()`, `advance_and_poll`), `TestDispatcher` (`run_pending`, `run_next`, `clear`, `detached`), `MemorySettingsStorage` |
+| `dispatch.rs` | `DispatcherQueueExtensions` | `Dispatcher` trait (`try_enqueue`, `has_thread_access`; object-safe so it sits in `Arc<dyn Dispatcher>`), `DispatcherExt::try_execute_or_enqueue` blanket impl, `QueueDispatcher`, `ThreadDispatcher` + `DispatcherGuard`, `InlineDispatcher`, `ClosedDispatcher` |
+| `testing/` | `MemorySettingsStorage`, `DispatcherQueueTestHelper` | `TestClock` (+ `queue()`, `advance_and_poll`), `TestDispatcher` (`run_pending`, `run_next`, `clear`, `detached`), `MemorySettingsStorage`, `MemoryDatabase` (full `DatabaseService` fake for lifecycle/coordinator tests) |
 | `helpers/cancellation.rs` | `CancellationToken` | cooperative cancellation flag used by timers and background work |
+| `helpers/string_key.rs` | `IStringKey` | `StringKey` trait (`fn key(&self) -> &str`) for grouped list headers (P2-B5/P5-B3) |
 
-**Contexts (12) and property lists.**
+**Contexts (11) and property lists.**
 
 Do not read this as a data dump: every context below is a plain struct with typed getters (`x(&self) -> T` / `&T`),
 mutating setters (`set_x(&mut self, …) -> bool`, `false` = equal write, no notification), and listeners
@@ -412,6 +417,102 @@ no-op → empty reference (Bulk: `Clear`, else backward `RemoveAt`) → empty ta
 (never `Move`) → trim trailing; pinned event expectations in `tests/collections.rs`). The comparer variants exist
 because `Arc<S>` compares by value while upstream's `IndexOf` compares references. `SyncObservableGroups` stays in
 P2-B5 with the grouping types.
+
+### Runtime — service registry, lifecycle & diagnostics (P1-B3)
+
+`crates/screenbox-core/src/runtime/` turns the domain/state vocabulary into a runnable core:
+
+| Module | Contents |
+|---|---|
+| `runtime/registry.rs` | `AppServices` (`clock`, `dispatcher`, `settings`, `database`, `telemetry`; `Send + Sync`), `AppServicesBuilder` (requires dispatcher/settings/database, defaults `SystemClock` + `NoopTelemetry`), `ServiceRegistration` / `ServiceLifetime` / `ServiceCategory`, `CORE_REGISTRATIONS` (71 upstream slots in source order with owner crate), `validate_core_registrations`, expected-count constants |
+| `runtime/lifecycle.rs` | `SettingsContexts` (the four settings contexts over one shared `Arc<dyn SettingsStorage>`), `Phase` (`Created/Starting/Running/Suspending/Stopped`), `Lifecycle`, `StartupReport`/`ShutdownReport`, `StepOutcome` |
+| `runtime/diagnostics.rs` | `LoggingOptions`, `init_logging` → `LogHandle`, file sink with size rotation, `install_panic_hook`, `panic_payload_message`, `TelemetryService` / `NoopTelemetry`, `TELEMETRY_FLUSH_TIMEOUT` (2 s), `DEFAULT_ROTATE_AT_BYTES` (4 MiB) |
+| `runtime/errors.rs` | `ResourceKey` / `UserMessage`, `DatabaseError`, `RuntimeError`, `CriticalError`, `RegistryError`, `LifecycleError`, `LoggingError`, known resource-key constants |
+| `services/database.rs` | `DatabaseService`: full synchronous port of upstream `IDatabaseService` (15 methods: init, cache load/save, progress replace/load, playlist save/load/list/delete, recent load/upsert/delete/clear, checkpoint), returning `Result<_, DatabaseError>`; implemented by `screenbox-db` in P3-B1 and by `testing::MemoryDatabase` now |
+| `helpers/string_key.rs` | `StringKey` (`IStringKey`) trait |
+
+**The upstream graph (71 slots).** ViewModels (33): transient `PlayerElementViewModel`, `PropertyViewModel`,
+`ChapterViewModel`, `CompositeTrackPickerViewModel`, `SeekBarViewModel`, `VideosPageViewModel`,
+`NetworkPageViewModel`, `FolderViewPageViewModel`, `FolderListViewPageViewModel`, `PlayerControlsViewModel`,
+`CastControlViewModel`, `PlayerPageViewModel`, `MainPageViewModel`, `PlayQueuePageViewModel`,
+`SettingsPageViewModel`, `PlayQueuePanelViewModel`, `AlbumDetailsPageViewModel`, `ArtistDetailsPageViewModel`,
+`PlaylistDetailsPageViewModel`, `SongsPageViewModel`, `AlbumsPageViewModel`, `ArtistsPageViewModel`,
+`AllVideosPageViewModel`, `MusicPageViewModel`, `SearchResultPageViewModel`, `NotificationViewModel`,
+`HomePageViewModel`, `PlaylistViewModel`, `PlaylistsPageViewModel`, `SelectionViewModel`; singleton
+`CommonViewModel`, `PlaybackSessionViewModel`, `VolumeViewModel`. Factories (5): `IMediaSourceFactory` →
+`MediaSourceFactory` (singleton, core), `MediaViewModelFactory` and `StorageItemViewModelFactory` (singleton, app),
+`ArtistViewModelFactory` and `AlbumViewModelFactory` (transient, app). Contexts (11): `PlayerContext`,
+`PlaylistsContext`, `RecentContext`, `CastContext`, `LibraryContext`, `PlayQueueContext`, `WindowContext`,
+`PlayerSettingsContext`, `LibrarySettingsContext`, `PlaybackSettingsContext`, `GeneralSettingsContext` (core).
+Coordinators (5): `LibraryCoordinator`, `PlayQueueCoordinator`, `PlayQueueBufferManager`, `PlaybackProgressTracker`,
+`RecentMediaCoordinator` (core). Services (17, all singleton):
+
+| Service | Implementation | Owner crate |
+|---|---|---|
+| `ISettingsStorage` | `SettingsStorage` | `screenbox-core` |
+| `IDatabaseService` | `DatabaseService` | `screenbox-db` |
+| `IPlayerService` | `PlayerService` | `screenbox-vlc` |
+| `IFilesService` | `FilesService` | `screenbox-media` |
+| `ILibraryService` | `LibraryService` | `screenbox-core` |
+| `ISearchService` | `SearchService` | `screenbox-media` |
+| `IWindowService` | `WindowService` | `screenbox-app` |
+| `ICastService` | `CastService` | `screenbox-vlc` |
+| `ISystemMediaTransportControlsService` | `SystemMediaTransportControlsService` | `screenbox-app` |
+| `IPlaybackControlService` | `PlaybackControlService` | `screenbox-core` |
+| `IQueueService` | `QueueService` | `screenbox-core` |
+| `IPlaylistService` | `PlaylistService` | `screenbox-core` |
+| `IPlaylistThumbnailService` | `PlaylistThumbnailService` | `screenbox-media` |
+| `ISourceMetadataService` | `StorageMetadataService` | `screenbox-media` |
+| `IPlaybackMetadataService` | `VlcMetadataService` | `screenbox-vlc` |
+| `IMediaThumbnailService` | `MediaThumbnailService` | `screenbox-media` |
+| `ISubtitleService` | `SubtitleService` | `screenbox-media` |
+
+The UI-thread-confined application contexts are deliberately **not** fields of `AppServices` (`Send + Sync`): the
+settings contexts live in `SettingsContexts`, constructed by `Lifecycle::new` on the thread owning the `Rc<MessageBus>`;
+the application contexts are wired by the composition root on the same thread (P7-B1). `SettingsStorage` is
+object-safe and `Arc<dyn SettingsStorage + Send + Sync>` itself implements `SettingsStorage`, so all four settings
+contexts share one store.
+
+**Startup.** `Lifecycle::start` (only from `Created`; otherwise `LifecycleError::WrongPhase`):
+1. `DatabaseService::initialize` — failure is logged and recorded, startup continues degraded (upstream
+   `StartupInitAsync` catches and logs).
+2. settings load — `SettingsContexts::warm()` reads every one of the 36 settings getters (5 General, 4 Library,
+   6 Playback, 21 Player), populating the write-through caches; reads never persist defaults.
+3. composition-root steps registered with `add_startup_step(name, FnOnce(&AppServices, &CancellationToken) ->
+   Result<(), RuntimeError>)`, in registration order (playback services → contexts → coordinators → background
+   library/playlist/recent loads; the cancellation token starts the root token for background workers). A failing
+   step is logged and recorded; later steps still run. Returns `StartupReport` (`outcomes`, `failures()`,
+   `had_failures()`, `elapsed`).
+
+**Suspension/shutdown.** `Lifecycle::suspend` (only from `Running`; a second call returns the stored report without
+re-running anything; before start it is `WrongPhase`):
+1. cancel the root `CancellationToken`;
+2. run composition-root steps registered with `add_suspend_step` (join workers, stop coordinators), each under
+   `catch_unwind`;
+3. send `SuspendingMessage` on the bus and run each contributed `SuspendingTask` under `catch_unwind` (a panic is
+   logged and recorded; the remaining tasks still run);
+4. flush telemetry when `TelemetryService::is_enabled()` (2 s budget);
+5. `DatabaseService::checkpoint` (WAL truncate) after the save tasks wrote progress, recents and playlists.
+Returns `ShutdownReport` (`suspended_tasks`, `failures`, `clean()`, `elapsed`).
+
+**Logging & telemetry.** `LoggingOptions::for_app(test_mode, Some(&log_dir))` defaults to filter `warn` in E2E mode
+and `info` otherwise, ANSI on only when stderr is a terminal, and `<cache>/logs/screenbox.log`. `RUST_LOG` overrides
+the filter. `init_logging` tees stderr + file (plain, no ANSI in the file), rotates the existing file to
+`<name>.1` when it reaches 4 MiB, and returns `LoggingError` instead of panicking if a global subscriber is already
+installed. The panic hook logs payload + location + optional backtrace, flushes the file and enabled telemetry, then
+chains to the previous hook. `SBX_E2E` marker lines stay on stdout in the app's `e2e` module (not a tracing layer),
+so the P0-B4 parser contract is unchanged. Upstream telemetry (`SentryTelemetryService`) is enabled only when a DSN
+(`Secrets.SentryDsn`) is non-empty and reports exceptions/diagnostics only (no usage tracking per `PRIVACY.md`); the
+port ships `NoopTelemetry` (disabled) as the default and only flushes an enabled backend, with no DSN compiled in.
+`--services-check` runs `AppServices` over `MemoryDatabase`/`MemorySettingsStorage`/`InlineDispatcher`, emits
+`SBX_E2E ready` between `start()` and `suspend()`, and exits 0 (or 1 with `shutdown reason=error`).
+
+**Errors & resource keys.** `ResourceKey` wraps a `.resw` symbol (structured for translations; English only ships).
+`UserMessage` exposes `resource_key()` + non-localised `detail()`. `DatabaseError`/`RuntimeError` map as upstream's
+critical dialogs; `CriticalError` maps Linux conditions to existing upstream keys — `NoRenderer` → `CriticalError`,
+`LibVlcUnavailable` → `FailedToInitializeNotificationTitle`, `Other` → `CriticalError` — no Windows-only Direct3D
+text and no new resource keys (the mirrored `.resw` tables are unchanged). `IContentFrame`, `IDialog`,
+`IPropertiesDialog` and `NavigationMetadata` are UI contracts and wait for P7; `StringKey` is in `helpers`.
 
 ## 3. Files and tools for this area
 

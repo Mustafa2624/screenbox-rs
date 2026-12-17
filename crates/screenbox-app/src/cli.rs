@@ -14,6 +14,8 @@ pub struct Args {
     pub print_dirs: bool,
     /// Print the file-type associations extracted from the manifest and exit.
     pub print_manifest: bool,
+    /// Build the runtime services, run the lifecycle startup/shutdown and exit (headless check).
+    pub services_check: bool,
     /// Paths/URIs to open on startup (file association activation).
     pub open: Vec<String>,
     /// Window geometry as `WxH` or `WxH+X+Y`.
@@ -94,6 +96,7 @@ Options:
   --exit-after MS        Quit automatically after MS milliseconds
   --print-dirs           Print resolved directories and exit
   --print-manifest       Print file-type associations and MIME types, then exit
+  --services-check       Run the headless runtime services/lifecycle check and exit
   -h, --help             Show this help
   -V, --version          Show version
 
@@ -117,6 +120,7 @@ file-association activation upstream gets from the Windows manifest.";
                 "-V" | "--version" => args.version = true,
                 "--print-dirs" => args.print_dirs = true,
                 "--print-manifest" => args.print_manifest = true,
+                "--services-check" => args.services_check = true,
                 "--test-mode" => args.test_mode = true,
                 "--trace-markers" => args.trace_markers = true,
                 "--test-fast-animations" => {
@@ -267,5 +271,11 @@ mod tests {
     fn missing_value_is_an_error() {
         assert!(parse(&["--geometry"]).is_err());
         assert!(parse(&["--exit-after"]).is_err());
+    }
+
+    #[test]
+    fn services_check_flag_parses() {
+        assert!(!parse(&[]).unwrap().services_check);
+        assert!(parse(&["--services-check"]).unwrap().services_check);
     }
 }

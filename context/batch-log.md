@@ -741,3 +741,96 @@ filtered-copy test pins the same collect-before-mutate behaviour. `DispatcherQue
   `SyncObservableGroups` (the change-event interface is ready).
 - P3-B3: JSON/backing settings store implementing `SettingsStorage`; P4/P5 coordinators write through these
   contexts; P6 maps `CollectionChange<T>` to egui.
+
+## P1-B3 — Service registry, lifecycle & diagnostics
+
+- **Status:** DONE (2026-12-17)
+- **Plan:** `../plan/phase-01-core-runtime.md#p1-b3---service-registry-lifecycle--diagnostics`
+- **Source map:** `Screenbox.Core/Common/ServiceHelpers.cs`, `Screenbox.Core.Tests/Services/ServiceHelpersTests.cs`,
+  `Screenbox.Core/Services/IDatabaseService.cs`, `Screenbox.Core/Helpers/{DefaultLogging,SystemInformation}.cs`,
+  `Screenbox.Core/Common/{IContentFrame,IDialog,IPropertiesDialog,IStringKey,NavigationMetadata}.cs`,
+  `Screenbox/Services/{ITelemetryService,SentryTelemetryService}.cs`, `PRIVACY.md`, `Screenbox/App.xaml.cs`.
+
+### What was done
+
+```
+src/runtime/{mod,registry,lifecycle,errors,diagnostics}.rs  AppServices + 71-slot graph ledger, Lifecycle +
+                                                            SettingsContexts, tracing/file logging/panic hook,
+                                                            TelemetryService, thiserror boundary errors
+src/services/database.rs, services/mod.rs                   full synchronous DatabaseService contract (15 methods)
+src/helpers/string_key.rs                                   StringKey (IStringKey) trait
+src/testing/mod.rs                                          + MemoryDatabase (full DatabaseService fake)
+src/state/contexts.rs                                       + SettingsStorage for Arc<T>
+src/dispatch.rs                                             Dispatcher object-safe; DispatcherExt::try_execute_or_enqueue
+crates/screenbox-app/src/{services,main,e2e,cli}.rs         --services-check, LoggingOptions wiring, panic hook
+crates/screenbox-core/tests/runtime.rs                      14 tests (ServiceHelpersTests equivalents + lifecycle)
+```
+
+### Key facts & corrections (source is authoritative)
+
+- **`PopulateCoreServices` has 71 registrations, not the plan's guessed counts**: **33** ViewModels (30 transient +
+  `CommonViewModel`, `PlaybackSessionViewModel`, `VolumeViewModel` singleton; plan said 31), **5** factories
+  (plan said 4; `IMediaSourceFactory`→`MediaSourceFactory`, `MediaViewModelFactory`, `StorageItemViewModelFactory`
+  singleton; `ArtistViewModelFactory`, `AlbumViewModelFactory` transient), **11** contexts (plan said 12; 7 app + 4
+  settings, all singleton; `Contexts/**` has 12 files including `SettingsContextBase.cs`), **5** coordinators
+  (plan said 6; `LibraryCoordinator`, `PlayQueueCoordinator`, `PlayQueueBufferManager`, `PlaybackProgressTracker`,
+  `RecentMediaCoordinator`), **17** services (unchanged). `CORE_REGISTRATIONS` stores all 71 in source order with
+  upfront lifetime and owner crate; validation enforces per-category counts, unique non-empty names, mapped
+  interface→implementation for coordinators/services, concrete names for VMs/factories, singleton contexts.
+- **Upstream DI is a global locator; the port has none.** `AppServices` is a typed `Send + Sync` container of the
+  five live runtime contracts (clock, dispatcher, settings, database, telemetry); builder requires dispatcher,
+  settings and database, defaults `SystemClock` and `NoopTelemetry` (`MissingServices` lists all missing at once).
+  The `Rc<MessageBus>`-owning UI contexts are deliberately not in `AppServices`: `SettingsContexts` carries the four
+  settings contexts over one shared `Arc<dyn SettingsStorage>` and is constructed by `Lifecycle::new` on the UI
+  thread. Application contexts stay UI-thread-owned (P7-B1).
+- **Lifecycle mirrors `App.xaml.cs`**: startup = database initialize (failure logged/recorded, startup continues
+  degraded, like `StartupInitAsync`) → settings warm (reads all 36 getters across 5/4/6/21 settings; never persists
+  defaults) → composition-root startup steps in order (`add_startup_step`, receiving `&AppServices` and the root
+  `CancellationToken`, failures logged/recorded, later steps continue). Suspend = cancel token → suspend steps
+  (`catch_unwind`) → `SuspendingMessage` drain (each task `catch_unwind`, panics recorded and remaining tasks still
+  run; `suspended_tasks` count) → telemetry flush when enabled (2 s budget) → `DatabaseService::checkpoint`.
+  `suspend` before start is `LifecycleError::WrongPhase`; repeated `suspend` returns the stored `ShutdownReport`
+  without re-running; repeated `start` is `WrongPhase`.
+- **Logging/telemetry upstream observation:** `DefaultLogging.CreateLogger<T>()` is a static
+  `Microsoft.Extensions.Logging` logger; `SentryTelemetryService` enables itself only when `Secrets.SentryDsn` is
+  non-empty, reports exceptions/diagnostics (no usage tracking per `PRIVACY.md`), and flushes with a 2 s timeout for
+  `sentry.io` (0.5 s otherwise). The port has no Sentry dependency or DSN: `TelemetryService` +
+  `NoopTelemetry` (disabled, default); only an explicitly enabled backend is flushed on suspend/panic.
+  `init_logging` tees stderr + `<cache>/logs/screenbox.log` (plain file, ANSI only on a terminal), filters from
+  `RUST_LOG` else `warn` in `--test-mode` / `info` otherwise, rotates the existing file to `.1` at 4 MiB, returns
+  `LoggingError::AlreadyInitialized` instead of panicking; panic hook logs payload/location/backtrace, flushes file
+  and enabled telemetry, then chains the previous hook. `SBX_E2E` markers remain stdout-only in `app::e2e`.
+- **`IDatabaseService` is 15 synchronous methods** (`initialize`, load library cache, save music/video cache,
+  replace/load playback progress, save/load/list/delete playlist, load/upsert/delete/clear recent, checkpoint) with
+  `Result<_, DatabaseError>`. `testing::MemoryDatabase` implements the full trait in memory (caches replaced
+  wholesale, playlists newest-first, recents sorted by `last_played` and pruned, checkpoint counter).
+- **Error model:** `ResourceKey`/`UserMessage` map to existing upstream `.resw` names only — no new keys because the
+  mirrored string tables are checked for equality with upstream (`scripts/check-generated.py`). Linux critical
+  errors: `NoRenderer` → `CriticalError`, `LibVlcUnavailable` → `FailedToInitializeNotificationTitle`, `Other` →
+  `CriticalError` (no Windows Direct3D text). `IContentFrame`, `IDialog`, `IPropertiesDialog`, `NavigationMetadata`
+  need the UI toolkit and are deferred to P7; `StringKey` (`IStringKey`) is landed in `helpers`.
+- **`cargo::unused_dependencies` is now `warn`.** Skeleton crates' speculative deps were dropped (app no longer
+  depends on db/media/ui/vlc until wired; db/media/ui have no deps yet; unused workspace path deps for those four
+  were removed from the root table and must be re-added with the batches that first need them; `screenbox-vlc`
+  keeps its manual-lints override). `cargo check --workspace --all-targets` is warning-free.
+- `screenbox-app::--services-check` builds `AppServices` over `MemoryDatabase` + `MemorySettingsStorage` +
+  `InlineDispatcher`, runs `Lifecycle::start()`/`suspend()`, emits `SBX_E2E ready` between them, and lets `main`
+  emit the existing closing `shutdown reason=clean|error`. `e2e::init_logging` was replaced by the core `init_logging`.
+
+### Evidence
+
+| Check | Result |
+|---|---|
+| `cargo test -p screenbox-core` | **243 tests** (169 lib + 32 collections + 9 json_parity + 14 runtime + 19 state/messaging), 0 failed; 3 doc tests ignored (`no_run`) |
+| `cargo test -p screenbox-app` | 27 tests, 0 failed |
+| `cargo clippy --workspace --all-targets --all-features -- -D warnings` | clean |
+| `RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps` | clean |
+| `./scripts/check-deps.sh` | 7 crates, boundaries respected |
+| `cargo deny check` | advisories/bans/licenses/sources ok |
+| `./scripts/ci.sh` | **CI PASSED** (fmt, clippy, deps, tests, release check, harness self-check + unit tests, generated artefacts, deny, docs, release build) |
+| Headless check | `screenbox --services-check --test-mode --data-dir …` printed `SBX_E2E startup`, `SBX_E2E ready at=0.5 steps=2`, `SBX_E2E shutdown reason=clean`; exit 0 |
+
+Follow-ups: P3-B1 implements `DatabaseService` in `screenbox-db`; P2-B2/P3 add `FilesService` etc. to `AppServices`
+as their contracts land; P7-B1 wires real composition root/application contexts and the deferred UI contracts;
+add workspace path deps back (db/media/ui/vlc) when first used.
+

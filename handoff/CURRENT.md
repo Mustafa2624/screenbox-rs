@@ -1,155 +1,143 @@
 # CURRENT HANDOFF — Active Batch
 
-**Updated:** 2026-12-16
+**Updated:** 2026-12-17
 **Project:** Screenbox → Linux (Rust) port, workspace `/home/zain/Projects/screenbox-rs`
 **Reference source:** `/home/zain/Projects/screenbox` @ `e267e222` (GPL-3.0, read-only)
 **Knowledge graph:** `/home/zain/Projects/screenbox/graphify-out/` (8,784 nodes, 22,318 edges, 308 communities)
-**Active batch:** **P1-B3 — Service registry, lifecycle & diagnostics** (`IN_PROGRESS`)
-**Plan:** `plan/phase-01-core-runtime.md#p1-b3---service-registry-lifecycle--diagnostics`
-**Previous batches:** Phase 0 complete — P0-B1…P0-B5 all DONE; P1-B1 DONE; **P1-B2 DONE** (2026-12-16)
+**Active batch:** **P2-B1 — Media source contracts & implementations** (`IN_PROGRESS`)
+**Plan:** `plan/phase-02-media-sources-files-metadata.md#p2-b1---media-source-contracts--implementations`
+**Previous batches:** Phase 0 complete — P0-B1…P0-B5 DONE; **Phase 1 complete** — P1-B1, P1-B2, **P1-B3 DONE**
+(2026-12-17)
+
+**Phase promotion (End Note):** Phase 1 is complete, so Phase 2 was started without asking. P2-B1 depends on P1-B1
+(satisfied). P1-B3 also delivered `DatabaseService`, `runtime/{registry,lifecycle,diagnostics,errors}` and
+`DispatcherExt`, which later batches build on.
 
 ---
 
 ## 1. What is being done
 
-Port the runtime plumbing that turns the P1-B1/P1-B2 vocabulary into a running core:
+Port `Screenbox.Core/MediaSources/*.cs` (10 files) and `Screenbox.Core.Tests/MediaSources/MediaSourceTests.cs`
+(318 lines) into engine-neutral, WinRT-free Rust:
 
-- **Registration graph** — an explicit `AppServices` builder replacing
-  `ServiceHelpers.PopulateCoreServices` (no runtime reflection): the 31 ViewModel constructors (3 of them
-  singletons), the 12 Contexts (singletons), 4 Coordinators + buffer manager + progress tracker (singletons), 17
-  services (singletons) and 4 factories. Traits + `Arc<dyn Trait>` (or generic wiring), constructor injection
-  only, **no global service locator**.
-- **Lifecycle & shutdown** — startup order (DB init → settings load → playback services → contexts → coordinators
-  start → background library/playlist/recent loads), graceful shutdown via the `SuspendingMessage` task
-  collection (flush playback progress, recent, playlists, DB WAL checkpoint), re-entrancy-safe dispose order,
-  cancellation tokens for background jobs.
-- **Logging, tracing & diagnostics** — local `tracing` setup (structured logs, file/stdio sinks; telemetry
-  **off by default** per upstream `PRIVACY.md`), E2E marker support (`SBX_E2E` log lines — see P0-B4 contract),
-  a panic hook that logs and flushes, no silent `catch {}` swallowing.
-- **Error model** — crate-level `thiserror` error enums at service boundaries, UI-friendly messages via resource
-  keys (`IStringKey` equivalent in `screenbox-i18n`, English only), VLC-style critical errors mapped to Linux
-  equivalents (`CriticalErrorMessage`).
-- **Tests** — port `Screenbox.Core.Tests/Services/ServiceHelpersTests.cs` so the full registration graph resolves
-  with fakes; probe that the app binary starts a headless "services ready" path under the E2E env and exits cleanly.
+- **Contracts:** `IMediaSource` (`Location`, `Name`, `MediaType`), `IFileMediaSource` (`Path`, `FileType`, `Token`,
+  cached-file access), `IUriMediaSource` (`Uri`), `IExpandableMediaSource` (`ExpandAsync`/synchronous expansion),
+  `IMediaSourceFactory` (`Create` from path/URI).
+- **Implementations:** `FileMediaSource`, `UriMediaSource`, `M3uPlaylistMediaSource` (m3u/m3u8 expansion with
+  `#EXTINF` titles/durations and relative path/URI resolution), `ExpandedMediaItem` (`Source`, `Title`, `Duration`),
+  `MediaSourceFactory` (path/URI detection, `.m3u`/`.m3u8` → expandable).
+- **Scope:** pure logic in `screenbox-core`; no manifest/DB/player/UI work. Do not copy assets.
 
-Also in this batch's scope (deferred here from P1-B2):
-
-- Flip `cargo::unused_dependencies` from `allow` to `warn` in the workspace `Cargo.toml` (the rationale comment
-  says "flip in P1-B3"; `screenbox-core`'s `tracing` dep gets its real initialization here).
-- `tracing` initialization lives here; the dependency is already in `crates/screenbox-core/Cargo.toml`.
-
-No UI, no libvlc, no SQLite I/O (the DB layer is P3-B1 — the lifecycle calls into a trait, tested with a fake).
+Dependencies already met: P1-B1 domain (`MediaPlaybackType`, `TimeSpan`, `models`), P1-B2/P1-B3 state/helpers
+(`CancellationToken` etc.).
 
 ## 2. How it is being done
 
-### Tasks (T1.3.1 – T1.3.5, full text in the plan file)
+### Tasks (T2.1.1 – T2.1.4, full text in the plan file)
 
-1. **Registration graph (T1.3.1).** Mirror `ServiceHelpers.PopulateCoreServices` as an explicit builder in
-   `crates/screenbox-core/src/runtime/registry.rs`. Counts from the upstream audit: 31 ViewModel constructors
-   (transient except `CommonViewModel`, `PlaybackSessionViewModel`, `VolumeViewModel` singleton), 12 Contexts
-   singleton, 4 Coordinators + buffer manager + progress tracker singleton, 17 services singleton, 4 factories.
-   Keep interface/impl separation (`Arc<dyn Trait>` or generic wiring) and constructor injection only.
-2. **Lifecycle & shutdown (T1.3.2).** `runtime/lifecycle.rs`: startup sequence and shutdown that drains the
-   `SuspendingMessage` task list (P1-B2's `SuspendingMessage::add_task`), in a fixed order, re-entrancy-safe.
-   Background jobs get `CancellationToken`s (`screenbox_core::helpers::CancellationToken`, already ported).
-3. **Logging, tracing & diagnostics (T1.3.3).** Inspect upstream `Microsoft.Extensions.Logging` + Sentry usage
-   (`Screenbox/Services/SentryTelemetryService.cs`, `ITelemetryService.cs`) and `PRIVACY.md`; record the
-   observation in `context/batch-log.md`. Implement local `tracing` setup (file/stdio sinks, opt-in telemetry off
-   by default), keep `SBX_E2E` markers working exactly as the P0-B4 harness expects, add a panic hook that logs and
-   flushes.
-4. **Error model (T1.3.4).** `runtime/errors.rs` with `thiserror` enums at service boundaries; `IStringKey`
-   equivalent (resource keys, English only) in `screenbox-i18n`; map VLC-style critical errors.
-5. **Port ServiceHelpersTests (T1.3.5).** Assert the full graph resolves with fakes, singletons share identity,
-   transients do not.
+1. **T2.1.1 Port contracts** — mirror the upstream properties/methods (`Location`, `Name`, `MediaType`,
+   `IsFromLibrary` if present, `IsExpandable`, expansion that works with an injectable file/subtitle reader,
+   token/identity semantics). Engine-neutral traits; no libvlc types. M3U/M3U8 expansion rules from
+   `M3uPlaylistMediaSource.cs`: parse local paths and URIs, relative paths resolved against the playlist directory,
+   comments, `#EXTINF:<seconds> <artist?> ,<title>` titles/durations, BOM, CRLF, UTF-8 for `.m3u8` (upstream uses
+   `Encoding.Default` for `.m3u`, which is UTF-8 on modern .NET — confirm/handle bytes sensibly on Linux),
+   HLS manifests (`#EXT-X-TARGETDURATION` / `#EXT-X-STREAM-INF`) return empty (play directly).
+2. **T2.1.2 Port implementations** — `FileMediaSource` (path-based; extension/`MediaType` via upstream
+   `FilesHelpers` rules, name includes extension in upstream C# `FileMediaSource` — verify tests), `UriMediaSource`
+   (`Uri`, `Location = original string`, `Name = last URI segment percent-decoded`, `MediaType = Unknown`),
+   `ExpandedMediaItem`, `MediaSourceFactory` (`Create(pathOrUri)`: absolute non-file URI → `UriMediaSource`;
+   `file:` URI → local path; `.m3u`/`.m3u8` case-insensitive → `M3uPlaylistMediaSource`; else `FileMediaSource`),
+   `UpdateStorageFile` equivalent collapsed to path-based behaviour (WinRT cache hooks disappear or become optional).
+3. **T2.1.3 Tests** — port `MediaSourceTests` (~11 NUnit tests; source read in this session): path/URI creation,
+   video `.ts`/`.m2ts` classification, `.m3u`/`.m3u8` expandable + `MediaType::Playlist`, file URI normalization,
+   `FilesHelpers` extension checks, m3u `#EXTINF` + relative paths, missing/invalid playlist handling, `#EXT-X-*`
+   HLS rejection, equality/dedupe if upstream tests cover it. Add small m3u fixtures (tracked under
+   `crates/screenbox-core/tests/fixtures/` if files are needed; P0-B4 root `tests/fixtures/` is git-ignored).
+4. **T2.1.4 Source-name/metadata conventions** — URL percent-decoding, Windows path input tolerance (C# tests use
+   `C:\...` paths; decide whether `FileMediaSource` works on path strings independent of host OS — it should parse
+   names/extensions for `C:\Music\...` even on Linux), name extraction without touching the filesystem, dotfile
+   notes.
 
-### What already exists to build on (from P1-B2)
+### Key upstream facts (verified in this session)
 
-- `crates/screenbox-core/src/state/contexts.rs` — all 12 Contexts (singletons in this batch's graph; they are
-  `Rc`-free plain structs, so the registry will hold them as `Arc<Mutex<…>>` or make the graph own them on the
-  UI thread — decide and document). `SettingsStorage`/`SettingsStorageExt` are object-safe and `MemorySettingsStorage`
-  is available from `screenbox_core::testing`.
-- `crates/screenbox-core/src/messaging/mod.rs` — `MessageBus` (thread-confined `Rc`), `MessageSender`,
-  `Subscription`, `ReplySlot`. `SuspendingMessage` (`messages/suspending.rs`) already collects
-  `SuspendingTask(Box<dyn FnOnce() + Send>)`.
-- `crates/screenbox-core/src/dispatch.rs` — `Dispatcher` trait + `QueueDispatcher`, `ThreadDispatcher`,
-  `InlineDispatcher`, `ClosedDispatcher`, `TestDispatcher`.
-- `crates/screenbox-core/src/helpers/cancellation.rs` — `CancellationToken`.
-- `crates/screenbox-core/src/messages/*` — 34 messages incl. `CriticalErrorMessage`, `NotificationMessage`
-  (`NotificationLevel::Error` etc.), `SuspendingMessage`.
-- `crates/screenbox-core/src/testing/mod.rs` — `TestClock`, `TestDispatcher`, `MemorySettingsStorage`.
-- `crates/screenbox-core/src/lib.rs` declares `coordinators`, `media_source`, `playback`, `services` (all still
-  placeholder modules) but **not** `runtime` — add `pub mod runtime;` with this batch. `tracing` is already a
-  dependency of `screenbox-core` and currently unused (that is why `cargo::unused_dependencies` is `allow`).
-- `screenbox-app` exists (P0-B4 window + `SBX_E2E` markers in `crates/screenbox-app/src/{cli,e2e,probe}.rs`).
-  See `tests/e2e/runner.py` and `tests/baselines/budgets.json` — **do not modify** them.
+- `Screenbox.Core/MediaSources/`: `IMediaSource` (24 lines), `IFileMediaSource` (45), `IUriMediaSource` (14),
+  `IExpandableMediaSource` (17), `IMediaSourceFactory` (13), `ExpandedMediaItem` (12, record with `Source`, optional
+  `Title`, `Duration`), `FileMediaSource` (108), `UriMediaSource` (26), `M3uPlaylistMediaSource` (172),
+  `MediaSourceFactory` (61).
+- `FileMediaSource`: `Location => Path`; `Path`, `FileType` (`Path.GetExtension`, leading dot), `Name`
+  (`Path.GetFileName`, keeps extension), `MediaType = FilesHelpers.GetMediaTypeForExtension(FileType)` (StorageFile
+  ctor uses `GetMediaTypeForFile`). Upstream `MediaSourceTests` expects:
+  `FileMediaSource_FromPath_PopulatesProperties` (`Name == "AwesomeSong.mp3"`, `.mp3` → `Music`), video `.ts`,
+  `.m2ts`, `.mp4` → `Video`, `.m3u`/`.m3u8` → `Playlist` + `IExpandableMediaSource`/`IFileMediaSource`,
+  `file:///C:/Media/Track01.flac` → path `C:\Media\Track01.flac` (`Uri.LocalPath` on Windows; Linux port should
+  normalize to a sensible path — inspect all tests and document the chosen cross-platform rule).
+- `UriMediaSource`: `Location = uri.OriginalString`, `Name = Uri.UnescapeDataString(uri.Segments.Last())` (empty
+  when no segments), `MediaType = MediaPlaybackType::Unknown`.
+- `MediaSourceFactory.Create(string)`: `Uri.TryCreate(absolute)` && `!uri.IsFile` → `UriMediaSource`; if `uri.IsFile`
+  → `uri.LocalPath`; extension `.m3u`/`.m3u8` (ordinal ignore case) → `M3uPlaylistMediaSource`; otherwise
+  `FileMediaSource`. `Create(Uri)`: absolute file URI → `Create(localPath)`, else `UriMediaSource`. Upstream has
+  `Create(StorageFile)`; on Linux this becomes path-based (no `StorageFile`).
+- `M3uPlaylistMediaSource.ExpandAsync`: returns empty on read error or missing file; reads content (UTF-8 `.m3u8`
+  with BOM detection; `.m3u` `Encoding.Default` + BOM detection); returns empty if content contains
+  `#EXT-X-TARGETDURATION` or `#EXT-X-STREAM-INF` (case-insensitive); splits on `\n` with
+  `RemoveEmptyEntries`; trims each line; ignores blank and `#` lines except `#EXTINF:`; `#EXTINF:` parses body to
+  first comma (title trimmed, empty → none) and duration text before first space parsed as invariant `double`
+  seconds `>= 0` (non-positive/None → `None`); each entry resolves relative against the playlist's directory URI
+  (or skips when unresolvable); absolute `file:` URI → local path; creates source through the factory; each entry
+  gets `ExpandedMediaItem(source, title, duration)` with title/duration reset after every item (including failures);
+  `cancellationToken.ThrowIfCancellationRequested()` per non-empty line.
+- `FilesHelpers.GetMediaTypeForExtension` / `IsSupportedAudio`/`Video`/`Playlist` already exists in upstream
+  `Screenbox.Core/Helpers/FilesHelpers.cs` (P2-B2 ports `FilesService` + extension table; P2-B1 needs at least the
+  subset for source `MediaType` classification, or can keep extension classification local and note that P2-B2 must
+  share one table). Check `context/batch-log.md` / `FilesHelpers.cs` before duplicating extension lists.
+- **Design decision already made (record in architecture/batch-log):** everything is synchronous. Rust has no
+  `ExpandAsync`; implement a synchronous `expand(&self, reader: &impl PlaylistReader, cancel: &CancellationToken) ->
+  Vec<ExpandedMediaItem>` (or trait with injected reader) so `screenbox-core` stays I/O-free/testable and background
+  threads in the app run it off the UI thread. Keep an `IMediaSource` trait object-safe / enum/dyn-compatible as
+  needed for `MediaSourceFactory` returns; prefer `Arc<dyn MediaSource>` or an enum if object safety is simpler.
+  `M3uPlaylistMediaSource` needs the factory to create children — avoid a reference cycle: pass `&dyn MediaSourceFactory`
+  or create children with a free function/static factory method (upstream injects `IMediaSourceFactory`).
+- **WinRT replacement:** `IFileMediaSource` upstream has `TryGetStorageFile` / `UpdateStorageFile` /
+  `ReleaseStorageFile` and `Token`. On Linux there is no `StorageFile`; P2-B2 defines the path-based storage model.
+  P2-B1 should keep `Path`, `FileType`, `Name`, `MediaType`, and the token semantics as a plain `Option<String>` /
+  path fallback (or a minimal cached-path concept), and document what is intentionally dropped until P2-B2.
+  `IFileMediaSource` is also used by later services/coordinators; do not bake WinRT names into public Rust API.
 
-### Constraints & decisions already made (do not re-litigate)
+### Verification gate
 
-- Licence GPL-3.0-only. `screenbox-core` depends on **no** workspace crate and must not use `unsafe`
-  (`scripts/check-deps.sh`). Only `screenbox-app` depends on `screenbox-ui`/`screenbox-vlc`; only
-  `screenbox-vlc` may use `unsafe`/`libloading`; `screenbox-i18n` depends on no workspace crate.
-- **Localisation is English only**; no user-facing text in `screenbox-core` (keys live in `screenbox-i18n`).
-  Keep message *keys* structured for later languages.
-- CI must pass with no libvlc installed; unit tests use fakes from `screenbox-core::testing`.
-- Do **not** modify the P0-B4 harness (`tests/e2e/runner.py`, `budgets.json`, `SBX_E2E` contract).
-- **`cargo::unused_dependencies` flips to `warn` in P1-B3** (was `allow`; rationale comment in workspace
-  `Cargo.toml`).
-- No tokio/async runtime in `screenbox-core`; background work is thread + `Dispatcher` + `CancellationToken`.
-- Commit signing is unavailable: write the message to a file, then `git -c commit.gpgsign=false commit -F <file>`.
-  Path deps carry `version = "0.1.0"`; new deps must be in `deny.toml`'s licence allow-list.
-- User's "End Note" in `plan/phase-0{1,2,3}*.md`: when phase 1 is complete, move to phase 2 **without asking**.
+- Ported `MediaSourceTests` pass (all ~11 upstream behaviours plus edge cases); m3u fixture parsing matches
+  expected child lists/names/durations/locations.
+- `cargo test -p screenbox-core` (lib + all integration tests) green.
+- `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `RUSTDOCFLAGS='-D warnings' cargo doc
+  --workspace --no-deps`, `./scripts/check-deps.sh`, `cargo deny check`, `./scripts/ci.sh` all green.
+- `screenbox-core` still depends on no workspace crate and has no `unsafe`; no libvlc/OS-specific dependency.
 
-### Practical commands
+### Docs to update when done
+
+- `context/architecture.md`: media-source trait contract, path/URI normalization rules, M3U parsing rules.
+- `context/batch-log.md`: P2-B1 entry (facts with source refs, evidence, follow-ups).
+- `handoff/phase-02.md`: P2-B1 DONE summary; `handoff/CURRENT.md`: promote **P2-B2**;
+  `BATCH_INDEX.md` and `plan/phase-02-media-sources-files-metadata.md` statuses.
+
+### Practical commands & environment gotchas
 
 ```bash
 cd /home/zain/Projects/screenbox-rs
 cargo test -p screenbox-core --lib        # fast inner loop
-cargo test -p screenbox-core              # lib + integration tests (collections, json_parity, state_and_messaging)
+cargo test -p screenbox-core              # lib + collections, json_parity, runtime, state_and_messaging
 cargo clippy --workspace --all-targets --all-features -- -D warnings
-RUSTDOCFLAGS='-D warnings' cargo doc -p screenbox-core --no-deps
+RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps
 ./scripts/check-deps.sh
-./scripts/ci.sh                           # full gate (fmt, clippy, deps, tests, deny, harness self-check, docs, release)
-./scripts/ci.sh --quick                   # skip docs + release while iterating
+./scripts/ci.sh                           # full gate; --quick skips docs + release build
 ```
 
-## 3. What should be done next
-
-1. **Audit upstream for P1-B3.** Read, in this order:
-   - `Screenbox.Core/Common/ServiceHelpers.cs` — exact registration list, lifetimes, constructor deps;
-   - `Screenbox.Core.Tests/Services/ServiceHelpersTests.cs` — what resolving with fakes asserts;
-   - `Screenbox.Core/Helpers/{DefaultLogging,SystemInformation}.cs` — logging shape;
-   - `Screenbox/Services/{ITelemetryService,SentryTelemetryService}.cs` + `PRIVACY.md` — telemetry policy;
-   - `Screenbox.Core/Common/{IContentFrame,IDialog,IPropertiesDialog,IStringKey,NavigationMetadata}.cs` —
-     interface shapes to mirror;
-   - `crates/screenbox-app/src/{cli,e2e,probe}.rs` — current `SBX_E2E` markers and startup path.
-2. **Design the registry before writing it.** Decide (and record in `context/architecture.md`) how the 12 Contexts
-   (UI-thread-confined `&mut self` writers, `Rc<MessageBus>`) are held by a registry that also holds `Send + Sync`
-   services. Likely: `Arc<AppServices>` of `Send + Sync` service/factory singletons + a UI-thread `Contexts`
-   bundle created/destroyed on that thread; no global locator — the graph is passed by `Arc`/refs.
-3. **Implement** `runtime/{mod,registry,lifecycle,errors}.rs`, the `tracing` setup module (file/stdio sink, panic
-   hook, `SBX_E2E`-compatible log lines), an `app` wiring stub, and the `ServiceHelpersTests` equivalent.
-4. **Flip `cargo::unused_dependencies` to `warn`** and clean up whatever it surfaces.
-5. **Docs:** registry table (service → trait → impl crate), startup/shutdown sequence in
-   `context/architecture.md`; `context/batch-log.md` P1-B3 entry incl. upstream Sentry/privacy observation;
-   `handoff/phase-01.md` P1-B3 section; flip P1-B3 → DONE and **promote P2-B1** in `handoff/CURRENT.md` (phase 2
-   begins without asking — End Note).
-6. **Verify:** `cargo test -p screenbox-core`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`,
-   `RUSTDOCFLAGS='-D warnings' cargo doc -p screenbox-core --no-deps`, `./scripts/check-deps.sh`,
-   `cargo deny check`, headless "services ready" `SBX_E2E` run, then `./scripts/ci.sh`; commit `P1-B3: …`.
-
-## 4. Environment gotchas (all verified)
-
-- Commits: `git -c commit.gpgsign=false commit -F <msg-file>`; avoid inline heredoc backticks in zsh.
-- Headless display: `./scripts/headless_x.sh start 5 1280x720` → `DISPLAY=:5`; E2E:
-  `python3 tests/e2e/runner.py run` (not in `ci.sh`; never run it while a release build is replacing the binary).
-- `tests/fixtures/` and `tests/e2e/out/` are git-ignored; tracked test data goes under `crates/.../tests/fixtures/`.
-- `scripts/ci.sh` runs fmt, clippy `-D warnings`, check-deps, `cargo test --workspace`, `cargo deny`, harness
-  self-check, `check-generated.py`, docs (`-D warnings`) and the release build. Run the doc step (`--quick` skips
-  it) — redundant explicit rustdoc links fail `-D warnings`.
-- Toolchain: rustc/cargo 1.100.1, clippy 0.1.100, rustfmt 1.11.0, cargo-nextest, cargo-deny 0.22.3,
-  cargo-llvm-cov. No sudo, no `xdotool`/`xwininfo`/`Xvfb`; `import`/ImageMagick capture is broken — use
-  `scripts/screenshot_x11.py`.
-- `cargo fmt --all` **after** any manual Python edit of `.rs` files; CI's first step is `cargo fmt --check`.
-- `cargo clippy` rejects `field_reassign_with_default` in tests (use struct update syntax), `redundant_closure`
-  (`Arc::ptr_eq` not `|a, b| Arc::ptr_eq(a, b)`), `items_after_test_module` (keep `impl` blocks before `mod tests`),
-  and `type_complexity` (type-alias listener tuples).
+- `cargo fmt --all` after any script edit of `.rs` files; CI starts with `cargo fmt --check`.
+- `cargo::unused_dependencies = "warn"` is active; skeleton crates currently declare only deps they use. If
+  `screenbox-media`/`screenbox-core` need new deps, add them to the crate manifest and (if shared) the workspace
+  table; re-add the removed workspace path deps (`screenbox-media`, `screenbox-db`, `screenbox-vlc`, `screenbox-ui`)
+  when a crate starts depending on them. New crates must stay inside `deny.toml` licence allow-list and
+  `scripts/check-deps.sh` rules.
+- Commit signing unavailable: write message to file and `git -c commit.gpgsign=false commit -F <file>`.
+- Manual verification tooling is available if needed (`scripts/headless_x.sh`, `scripts/screenshot_x11.py`); P2-B1
+  is pure unit tests, no window needed.
+- Keep `tests/e2e/runner.py`, `tests/baselines/budgets.json`, and the `SBX_E2E` marker format untouched.

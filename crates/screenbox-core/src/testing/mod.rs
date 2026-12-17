@@ -9,6 +9,7 @@
 //! | [`SystemClock`](crate::state::SystemClock) | [`TestClock`] | timer firing: time moves only when the test says so |
 //! | [`QueueDispatcher`](crate::dispatch::QueueDispatcher) / `ThreadDispatcher` | [`TestDispatcher`] | ordering and nesting: nothing runs until the test drains |
 //! | JSON settings store (P3-B3) | [`MemorySettingsStorage`] | settings round-trips without touching disk |
+//! | SQLite database (P3-B1) | [`MemoryDatabase`] | startup/shutdown and registry wiring without SQLite |
 //!
 //! The doubles are deliberately in the library rather than behind `#[cfg(test)]`: integration tests in other crates
 //! (and the app's own headless tests) need them, and `cfg(test)` would hide them.
@@ -19,6 +20,13 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use crate::dispatch::Dispatcher;
+use crate::enums::MediaPlaybackType;
+use crate::models::{
+    MediaPlaybackProgress, MusicCacheRecordDto, PlaylistRecordDto, RawCacheLoadResultDto, RawMediaRecordDto,
+    RecentEntryDto, VideoCacheRecordDto,
+};
+use crate::runtime::errors::DatabaseError;
+use crate::services::DatabaseService;
 use crate::state::SettingsStorage;
 use crate::state::timer::{Clock, TimerQueue};
 use crate::time::TimeSpan;
@@ -348,9 +356,237 @@ impl std::fmt::Debug for MemorySettingsStorage {
     }
 }
 
+// ---------------------------------------------------------------------------
+// MemoryDatabase
+// ---------------------------------------------------------------------------
+
+/// An in-memory [`DatabaseService`] for tests and the app's headless services check.
+///
+/// It reproduces the observable semantics the core relies on — cache snapshots replaced wholesale, playlists
+/// newest-first, recents ordered by `last_played` and pruned to the cap — without SQLite. P3-B1's real
+/// `DatabaseServiceTests` run against `screenbox-db`; this double is for wiring tests (lifecycle, coordinators).
+#[derive(Default)]
+pub struct MemoryDatabase {
+    state: Mutex<DatabaseState>,
+}
+
+#[derive(Default)]
+struct DatabaseState {
+    initialized: bool,
+    checkpoints: usize,
+    music_folders: Vec<String>,
+    music: Vec<RawMediaRecordDto>,
+    video_folders: Vec<String>,
+    video: Vec<RawMediaRecordDto>,
+    progress: Vec<MediaPlaybackProgress>,
+    playlists: HashMap<String, PlaylistRecordDto>,
+    recent: Vec<RecentEntryDto>,
+}
+
+impl MemoryDatabase {
+    /// Creates an empty, uninitialized database.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Whether [`DatabaseService::initialize`] has been called.
+    #[must_use]
+    pub fn is_initialized(&self) -> bool {
+        lock(&self.state).initialized
+    }
+
+    /// How many times [`DatabaseService::checkpoint`] has been called.
+    #[must_use]
+    pub fn checkpoint_count(&self) -> usize {
+        lock(&self.state).checkpoints
+    }
+
+    /// The stored playlist count.
+    #[must_use]
+    pub fn playlist_count(&self) -> usize {
+        lock(&self.state).playlists.len()
+    }
+}
+
+impl std::fmt::Debug for MemoryDatabase {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let state = lock(&self.state);
+        f.debug_struct("MemoryDatabase")
+            .field("initialized", &state.initialized)
+            .field("checkpoints", &state.checkpoints)
+            .field("music", &state.music.len())
+            .field("video", &state.video.len())
+            .field("progress", &state.progress.len())
+            .field("playlists", &state.playlists.len())
+            .field("recent", &state.recent.len())
+            .finish()
+    }
+}
+
+impl DatabaseService for MemoryDatabase {
+    fn initialize(&self) -> Result<(), DatabaseError> {
+        lock(&self.state).initialized = true;
+        Ok(())
+    }
+
+    fn load_library_cache(
+        &self,
+        media_type: MediaPlaybackType,
+    ) -> Result<RawCacheLoadResultDto, DatabaseError> {
+        let state = lock(&self.state);
+        Ok(match media_type {
+            MediaPlaybackType::Music => RawCacheLoadResultDto {
+                folder_paths: state.music_folders.clone(),
+                records: state.music.clone(),
+            },
+            MediaPlaybackType::Video => RawCacheLoadResultDto {
+                folder_paths: state.video_folders.clone(),
+                records: state.video.clone(),
+            },
+            _ => RawCacheLoadResultDto::default(),
+        })
+    }
+
+    fn save_music_cache(
+        &self,
+        folder_paths: &[String],
+        records: &[MusicCacheRecordDto],
+    ) -> Result<(), DatabaseError> {
+        let mut state = lock(&self.state);
+        state.music_folders = folder_paths.to_vec();
+        state.music = records.iter().map(raw_from_music).collect();
+        Ok(())
+    }
+
+    fn save_video_cache(
+        &self,
+        folder_paths: &[String],
+        records: &[VideoCacheRecordDto],
+    ) -> Result<(), DatabaseError> {
+        let mut state = lock(&self.state);
+        state.video_folders = folder_paths.to_vec();
+        state.video = records.iter().map(raw_from_video).collect();
+        Ok(())
+    }
+
+    fn replace_playback_progress(&self, snapshot: &[MediaPlaybackProgress]) -> Result<(), DatabaseError> {
+        lock(&self.state).progress = snapshot.to_vec();
+        Ok(())
+    }
+
+    fn load_playback_progress(&self) -> Result<Vec<MediaPlaybackProgress>, DatabaseError> {
+        Ok(lock(&self.state).progress.clone())
+    }
+
+    fn save_playlist(&self, playlist: &PlaylistRecordDto) -> Result<(), DatabaseError> {
+        lock(&self.state)
+            .playlists
+            .insert(playlist.id.clone(), playlist.clone());
+        Ok(())
+    }
+
+    fn load_playlist(&self, id: &str) -> Result<Option<PlaylistRecordDto>, DatabaseError> {
+        Ok(lock(&self.state).playlists.get(id).cloned())
+    }
+
+    fn list_playlists(&self) -> Result<Vec<PlaylistRecordDto>, DatabaseError> {
+        let state = lock(&self.state);
+        let mut playlists: Vec<PlaylistRecordDto> = state.playlists.values().cloned().collect();
+        playlists.sort_by(|a, b| b.last_updated.cmp(&a.last_updated).then_with(|| a.id.cmp(&b.id)));
+        Ok(playlists)
+    }
+
+    fn delete_playlist(&self, id: &str) -> Result<(), DatabaseError> {
+        lock(&self.state).playlists.remove(id);
+        Ok(())
+    }
+
+    fn load_recent_entries(&self, max_entries: usize) -> Result<Vec<RecentEntryDto>, DatabaseError> {
+        let state = lock(&self.state);
+        let mut entries = state.recent.clone();
+        sort_recent(&mut entries);
+        entries.truncate(max_entries);
+        Ok(entries)
+    }
+
+    fn upsert_recent_entry(
+        &self,
+        entry: &RecentEntryDto,
+        replace_entry_id: Option<&str>,
+        max_entries: usize,
+    ) -> Result<(), DatabaseError> {
+        let mut state = lock(&self.state);
+        state.recent.retain(|existing| {
+            existing.id != entry.id && replace_entry_id.is_none_or(|replaced| existing.id != replaced)
+        });
+        state.recent.push(entry.clone());
+        sort_recent(&mut state.recent);
+        state.recent.truncate(max_entries);
+        Ok(())
+    }
+
+    fn delete_recent_entry(&self, id: &str) -> Result<(), DatabaseError> {
+        lock(&self.state).recent.retain(|entry| entry.id != id);
+        Ok(())
+    }
+
+    fn clear_recent_entries(&self) -> Result<(), DatabaseError> {
+        lock(&self.state).recent.clear();
+        Ok(())
+    }
+
+    fn checkpoint(&self) -> Result<(), DatabaseError> {
+        lock(&self.state).checkpoints += 1;
+        Ok(())
+    }
+}
+
+fn sort_recent(entries: &mut [RecentEntryDto]) {
+    entries.sort_by(|a, b| b.last_played.cmp(&a.last_played).then_with(|| a.id.cmp(&b.id)));
+}
+
+fn raw_from_music(record: &MusicCacheRecordDto) -> RawMediaRecordDto {
+    RawMediaRecordDto {
+        path: record.path.clone(),
+        title: record.title.clone(),
+        media_type: MediaPlaybackType::Music,
+        date_added: record.date_added,
+        duration: record.duration,
+        year: record.year,
+        artist: record.artist.clone(),
+        album: record.album.clone(),
+        album_artist: record.album_artist.clone(),
+        composers: record.composers.clone(),
+        genre: record.genre.clone(),
+        track_number: record.track_number,
+        bitrate: record.bitrate,
+        ..RawMediaRecordDto::default()
+    }
+}
+
+fn raw_from_video(record: &VideoCacheRecordDto) -> RawMediaRecordDto {
+    RawMediaRecordDto {
+        path: record.path.clone(),
+        title: record.title.clone(),
+        media_type: MediaPlaybackType::Video,
+        date_added: record.date_added,
+        duration: record.duration,
+        year: record.year,
+        subtitle: record.subtitle.clone(),
+        producers: record.producers.clone(),
+        writers: record.writers.clone(),
+        width: record.width,
+        height: record.height,
+        video_bitrate: record.video_bitrate,
+        ..RawMediaRecordDto::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dispatch::DispatcherExt;
     use crate::state::SettingsStorageExt;
 
     #[test]

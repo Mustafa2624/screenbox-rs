@@ -6,7 +6,7 @@ Plan: `../plan/phase-01-core-runtime.md` · Active handoff: `CURRENT.md`
 |---|---|---|---|
 | P1-B1 | Domain models & enums | DONE | 2026-12-16 |
 | P1-B2 | Reactive state, collections & messaging | DONE | 2026-12-16 |
-| P1-B3 | Service registry, lifecycle & diagnostics | IN_PROGRESS | — |
+| P1-B3 | Service registry, lifecycle & diagnostics | DONE | 2026-12-17 |
 
 ---
 
@@ -111,41 +111,63 @@ Also: `cargo::unused_dependencies` stays `allow` until **P1-B3**.
 
 ---
 
-## P1-B2 — Reactive state, collections & messaging
-
-- **Status:** IN_PROGRESS (started 2026-12-16)
-- **Plan:** ../plan/phase-01-core-runtime.md#p1-b2---reactive-state-collections--messaging
-
-### What is being done
-The reactive runtime every layer above the domain model is written against: an `ObservableRecipient`-equivalent
-state primitive, the 12 Contexts with exact upstream property lists and defaults, a clock-driven timer primitive,
-`BulkObservableCollection<T>` with range change events, a typed message broker plus all 33 message types, and a
-synchronous-only `Dispatcher` with a deterministic test implementation. No coordinator behaviour, no UI, no I/O.
-
-### How it is being done
-Tasks T1.2.1–T1.2.5. Audit `Screenbox.Core/Contexts/**` (12 files), `Helpers/{BulkObservableCollection,
-CollectionExtensions,DispatcherQueueExtensions,MessengerExtensions}.cs`, `Messages/*.cs` (33 files) and the
-corresponding tests **before** designing the primitives; port tests alongside each module; record the message
-inventory table and the exact context defaults in `context/architecture.md`; treat source as authoritative over the
-plan (P1-B1 already corrected one plan guess).
-
-### What should be done next
-Active — see `CURRENT.md`.
-
----
-
 ## P1-B3 — Service registry, lifecycle & diagnostics
 
-- **Status:** PENDING · **Plan:** ../plan/phase-01-core-runtime.md#p1-b3---service-registry-lifecycle--diagnostics
+- **Status:** DONE (2026-12-17)
+- **Plan:** ../plan/phase-01-core-runtime.md#p1-b3---service-registry-lifecycle--diagnostics
 
-### What is being done
-Mirror `ServiceHelpers.PopulateCoreServices` as explicit constructor-injection wiring, define startup/shutdown
-lifecycle, tracing/logging (privacy-preserving, opt-in telemetry), error model, and port `ServiceHelpersTests`.
+### What was done
 
-### How it is being done
-Planned tasks T1.3.1–T1.3.5: registry table (31 VMs, 12 contexts, coordinators, 17 services, 4 factories), suspend/
-shutdown hooks, `tracing` setup, `SBX_E2E` markers, critical error mapping.
+```
+src/runtime/{mod,registry,lifecycle,errors,diagnostics}.rs  AppServices/builder + CORE_REGISTRATIONS (71 slots),
+                                                            validate_core_registrations; SettingsContexts, Phase,
+                                                            Lifecycle, StartupReport/ShutdownReport; LoggingOptions/
+                                                            init_logging/LogHandle/file rotation/panic hook/
+                                                            TelemetryService+NoopTelemetry; ResourceKey/UserMessage
+                                                            and thiserror boundary enums
+src/services/database.rs                                    full 15-method synchronous DatabaseService contract
+src/helpers/string_key.rs                                   StringKey (IStringKey) trait
+src/testing/mod.rs                                          MemoryDatabase fake; SettingsStorage for Arc<T>
+src/dispatch.rs                                             object-safe Dispatcher + DispatcherExt extension trait
+crates/screenbox-app/src/{services,main,e2e,cli}.rs         --services-check, core logging/panic hook wiring
+crates/screenbox-core/tests/runtime.rs                      14 runtime tests, incl. ServiceHelpersTests equivalents
+```
+
+### How it was done
+
+- **Registry:** the upstream `PopulateCoreServices` audit corrected the plan counts to **71 registrations: 33
+  ViewModels (30 transient + 3 singleton), 5 factories, 11 contexts, 5 coordinators, 17 services** (all other
+  categories singleton). `AppServices` is a typed `Send + Sync` container (clock, dispatcher, settings, database,
+  telemetry) with a builder that reports every missing required service; `CORE_REGISTRATIONS` is data-only (no
+  reflection/locator) and validated for counts, lifetimes, implementation mapping and owners. UI-thread-confined
+  contexts are not in `AppServices`; `SettingsContexts` bundles the four settings contexts over one shared
+  `Arc<dyn SettingsStorage>` (`SettingsStorage for Arc<T>` forwarding impl).
+- **Lifecycle:** `start()` = DB initialize (failure logged/recorded, startup continues degraded) → settings warm
+  (36 getters, no default writes) → app startup steps with `&AppServices` + root `CancellationToken`. `suspend()` =
+  cancel → suspend steps → `SuspendingMessage` task drain (panics caught/recorded, rest still run) → telemetry flush
+  when enabled (2 s) → DB checkpoint. Phase guards make early/duplicate calls `LifecycleError::WrongPhase`; duplicate
+  `suspend` returns the stored report without re-running.
+- **Diagnostics:** `init_logging` tees stderr + `<cache>/logs/screenbox.log`, honours `RUST_LOG` (default `warn` in
+  `--test-mode`, `info` otherwise), rotates at 4 MiB to `.1`, returns `LoggingError` instead of panicking; panic hook
+  logs payload/location/backtrace, flushes file + enabled telemetry, chains previous hook. Upstream Sentry telemetry
+  is DSN-gated and reports only errors/diagnostics (no usage tracking, `PRIVACY.md`); port ships disabled
+  `NoopTelemetry`, no DSN / Sentry dependency. `SBX_E2E` markers stay in `app::e2e` on stdout, contract unchanged.
+- **Errors:** `ResourceKey`/`UserMessage` over existing upstream `.resw` names (no new keys), `DatabaseError`,
+  `RuntimeError`, `CriticalError` (NoRenderer→`CriticalError`, LibVlcUnavailable→`FailedToInitializeNotificationTitle`),
+  `RegistryError`, `LifecycleError`, `LoggingError`. `IContentFrame`/`IDialog`/`IPropertiesDialog`/`NavigationMetadata`
+  deferred to P7 (UI toolkit); `StringKey` landed.
+- **Tooling:** `cargo::unused_dependencies` flipped to `warn`; speculative deps removed from skeleton crates and
+  unused workspace path deps (db/media/ui/vlc) removed from the root table until their batches add them back;
+  warning-free workspace check.
+- **Verification:** `cargo test -p screenbox-core` 243 tests (169 lib + 32 collections + 9 json_parity + 14 runtime
+  + 19 state/messaging; 3 `no_run` doc tests ignored), `cargo test -p screenbox-app` 27, clippy `-D warnings` clean, rustdoc `-D warnings`
+  clean, `check-deps.sh` green, `cargo deny check` ok, `./scripts/ci.sh` **CI PASSED**, headless
+  `--services-check --test-mode` printed `SBX_E2E startup`, `SBX_E2E ready … steps=2`, `SBX_E2E shutdown
+  reason=clean` and exited 0.
 
 ### What should be done next
-After P1-B2: build registry + lifecycle tests, headless `SBX_E2E ready` startup check; record upstream Sentry/privacy
-observation; P1 complete → promote P2-B1.
+
+**Phase 1 is complete.** Phase 2 promoted without asking per the End Note: **P2-B1 — Media source contracts &
+implementations** is active (see `CURRENT.md`). Carry-forward: P3-B1 implements `DatabaseService`; P2-B2+ add
+`screenbox-media`/`db`/`ui`/`vlc` workspace deps back as their contracts land; P7-B1 wires the real composition root,
+application contexts and deferred UI contracts.

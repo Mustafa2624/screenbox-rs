@@ -9,7 +9,7 @@
 //!
 //! - [`Dispatcher::try_enqueue`] posts a closure to run on the UI thread later (the winit user-event proxy in
 //!   `screenbox-app`, P7-B1).
-//! - [`Dispatcher::try_execute_or_enqueue`] is the `TryExecuteOrEnqueue` extension: run inline if the caller is on
+//! - [`DispatcherExt::try_execute_or_enqueue`] is the `TryExecuteOrEnqueue` extension: run inline if the caller is on
 //!   the UI thread, otherwise enqueue.
 //!
 //! # Sync-only API
@@ -35,8 +35,10 @@ use std::sync::{Arc, Mutex};
 
 /// A handle to the UI thread's work queue.
 ///
-/// Cloned freely: every clone refers to the same queue. Implementations must be safe to call from any thread.
-pub trait Dispatcher: Clone + Send + Sync + 'static {
+/// Concrete dispatchers are cheap to clone and every clone refers to the same queue; the trait itself is not
+/// `Clone` so it can be held as `Arc<dyn Dispatcher>` in [`AppServices`](crate::runtime::registry::AppServices).
+/// Implementations must be safe to call from any thread.
+pub trait Dispatcher: Send + Sync + 'static {
     /// Posts `work` to run on the UI thread.
     ///
     /// Returns `false` when the queue no longer accepts work (the UI thread has shut down), which is upstream
@@ -45,11 +47,21 @@ pub trait Dispatcher: Clone + Send + Sync + 'static {
 
     /// Whether the calling thread is the dispatcher's thread (`DispatcherQueue.HasThreadAccess`).
     fn has_thread_access(&self) -> bool;
+}
 
-    /// Runs `work` now if the caller is on the dispatcher's thread, otherwise enqueues it
-    /// (`DispatcherQueueExtensions.TryExecuteOrEnqueue`).
+/// The `DispatcherQueueExtensions.TryExecuteOrEnqueue` extension: run `work` inline when the caller is on the
+/// dispatcher's thread, otherwise enqueue it.
+///
+/// A separate trait because the generic `work` parameter would stop [`Dispatcher`] from being dyn-compatible; it is
+/// blanket-implemented for every dispatcher, including `dyn Dispatcher`.
+pub trait DispatcherExt {
+    /// Runs `work` now if the caller is on the dispatcher's thread, otherwise enqueues it.
     ///
     /// Returns `false` only when the work had to be enqueued and the queue rejected it.
+    fn try_execute_or_enqueue(&self, work: impl FnOnce() + Send + 'static) -> bool;
+}
+
+impl<T: Dispatcher + ?Sized> DispatcherExt for T {
     fn try_execute_or_enqueue(&self, work: impl FnOnce() + Send + 'static) -> bool {
         if self.has_thread_access() {
             work();

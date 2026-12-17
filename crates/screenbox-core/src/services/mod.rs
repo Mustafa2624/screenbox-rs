@@ -1,1 +1,10 @@
-//! Placeholder module for `services`; populated in the batch that owns it.
+//! Service contracts implemented outside the core (P2–P5).
+//!
+//! `screenbox-core` owns the interfaces so the registry, coordinators and lifecycle depend only on traits; the
+//! implementations live in `screenbox-media` (files, metadata, thumbnails, search), `screenbox-db` (persistence),
+//! `screenbox-vlc` (playback, cast) and `screenbox-app` (window, MTP, MPRIS). Later batches add one module per
+//! service group here; only the contract the runtime already needs is present now.
+
+mod database;
+
+pub use database::DatabaseService;

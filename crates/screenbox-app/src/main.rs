@@ -9,10 +9,13 @@
 
 #![forbid(unsafe_code)]
 
+use screenbox_core::runtime::diagnostics::{LogHandle, LoggingOptions, init_logging, install_panic_hook};
+
 mod cli;
 mod e2e;
 mod manifest;
 mod probe;
+mod services;
 
 fn main() -> std::process::ExitCode {
     let args = match cli::Args::parse(std::env::args().skip(1)) {
@@ -34,7 +37,6 @@ fn main() -> std::process::ExitCode {
 
     e2e::start_clock();
     e2e::set_markers_enabled(args.test_mode);
-    e2e::init_logging(&args);
 
     let dirs = e2e::Dirs::resolve(&args);
     if args.print_dirs {
@@ -51,6 +53,17 @@ fn main() -> std::process::ExitCode {
         return std::process::ExitCode::FAILURE;
     }
 
+    // Logging goes to stderr and the cache log file (rotated at 4 MiB). Telemetry is opt-in and off.
+    let log_options = LoggingOptions::for_app(args.test_mode, Some(&dirs.logs()));
+    let log = match init_logging(&log_options) {
+        Ok(handle) => handle,
+        Err(err) => {
+            eprintln!("screenbox: {err}");
+            LogHandle::default()
+        }
+    };
+    install_panic_hook(&log, None);
+
     e2e::marker(
         "startup",
         &[
@@ -61,7 +74,13 @@ fn main() -> std::process::ExitCode {
         ],
     );
 
-    match probe::run(&args, &dirs) {
+    let result = if args.services_check {
+        services::run_services_check(&args)
+    } else {
+        probe::run(&args, &dirs)
+    };
+    log.flush();
+    match result {
         Ok(()) => {
             e2e::marker("shutdown", &[("reason", "clean")]);
             std::process::ExitCode::SUCCESS

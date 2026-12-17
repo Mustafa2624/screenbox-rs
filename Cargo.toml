@@ -30,10 +30,6 @@ authors = ["Screenbox contributors"]
 [workspace.dependencies]
 # Internal crates (path deps keep versioning in one place).
 screenbox-core = { path = "crates/screenbox-core", version = "0.1.0" }
-screenbox-media = { path = "crates/screenbox-media", version = "0.1.0" }
-screenbox-db = { path = "crates/screenbox-db", version = "0.1.0" }
-screenbox-vlc = { path = "crates/screenbox-vlc", version = "0.1.0" }
-screenbox-ui = { path = "crates/screenbox-ui", version = "0.1.0" }
 screenbox-i18n = { path = "crates/screenbox-i18n", version = "0.1.0" }
 
 # Third-party: pinned at workspace level so every crate agrees.
@@ -58,12 +54,10 @@ unused_must_use = "deny"
 rust_2018_idioms = { level = "deny", priority = -1 }
 
 [workspace.lints.cargo]
-# Skeleton crates list their full dependency set before the code that uses it exists, and the app crate
-# names every workspace crate it will compose in later batches. Flipping this to "warn" in P1-B1 was tried
-# and produced 5 honest-but-premature warnings (screenbox-core's `tracing` is unused until P1-B3 logging;
-# screenbox-app has not yet referenced db/media/ui/vlc). Flip it to "warn" in P1-B3, when every crate's
-# declared deps are actually exercised, so a genuinely stale dependency is visible instead of drowned out.
-unused_dependencies = "allow"
+# Declare a dependency only when code uses it: flipped from "allow" to "warn" in P1-B3, when `screenbox-core`'s
+# runtime (tracing/tracing-subscriber/uuid) landed and every remaining crate's declared deps were exercised. The
+# skeleton crates drop speculative deps; each batch adds its workspace dependencies back as its implementations land.
+unused_dependencies = "warn"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }

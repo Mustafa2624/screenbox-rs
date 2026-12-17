@@ -2533,11 +2533,7 @@ dependencies = [
  "egui",
  "quick-xml",
  "screenbox-core",
- "screenbox-db",
  "screenbox-i18n",
- "screenbox-media",
- "screenbox-ui",
- "screenbox-vlc",
  "thiserror 2.0.21",
  "tracing",
  "tracing-subscriber",
@@ -2551,17 +2547,13 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tracing",
+ "tracing-subscriber",
  "uuid",
 ]
 
 [[package]]
 name = "screenbox-db"
 version = "0.1.0"
-dependencies = [
- "screenbox-core",
- "thiserror 2.0.21",
- "tracing",
-]
 
 [[package]]
 name = "screenbox-i18n"
@@ -2574,19 +2566,10 @@ dependencies = [
 [[package]]
 name = "screenbox-media"
 version = "0.1.0"
-dependencies = [
- "screenbox-core",
- "thiserror 2.0.21",
- "tracing",
-]
 
 [[package]]
 name = "screenbox-ui"
 version = "0.1.0"
-dependencies = [
- "screenbox-i18n",
- "tracing",
-]
 
 [[package]]
 name = "screenbox-vlc"
