@@ -1705,3 +1705,110 @@ golden diff against the six SQL constants, WAL mode + `wal_checkpoint(TRUNCATE)`
   baseline must be captured once per process, not per page visit.
 - P4-B4 sanitizes `Values/GlobalArguments` at the UI boundary (`VlcArgumentHelper.SanitizeArguments`, ported in
   P2-B5 as `helpers::args`), not in the store.
+
+---
+
+## P3-B4 — Playlists, recent & playback progress services
+
+- **Date:** 2026-12-18
+- **Status:** DONE
+- **Plan:** `plan/phase-03-persistence-settings-search.md#p3-b4---playlists-recent--playback-progress-services`
+- **Source map:** `Screenbox.Core/Services/{IPlaylistService.cs, PlaylistService.cs, IPlaybackProgressTracker.cs,
+  PlaybackProgressTracker.cs}`, `DatabaseService.{Playlists,Recent,PlaybackProgress}.cs`,
+  `Models/{PlaylistRecordDto, RecentEntryDto, MediaPlaybackProgress}.cs`,
+  `Screenbox.Core.Tests/Services/PlaylistServiceTests.cs`,
+  `ViewModels/{SeekBarViewModel.cs, SettingsPageViewModel.cs}` (the setting gates), `Messages/SuspendingMessage.cs`.
+
+### What was done
+
+- **DB layer verified, not rewritten.** P3-B1 already ported `crates/screenbox-db/src/{playlists,recent,progress}.rs`
+  and wired all five trait methods; this batch diffed them against the C# line by line (playlist save transaction,
+  the `sort_order, id` JOIN with its `bitrate`-after-video-tags column order and `GetFileName` fallback, the
+  `kind = @singleKind` recent JOIN, the replace-id guard, the `maxEntries > 0` prune, the progress full replacement)
+  and found no divergence. Fourteen new tests in `crates/screenbox-db/tests/database.rs` cover what the ported
+  upstream tests do not: a failed recent upsert rolling back its replace-id delete **and** its prune, self-replace
+  being ignored, `max_entries = 0` meaning "no prune", prune order under shuffled timestamps, 8×25 concurrent recent
+  upserts, two threads replacing one playlist 20× each converging to exactly one whole save with gap-free
+  `sort_order`, a failed progress replacement keeping every old row, playlist-delete scoping, replace-not-duplicate
+  saves, the `LIMIT` page size, the `LEFT JOIN` miss keeping NULL columns, and a collection entry never joining.
+- **`crates/screenbox-core/src/services/playlist.rs`** — `PlaylistService` trait + `DefaultPlaylistService` +
+  `PlaylistServiceError` + pure `format_m3u8`/`export_location`. `delete_playlist` deletes the DB row first and the
+  collage second. `add_to_playlist` reproduces upstream's order exactly: blank id rejected, empty list returns
+  `Ok(())` *before* the load, missing playlist is `PlaylistNotFound` (the message is upstream's
+  `Playlist '{id}' was not found.`), then `from_media` rows are appended and `last_updated = now`.
+- **`crates/screenbox-core/src/services/progress_tracker.rs`** — `PlaybackProgressTracker` with an injected clock,
+  a `Mutex<State>` (`Send + Sync`), the 64-entry capacity, the `_updateCache`/`_removeCache` pair, whole-table
+  `save_to_disk`/`load_from_disk` with swallowed-and-logged errors, `is_loaded`/`last_updated`, and
+  `register_suspend_handler` returning a `Subscription` the composition root keeps alive.
+- **Tests:** `crates/screenbox-core/tests/playlist_service.rs` (17) and `tests/progress_tracker.rs` (27), including
+  the 3 upstream `PlaylistServiceTests` names verbatim and a golden M3U8 string.
+- **Docs:** `context/persistence.md` §4 rewritten (playlist/recent/progress SQL + semantics, export format, the
+  tracker's throttle/near-end rules and their owner, the suspend flush); `context/architecture.md` gained the
+  "Playlists, recent & progress services (P3-B4)" section.
+
+### Facts established
+
+- **`AddToPlaylistAsync` returns before loading when the list is empty.** Appending nothing to a playlist that does
+  not exist is `Ok(())`, not `InvalidOperationException` — the order of the three guards matters and a test pins it.
+- **The tracker does not read any setting.** `PersistPlaybackPosition`/`RestorePlaybackPosition`, the 3 s throttle,
+  the `NaturalDuration <= 1 min` skip and the `> 30 s && +10 s < duration` / `> 5 s → RemovePosition` window all live
+  in `SeekBarViewModel` (P4/P7). Only `ClearPlaybackHistory` (`ClearAll` then `SaveToDiskAsync`) touches the tracker
+  from the settings page. Documented so P4 does not put the gate in the wrong layer.
+- **`RemovePosition` clears `_removeCache`, not `_updateCache`.** A position update immediately after a removal
+  therefore takes the cached branch with a location that is no longer in the list: `IndexOf` misses, nothing is
+  removed, and the entry is re-inserted. That is upstream's behaviour; a test reproduces it.
+- **Only a cache hit reorders.** An update found by linear search changes the position in place, so the list is not a
+  strict LRU and the eviction victim is "the 65th newest", not "least recently used". Both are pinned.
+- **`loaded.Capacity = Capacity` throws above 64 rows** and the throw is caught, leaving the tracker unloaded. The port
+  truncates instead, because only a foreign writer can exceed 64 rows.
+- **Export details:** `(int)Math.Round` is banker's rounding (2.5 s → 2); `about:blank` and blank/whitespace
+  locations are skipped; the title is unescaped even with a comma; `AppendLine` on Linux is `\n` and the output ends
+  with exactly one; `Encoding.UTF8.GetBytes` writes no BOM.
+- **`Uri.TryCreate(..., Absolute)`** rewrites a rooted drive path (`file:///C:/...`) and a UNC path
+  (`file://server/share/...`) with RFC 3986 escaping, and leaves a POSIX path and an already-absolute URI alone. A
+  POSIX path is not an absolute URI to .NET, so writing it verbatim is what upstream's `else` branch does.
+
+### Decisions and deviations
+
+- **Import is not ported here.** `ImportPlaylistItemsAsync` is a three-line delegate to `IQueueService.ParseQueueAsync`,
+  and neither `QueueService` (P4-B6) nor `MediaViewModel` (P5-B3) exists. Inventing a seam would give this service a
+  dependency upstream does not have; `MediaSourceFactory::create` + `M3uPlaylistMediaSource::expand` already produce
+  the same `ExpandedMediaItem` list, so P7-B5 can build the import without touching this file.
+- **`&[Arc<dyn MediaRecordSource>]` instead of `IReadOnlyList<MediaViewModel>`.** `MediaViewModel` is P5-B3; the
+  `MediaRecordSource` trait (P1-B1) is the existing inversion and `from_media` was relaxed to `?Sized` so a trait
+  object works. Upstream's `null`-item skip and `ArgumentNullException` for a null list are vacuous for a slice.
+- **The tracker is not a `Subscription` owner.** `MessageBus` is thread-confined and `Subscription` is `!Send`, so
+  `register_suspend_handler` is an associated function taking the bus; the UI thread calls it (P7-B1) and the task
+  captures an `Arc`. This keeps the tracker in `AppServices` without weakening the `Send + Sync` bound.
+- **No debounce.** Upstream has none either: progress reaches disk on suspend and on an explicit
+  `ClearPlaybackPositionHistoryAsync`. A debounce would add a timer and a flush-on-exit path for no fidelity gain.
+- **`with_clock` instead of `DateTimeOffset::now` inside.** `IsLoaded` is `LastUpdated != default`, so the clock has
+  to be controllable to test the flag without sleeping; the default constructor uses `now`.
+- **`from_media` takes `&(impl MediaRecordSource + ?Sized)`** — the only change to an existing signature in this
+  batch, needed for `&dyn MediaRecordSource`; every existing call site still compiles unchanged.
+
+### Evidence
+
+| Check | Result |
+|---|---|
+| `cargo test -p screenbox-core` | 296 lib + 17 playlist + 27 tracker + … , 0 failed |
+| `cargo test -p screenbox-db` | 46 database tests, 0 failed (was 32) |
+| `cargo test --workspace` | **753 tests**, 0 failed (was 692) |
+| `cargo clippy --workspace --all-targets --all-features -- -D warnings` | clean |
+| `RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps` | clean |
+| `./scripts/check-deps.sh` | OK (7 crates; core still depends on no workspace crate) |
+| `cargo deny check` | advisories ok, bans ok, licenses ok, sources ok |
+| `./scripts/ci.sh` | **CI PASSED** |
+
+### Follow-ups
+
+- **P7-B1** constructs `DefaultPlaylistService` (database + `FilePlaylistThumbnailService`) and the tracker, registers
+  the suspend handler on the UI thread, and keeps the `Subscription` alive for the process lifetime.
+- **P5-B3** makes `MediaViewModel` implement `MediaRecordSource`, so `add_to_playlist`/`export_playlist_items` take the
+  real items without a wrapper.
+- **P5-B2** passes `RecentContext::MAX_RECENT_ITEMS` (100) to `upsert_recent_entry`/`load_recent_entries`; the DB layer
+  has no default of its own (the trait method takes the cap).
+- **P4-B6** adds `QueueService::parse_queue`; **P7-B5** wires `ImportPlaylistItemsAsync` over it (or over
+  `M3uPlaylistMediaSource::expand` directly).
+- **P4/P7** owns the position-validity policy in `SeekBarViewModel`: throttle (3 s), minimum duration (1 min),
+  near-end removal (> 5 s → `remove_position` unless `> 30 s` and `+10 s < duration`), and both settings gates.

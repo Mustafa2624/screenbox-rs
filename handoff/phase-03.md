@@ -7,8 +7,8 @@ Plan: `../plan/phase-03-persistence-settings-search.md` · Active handoff: `CURR
 | P3-B1 | SQLite database layer & recovery | DONE | 2026-12-17 |
 | P3-B2 | DTOs & library cache queries | DONE | 2026-12-17 |
 | P3-B3 | Settings storage & contexts | DONE | 2026-12-18 |
-| P3-B4 | Playlists, recent & playback progress services | IN_PROGRESS | — |
-| P3-B5 | Search service & index | PENDING | — |
+| P3-B4 | Playlists, recent & playback progress services | DONE | 2026-12-18 |
+| P3-B5 | Search service & index | IN_PROGRESS | — |
 
 ---
 
@@ -104,26 +104,49 @@ P7-B1 with the composition root; P7-B9 binds the settings page and the relaunch 
 
 ## P3-B4 — Playlists, recent & playback progress services
 
-- **Status:** PENDING · **Plan:** ../plan/phase-03-persistence-settings-search.md#p3-b4---playlists-recent--playback-progress-services
+- **Status:** DONE (2026-12-18) · **Plan:** ../plan/phase-03-persistence-settings-search.md#p3-b4---playlists-recent--playback-progress-services
 
-### What is being done
-Port playlist CRUD persistence + M3U8 export, recent entries (max 100, replace-entry, prune, LEFT JOIN hydration
-query), playback progress full-replace tracker with debounce/suspend flush and settings gating.
+### What was done
+The database layer for playlists, recent entries and playback progress already existed (P3-B1); this batch verified it
+line by line against `DatabaseService.{Playlists,Recent,PlaybackProgress}.cs` and covered the gaps the ported upstream
+tests leave — 14 new tests in `crates/screenbox-db/tests/database.rs` for transaction rollback (replace-id delete,
+prune, progress full replacement), prune order, `max_entries = 0`, self-replace, concurrent upserts and concurrent
+whole-playlist saves, join misses and delete scoping.
 
-### How it is being done
-Planned tasks T3.4.1–T3.4.4 using `DatabaseService.{Playlists,Recent,PlaybackProgress}.cs`,
-`PlaylistService.cs`, `PlaybackProgressTracker.cs`; port `PlaylistServiceTests` + DB cases; add concurrency/atomicity
-tests + export golden.
+On top of it: `crates/screenbox-core/src/services/playlist.rs` (`PlaylistService` trait, `DefaultPlaylistService`,
+`PlaylistServiceError`, pure `format_m3u8` + `export_location`) and
+`crates/screenbox-core/src/services/progress_tracker.rs` (`PlaybackProgressTracker`: 64-entry capacity, the
+`_updateCache`/`_removeCache` pair, whole-table save/load, injected clock, `register_suspend_handler`). 17 playlist
+tests (including the 3 upstream `PlaylistServiceTests`) and 27 tracker tests (including the suspend flush through
+`Lifecycle::suspend`). `context/persistence.md` §4 rewritten; a new services section added to
+`context/architecture.md`.
+
+### Deviations from the plan
+- **The DB modules needed no rewrite** — the plan's T3.4.1/T3.4.2 deliverables were already in place from P3-B1, so
+  this batch verified and extended them rather than re-implementing. No files were moved to `screenbox-media`.
+- **`ImportPlaylistItemsAsync` is deferred.** It is a delegate to `IQueueService.ParseQueueAsync`, and neither
+  `QueueService` (P4-B6) nor `MediaViewModel` (P5-B3) exists. `MediaSourceFactory::create` +
+  `M3uPlaylistMediaSource::expand` already yield the same list, so P7-B5 builds the import without a seam here.
+- **No debounce and no settings gating in the tracker.** Upstream has neither: `PersistPlaybackPosition` /
+  `RestorePlaybackPosition`, the 3 s throttle, the 1-minute minimum and the near-end window belong to
+  `SeekBarViewModel` (P4/P7). Only the suspend hook lives in the tracker.
+- **The tracker does not store its `Subscription`.** `MessageBus` is thread-confined (`Rc`) and `Subscription` is
+  `!Send`, so `register_suspend_handler(&Arc<Self>, &Rc<MessageBus>)` is called by the composition root on the UI
+  thread (P7-B1); the contributed `SuspendingTask` owns an `Arc` and may run on any thread.
+- **A >64-row progress table is truncated on load** instead of throwing the way upstream's `List.Capacity` assignment
+  does (the throw would be caught, leaving the tracker unloaded). Only a foreign writer can create that state.
+- **`RawMediaRecordDto::from_media` relaxed to `&(impl MediaRecordSource + ?Sized)`** so `&dyn MediaRecordSource`
+  works; every existing call site is unchanged.
 
 ### What should be done next
-After P3-B2 (and P3-B3 for progress setting): implement DB modules + services, verify transactions/goldens, record
-SQL/export rules in `context/persistence.md`, promote P3-B5.
+None — promote P3-B5 (active in `CURRENT.md`). P5-B2 passes `MAX_RECENT_ITEMS`; P5-B3 implements `MediaRecordSource`
+on `MediaViewModel`; P7-B1 constructs the service and registers the suspend handler.
 
 ---
 
 ## P3-B5 — Search service & index
 
-- **Status:** PENDING · **Plan:** ../plan/phase-03-persistence-settings-search.md#p3-b5---search-service--index
+- **Status:** IN_PROGRESS · **Plan:** ../plan/phase-03-persistence-settings-search.md#p3-b5---search-service--index
 
 ### What is being done
 Port `SearchService` matching/suggestion semantics over library snapshots + playlists; build optional prebuilt index

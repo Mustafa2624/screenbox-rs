@@ -8,7 +8,9 @@
 mod database;
 pub mod files;
 pub mod metadata;
+pub mod playlist;
 pub mod playlist_thumbnails;
+pub mod progress_tracker;
 pub mod subtitles;
 pub mod thumbnails;
 
@@ -20,10 +22,14 @@ pub use metadata::{
     MediaSummary, PlaybackMetadataItem, PlaybackMetadataService, SourceMetadataService,
     summary_from_media_info,
 };
+pub use playlist::{
+    ABOUT_BLANK, DefaultPlaylistService, NEWLINE, PlaylistService, PlaylistServiceError, format_m3u8,
+};
 pub use playlist_thumbnails::{
     COLLAGE_CACHE_FOLDER, COLLAGE_JPEG_QUALITY, COLLAGE_SIZE, MAX_ARTWORK_COUNT, MAX_SCAN_COUNT,
     PlaylistThumbnailService, ThumbnailSource,
 };
+pub use progress_tracker::{CAPACITY, PlaybackProgressTracker};
 pub use subtitles::{
     MAX_NEIGHBORING_FILES, SubtitleLanguage, SubtitleService, fallback_tokens, match_subtitle_file_names,
     match_subtitle_files, subtitle_name_pattern, tokenize_file_name,

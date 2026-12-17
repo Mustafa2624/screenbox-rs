@@ -109,8 +109,11 @@ impl RawMediaRecordDto {
     /// Every field is copied from both tag sets regardless of media type, exactly as upstream
     /// does: a music row can carry video tags and vice versa. The one type-dependent field is
     /// `year`, which is taken from the tag set selected by `media_type`.
+    ///
+    /// `?Sized` so a `&dyn MediaRecordSource` (the playlist service's `Arc<dyn MediaRecordSource>` items) works
+    /// without a concrete wrapper.
     #[must_use]
-    pub fn from_media(media: &impl MediaRecordSource) -> Self {
+    pub fn from_media(media: &(impl MediaRecordSource + ?Sized)) -> Self {
         let media_type = media.media_type();
         let media_info = media.media_info();
         let music = &media_info.music_properties;

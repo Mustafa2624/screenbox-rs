@@ -1608,6 +1608,456 @@ fn a_legacy_playlist_fixture_imports_through_the_real_initialize_path() {
 }
 
 // ---------------------------------------------------------------------------
+// P3-B4: transaction, ordering and concurrency contracts
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_failed_recent_upsert_rolls_back_the_replaced_entry_and_the_prune() {
+    let fixture = TempDir::new("recent-rollback");
+    let db = database(&fixture);
+    db.initialize().expect("initialize");
+
+    let old = recent_entry("recent_old", r"C:\Videos\old.mp4", 1);
+    db.upsert_recent_entry(&old, None, 100).expect("seed old");
+    let kept = recent_entry("recent_kept", r"C:\Videos\kept.mp4", 2);
+    db.upsert_recent_entry(&kept, None, 100).expect("seed kept");
+
+    // Abort the upsert statement after the replace-id DELETE has run: the DELETE must roll back with it.
+    let connection = open_raw(&fixture.join("screenbox.db"));
+    execute(
+        &connection,
+        "CREATE TRIGGER fail_recent BEFORE INSERT ON recent_entries BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+    );
+    drop(connection);
+
+    let new = recent_entry("recent_new", r"C:\Videos\new.mp4", 3);
+    let error = db
+        .upsert_recent_entry(&new, Some("recent_old"), 1)
+        .expect_err("the trigger aborts the upsert");
+    assert!(
+        matches!(error, screenbox_core::runtime::errors::DatabaseError::Query(_)),
+        "{error:?}"
+    );
+
+    let loaded = db.load_recent_entries(100).expect("load");
+    let ids: Vec<&str> = loaded.iter().map(|entry| entry.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        ["recent_kept", "recent_old"],
+        "neither the replaced entry nor anything else was deleted by the failed transaction"
+    );
+}
+
+#[test]
+fn replacing_an_entry_with_its_own_id_does_not_delete_it_first() {
+    // `replace_entry_id == entry.id` is ignored: the DELETE and the INSERT would otherwise cancel out and the row
+    // would silently vanish. The id also means "the same dedupe key", so the upsert must replace it in place.
+    let fixture = TempDir::new("recent-self-replace");
+    let db = database(&fixture);
+    db.initialize().expect("initialize");
+
+    db.upsert_recent_entry(&recent_entry("same", r"C:\Videos\a.mp4", 1), None, 100)
+        .expect("seed");
+    db.upsert_recent_entry(&recent_entry("same", r"C:\Videos\a.mp4", 2), Some("same"), 100)
+        .expect("self replace");
+
+    let loaded = db.load_recent_entries(100).expect("load");
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].id, "same");
+    assert_eq!(
+        loaded[0].last_played,
+        DateTimeOffset::from_unix_seconds(2).expect("valid")
+    );
+}
+
+#[test]
+fn a_zero_cap_disables_pruning_rather_than_emptying_the_table() {
+    // Upstream's guard is `if (maxEntries > 0)`: zero is the "no limit" sentinel, not "keep none".
+    let fixture = TempDir::new("recent-zero-cap");
+    let db = database(&fixture);
+    db.initialize().expect("initialize");
+
+    for index in 0..5 {
+        db.upsert_recent_entry(
+            &recent_entry(
+                &format!("entry_{index}"),
+                &format!(r"C:\Videos\v{index}.mp4"),
+                index,
+            ),
+            None,
+            0,
+        )
+        .expect("upsert");
+    }
+    assert_eq!(db.load_recent_entries(100).expect("load").len(), 5);
+    assert_eq!(db.load_recent_entries(0).expect("limit 0 returns none").len(), 0);
+}
+
+#[test]
+fn pruning_keeps_exactly_the_newest_entries_by_last_played() {
+    let fixture = TempDir::new("recent-prune-order");
+    let db = database(&fixture);
+    db.initialize().expect("initialize");
+
+    // Insert in shuffled timestamp order so "newest" cannot be confused with "inserted last".
+    let timestamps = [5_i64, 1, 4, 2, 3];
+    for (index, second) in timestamps.into_iter().enumerate() {
+        db.upsert_recent_entry(
+            &recent_entry(
+                &format!("entry_{second}"),
+                &format!(r"C:\Videos\v{second}.mp4"),
+                second,
+            ),
+            None,
+            3,
+        )
+        .expect("upsert");
+        let _ = index;
+    }
+
+    let loaded = db.load_recent_entries(100).expect("load");
+    let ids: Vec<&str> = loaded.iter().map(|entry| entry.id.as_str()).collect();
+    assert_eq!(ids, ["entry_5", "entry_4", "entry_3"], "newest three, descending");
+}
+
+#[test]
+fn concurrent_recent_upserts_and_reads_do_not_fail_or_lose_rows() {
+    let fixture = TempDir::new("recent-concurrent");
+    let db = std::sync::Arc::new(database(&fixture));
+    db.initialize().expect("initialize");
+
+    // 8 threads x 25 upserts with a generous cap: every write must land, so the final count is 200.
+    let mut handles = Vec::new();
+    for thread in 0..8 {
+        let db = std::sync::Arc::clone(&db);
+        handles.push(std::thread::spawn(move || {
+            for index in 0..25 {
+                let id = format!("t{thread}_i{index}");
+                db.upsert_recent_entry(
+                    &recent_entry(&id, &format!(r"C:\Videos\{id}.mp4"), thread * 100 + index),
+                    None,
+                    1000,
+                )
+                .expect("concurrent upsert");
+            }
+        }));
+    }
+    for handle in handles {
+        handle.join().expect("worker joins");
+    }
+    let loaded = db.load_recent_entries(1000).expect("load");
+    assert_eq!(loaded.len(), 200);
+}
+
+#[test]
+fn concurrent_playlist_saves_converge_to_one_complete_playlist() {
+    let fixture = TempDir::new("playlist-concurrent");
+    let db = std::sync::Arc::new(database(&fixture));
+    db.initialize().expect("initialize");
+
+    // Two threads replace the same playlist with different item counts; the final state must match exactly one
+    // whole save (3 or 7 items), never a mix, because each save is one transaction with a DELETE + reinsert.
+    let mut handles = Vec::new();
+    for (label, count) in [("a", 3), ("b", 7)] {
+        let db = std::sync::Arc::clone(&db);
+        handles.push(std::thread::spawn(move || {
+            for _ in 0..20 {
+                let mut playlist = sample_playlist("pl_shared", label);
+                playlist.items = (0..count)
+                    .map(|index| RawMediaRecordDto {
+                        path: format!(r"C:\Media\{label}{index}.mp3"),
+                        title: label.to_string(),
+                        ..RawMediaRecordDto::default()
+                    })
+                    .collect();
+                db.save_playlist(&playlist).expect("concurrent save");
+            }
+        }));
+    }
+    for handle in handles {
+        handle.join().expect("worker joins");
+    }
+
+    let loaded = db.load_playlist("pl_shared").expect("load").expect("present");
+    let count = loaded.items.len();
+    assert!(count == 3 || count == 7, "whole-save result, got {count}");
+    let label = &loaded.display_name;
+    // The join refreshes `title` from `media_records` and falls back to the file name when there is no row, so the
+    // stored title is not visible here; the file name carries the label of the save that won.
+    for item in &loaded.items {
+        assert!(
+            item.title.starts_with(label.as_str()),
+            "items belong to the playlist row that won: {label} vs {}",
+            item.title
+        );
+    }
+    // And the items are ordered by sort_order with no gaps.
+    let connection = open_raw(&fixture.join("screenbox.db"));
+    let orders: Vec<i64> = connection
+        .prepare("SELECT sort_order FROM playlist_items WHERE playlist_id = 'pl_shared' ORDER BY id;")
+        .expect("prepare")
+        .query_map([], |row| row.get(0))
+        .expect("query")
+        .collect::<Result<_, _>>()
+        .expect("rows");
+    assert_eq!(
+        orders,
+        (0..i64::try_from(count).expect("count fits")).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn progress_replacement_rolls_back_and_keeps_every_old_row() {
+    let fixture = TempDir::new("progress-rollback");
+    let db = database(&fixture);
+    db.initialize().expect("initialize");
+    let before = vec![MediaPlaybackProgress::new("a.mp3", TimeSpan::from_secs(10))];
+    db.replace_playback_progress(&before).expect("seed");
+
+    // The DELETE runs first inside the transaction; abort the second insert, so the DELETE must roll back.
+    let connection = open_raw(&fixture.join("screenbox.db"));
+    execute(
+        &connection,
+        "CREATE TRIGGER fail_progress BEFORE INSERT ON playback_progress \
+         WHEN NEW.location = 'b.mp3' BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+    );
+    drop(connection);
+
+    let next = vec![
+        MediaPlaybackProgress::new("a.mp3", TimeSpan::from_secs(20)),
+        MediaPlaybackProgress::new("b.mp3", TimeSpan::from_secs(30)),
+    ];
+    let error = db
+        .replace_playback_progress(&next)
+        .expect_err("the trigger aborts the second insert");
+    assert!(
+        matches!(error, screenbox_core::runtime::errors::DatabaseError::Query(_)),
+        "{error:?}"
+    );
+
+    let loaded = db.load_playback_progress().expect("load");
+    assert_eq!(loaded, before, "the DELETE of the old snapshot rolled back");
+}
+
+#[test]
+fn playlist_items_without_a_library_row_keep_the_joined_columns_null_and_fallback_to_the_file_name() {
+    let fixture = TempDir::new("playlist-join");
+    let db = database(&fixture);
+    db.initialize().expect("initialize");
+
+    let mut playlist = sample_playlist("pl_join", "Joined");
+    // One item has a library row (via the music cache), one does not; a third path has no file name component.
+    playlist.items = vec![
+        RawMediaRecordDto {
+            path: r"C:\Music\known.mp3".to_string(),
+            ..RawMediaRecordDto::default()
+        },
+        RawMediaRecordDto {
+            path: r"C:\Music\stranger.mp3".to_string(),
+            ..RawMediaRecordDto::default()
+        },
+        RawMediaRecordDto {
+            path: r"C:\Music\".to_string(),
+            ..RawMediaRecordDto::default()
+        },
+    ];
+    db.save_playlist(&playlist).expect("save");
+    db.save_music_cache(
+        &[r"C:\Music".to_string()],
+        &[MusicCacheRecordDto {
+            path: r"C:\Music\known.mp3".to_string(),
+            title: "Known Title".to_string(),
+            artist: "Known Artist".to_string(),
+            album: "Known Album".to_string(),
+            duration: TimeSpan::from_secs(123),
+            ..MusicCacheRecordDto::default()
+        }],
+    )
+    .expect("save music cache");
+
+    let loaded = db.load_playlist("pl_join").expect("load").expect("present");
+    assert_eq!(loaded.items.len(), 3);
+
+    // Known: metadata refreshed from `media_records`.
+    assert_eq!(loaded.items[0].title, "Known Title");
+    assert_eq!(loaded.items[0].artist, "Known Artist");
+    assert_eq!(loaded.items[0].album, "Known Album");
+    assert_eq!(loaded.items[0].duration, TimeSpan::from_secs(123));
+    assert_eq!(loaded.items[0].media_type, MediaPlaybackType::Music);
+
+    // Unknown: the file name (not the stored snapshot title) is the fallback title.
+    assert_eq!(loaded.items[1].title, "stranger.mp3");
+    assert_eq!(loaded.items[1].media_type, MediaPlaybackType::Unknown);
+    assert_eq!(loaded.items[1].artist, "");
+
+    // A path ending in a separator has a blank file name, so the whole path is the fallback.
+    assert_eq!(loaded.items[2].title, r"C:\Music\");
+}
+
+#[test]
+fn recent_entries_join_metadata_only_for_single_media() {
+    let fixture = TempDir::new("recent-join-kind");
+    let db = database(&fixture);
+    db.initialize().expect("initialize");
+
+    // A library row exists for both `source_id`s, but only the SingleMedia entry may join it.
+    db.save_music_cache(
+        &[r"C:\Music".to_string()],
+        &[
+            MusicCacheRecordDto {
+                path: r"C:\Music\song.mp3".to_string(),
+                title: "Song Title".to_string(),
+                ..MusicCacheRecordDto::default()
+            },
+            MusicCacheRecordDto {
+                path: r"C:\Music\folder".to_string(),
+                title: "Should Not Join".to_string(),
+                ..MusicCacheRecordDto::default()
+            },
+        ],
+    )
+    .expect("save music cache");
+
+    let single = RecentEntryDto {
+        id: "single".to_string(),
+        kind: RecentItemKind::SingleMedia,
+        source_id: r"C:\Music\song.mp3".to_string(),
+        title: "Entry Title".to_string(),
+        subtitle: Some("Sub".to_string()),
+        token: Some("tok".to_string()),
+        last_played: DateTimeOffset::from_unix_seconds(10).expect("valid"),
+        media_record: None,
+    };
+    let folder = RecentEntryDto {
+        id: "folder".to_string(),
+        kind: RecentItemKind::MediaCollection,
+        source_id: r"C:\Music\folder".to_string(),
+        title: "Folder Entry".to_string(),
+        subtitle: None,
+        token: None,
+        last_played: DateTimeOffset::from_unix_seconds(20).expect("valid"),
+        media_record: None,
+    };
+    db.upsert_recent_entry(&folder, None, 100).expect("upsert folder");
+    db.upsert_recent_entry(&single, None, 100).expect("upsert single");
+
+    let loaded = db.load_recent_entries(100).expect("load");
+    assert_eq!(loaded.len(), 2);
+    // Newest first: the folder.
+    assert_eq!(loaded[0].id, "folder");
+    assert!(
+        loaded[0].media_record.is_none(),
+        "a collection entry never joins even when a media row shares its source_id"
+    );
+    let joined = loaded[1].media_record.as_ref().expect("single entry joins");
+    assert_eq!(joined.title, "Song Title");
+    assert_eq!(joined.path, r"C:\Music\song.mp3");
+}
+
+#[test]
+fn a_recent_entry_with_all_optional_fields_null_round_trips() {
+    let fixture = TempDir::new("recent-nulls");
+    let db = database(&fixture);
+    db.initialize().expect("initialize");
+
+    let entry = RecentEntryDto {
+        id: "nulls".to_string(),
+        kind: RecentItemKind::Album,
+        source_id: "Artist|Album".to_string(),
+        title: "Album".to_string(),
+        subtitle: None,
+        token: None,
+        last_played: DateTimeOffset::from_unix_seconds(1).expect("valid"),
+        media_record: None,
+    };
+    db.upsert_recent_entry(&entry, None, 100).expect("upsert");
+    let loaded = db.load_recent_entries(100).expect("load");
+    assert_eq!(loaded, vec![entry]);
+}
+
+#[test]
+fn deleting_a_playlist_does_not_affect_other_playlists_items() {
+    let fixture = TempDir::new("playlist-delete-scope");
+    let db = database(&fixture);
+    db.initialize().expect("initialize");
+    db.save_playlist(&sample_playlist("pl_a", "A")).expect("save a");
+    db.save_playlist(&sample_playlist("pl_b", "B")).expect("save b");
+
+    db.delete_playlist("pl_a").expect("delete a");
+    assert!(db.load_playlist("pl_a").expect("load a").is_none());
+    let b = db.load_playlist("pl_b").expect("load b").expect("b stays");
+    assert_eq!(b.items.len(), 2);
+    let connection = open_raw(&fixture.join("screenbox.db"));
+    assert_eq!(
+        scalar_i64(
+            &connection,
+            "SELECT COUNT(*) FROM playlist_items WHERE playlist_id = 'pl_b';"
+        ),
+        2
+    );
+}
+
+#[test]
+fn saving_the_same_playlist_twice_replaces_rather_than_duplicates() {
+    let fixture = TempDir::new("playlist-replace");
+    let db = database(&fixture);
+    db.initialize().expect("initialize");
+
+    db.save_playlist(&sample_playlist("pl_dup", "First"))
+        .expect("save 1");
+    let mut second = sample_playlist("pl_dup", "Second");
+    second.items.truncate(1);
+    db.save_playlist(&second).expect("save 2");
+
+    let loaded = db.load_playlist("pl_dup").expect("load").expect("present");
+    assert_eq!(loaded.display_name, "Second");
+    assert_eq!(loaded.items.len(), 1);
+    assert_eq!(
+        scalar_i64(
+            &open_raw(&fixture.join("screenbox.db")),
+            "SELECT COUNT(*) FROM playlists;"
+        ),
+        1
+    );
+}
+
+#[test]
+fn recent_entries_trim_to_the_limit_asked_for() {
+    let fixture = TempDir::new("recent-limit");
+    let db = database(&fixture);
+    db.initialize().expect("initialize");
+    for second in 1..=10 {
+        db.upsert_recent_entry(
+            &recent_entry(
+                &format!("entry_{second}"),
+                &format!(r"C:\Videos\v{second}.mp4"),
+                second,
+            ),
+            None,
+            100,
+        )
+        .expect("upsert");
+    }
+    let page = db.load_recent_entries(3).expect("load 3");
+    let ids: Vec<&str> = page.iter().map(|entry| entry.id.as_str()).collect();
+    assert_eq!(ids, ["entry_10", "entry_9", "entry_8"]);
+}
+
+/// Builds a minimal recent entry with `id`, `source_id` and `last_played` at `second` seconds past the epoch.
+fn recent_entry(id: &str, source_id: &str, second: i64) -> RecentEntryDto {
+    RecentEntryDto {
+        id: id.to_string(),
+        kind: RecentItemKind::SingleMedia,
+        source_id: source_id.to_string(),
+        title: id.to_string(),
+        subtitle: None,
+        token: None,
+        last_played: DateTimeOffset::from_unix_seconds(second).expect("valid timestamp"),
+        media_record: None,
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 

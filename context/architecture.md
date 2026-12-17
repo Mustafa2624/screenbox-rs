@@ -855,6 +855,33 @@ rather than `CurrentCultureIgnoreCase` (identical for English tags). `DefaultLog
 inhibit), `VlcMediaExtensions` is P4-B3, `RendererWatcher` is P8, and the `Observable*Group` view-model types are
 P5-B3 aliases.
 
+### Playlists, recent & progress services (P3-B4)
+
+The two services above the database layer. Both are `Send + Sync`, hold no message-bus subscription and are called
+from the blocking pool; the SQL they drive is documented in `context/persistence.md` §4.
+
+| Module | Contents |
+|---|---|
+| `services/playlist.rs` | `PlaylistService` trait (`save_playlist`, `load_playlist`, `list_playlists`, `delete_playlist`, `add_to_playlist`, `export_playlist_items`), `DefaultPlaylistService` (`Arc<dyn DatabaseService>` + `Arc<dyn PlaylistThumbnailService>`), `PlaylistServiceError` (`BlankPlaylistId`, `PlaylistNotFound`, `Database`, `Io`), `format_m3u8`, `ABOUT_BLANK`, `NEWLINE` |
+| `services/progress_tracker.rs` | `PlaybackProgressTracker` (`update_progress`, `get_position`, `remove_position`, `clear_all`, `snapshot`, `save_to_disk`, `load_from_disk`, `is_loaded`, `last_updated`, `register_suspend_handler`), `CAPACITY = 64` |
+| `crates/screenbox-core/tests/playlist_service.rs` | 17 tests: the 3 upstream `PlaylistServiceTests`, blank-id/empty-append/order/`from_media` parity/pass-through, and 8 export cases (golden format, `about:blank` skip, `-1` duration, banker's rounding, unescaped comma, header-only, UTF-8 without BOM and exactly one trailing newline, unwritable path) |
+| `crates/screenbox-core/tests/progress_tracker.rs` | 27 tests: the 64-entry eviction, move-to-front only on a cache hit, the remove cache, `clear_all`, whole-table save/load round-trip, swallowed save/load failures, the 64-row load cap, and the suspend flush through `Lifecycle::suspend` |
+
+**Why the tracker is a `Mutex` type, not a coordinator yet.** Upstream's `PlaybackProgressTracker` is registered as a
+coordinator and subscribes to `SuspendingMessage` in its constructor. The port's `MessageBus` is thread-confined and
+`Subscription` is `!Send`, so a subscription cannot live inside a `Send + Sync` struct that `AppServices` may hold.
+The tracker therefore exposes `register_suspend_handler(&Arc<Self>, &Rc<MessageBus>) -> Subscription`, which the
+composition root calls on the UI thread (P7-B1); the contributed `SuspendingTask` owns an `Arc` and runs anywhere.
+`CORE_REGISTRATIONS` already lists `IPlaybackProgressTracker` as a core coordinator slot.
+
+**Import is deferred.** `ImportPlaylistItemsAsync` is `IQueueService.ParseQueueAsync`, and `QueueService` is P4-B6.
+The equivalent result is `MediaSourceFactory::create(path)` → `M3uPlaylistMediaSource::expand`, so P7-B5 can build
+the import without a seam in this service.
+
+**Export path rewriting.** A rooted drive path becomes `file:///C:/...` and a UNC path `file://server/share/...`
+(what `new Uri(path).AbsoluteUri` yields); everything else is written verbatim. Byte-for-byte UTF-8, no BOM, `\n`
+terminators.
+
 ## 3. Files and tools for this area
 
 - Source graph: `graphify query "<symbol/question>"`, `graphify explain "<symbol>"`, `graphify path "A" "B"` in

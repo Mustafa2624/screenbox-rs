@@ -294,21 +294,126 @@ settings apply live.
 
 ## 4. Playlists, recent & progress semantics
 
-- Durable playlist schema version 1; future migrations sequential (never drop durable tables). Save/load queries, JOIN
-  with `media_records` refresh, M3U8 export format, recent upsert/`replacedEntryId`/prune 100, and progress
-  full-replacement/debounce/near-end rules are **TBD P3-B2/P3-B4** (read `DatabaseService.{Playlists,Recent,
-  PlaybackProgress,LibraryCache}.cs`, `PlaylistService.cs`, `PlaybackProgressTracker.cs`).
-- `recent_entries` query joins on `kind = @singleKind AND mr.path = re.source_id` ordered `last_played DESC` with max
-  100 (from deep audit; exact column list **TBD P3-B4**).
-- Recent entry dedupe key = `QueueOrigin.GetEntryId()`: `"{kind as int}|{NormalizeLocation(sourceId or title)}"`,
-  where the key is `SourceId` when non-empty else `Title` (a loose multi-file collection has no path). Resolved in
-  P1-B1 from `QueueOrigin.cs` and verified in `models/queue.rs`: `NormalizeLocation` returns `""` for empty,
-  lowercases everything **except** an absolute URI whose scheme is not `file` (e.g. `https://Example.com/Track` keeps
-  its case), and treats Windows drive forms (`C:\x`, `C:/x`, `C|/x`) as file paths (lowercased). The kind prefix is
-  why `RecentItemKind`'s discriminants are pinned (`0|` SingleMedia, `1|` MediaCollection, `2|` Playlist, `3|` Album,
-  `4|` Artist). Timestamps in `recent_entries` use `UtcTicks`; `subtitle`/`token` are nullable (`Option<String>`).
-- Legacy Windows JSON playlists (`Playlists/*.json`, `PlaylistRecordDto`) are importable after corruption recovery
-  (`Schema.cs:479`).
+The SQL lives in `crates/screenbox-db/src/{playlists,recent,progress}.rs` and was implemented in P3-B1; P3-B4 verified
+it line by line against `DatabaseService.{Playlists,Recent,PlaybackProgress}.cs`, added transaction/ordering/
+concurrency tests, and ported the two services above it.
+
+### Playlist persistence (`playlists.rs`)
+
+- **Save** (`SavePlaylistAsync`) is one transaction: `INSERT OR REPLACE INTO playlists (id, display_name,
+  last_updated)` → `DELETE FROM playlist_items WHERE playlist_id = ?1` → one `INSERT INTO playlist_items
+  (playlist_id, path, sort_order)` per item with `sort_order = index`. Replacing a playlist therefore never leaves
+  stale items, and an aborted save leaves the previous playlist and its items exactly as they were (covered by a
+  `RAISE(ABORT)` trigger test).
+- **Load** (`LoadPlaylistAsync`) reads the playlist row, then its items with the LEFT JOIN below. A missing id is
+  `Ok(None)`, not an error.
+- **List** (`ListPlaylistsAsync`) is `ORDER BY last_updated DESC`, then the items of each playlist in that order.
+  There is no secondary sort key upstream, so ties are unspecified here too.
+- **Delete** (`DeletePlaylistAsync`) is one `DELETE FROM playlists WHERE id = ?1`; `playlist_items` cascades through
+  the foreign key, which is why `PRAGMA foreign_keys = ON` is set on every operational connection (P3-B1).
+- **Item JOIN** (`SELECT_PLAYLIST_ITEMS_WITH_METADATA_SQL`): `playlist_items pi LEFT JOIN media_records mr ON
+  mr.path = pi.path WHERE pi.playlist_id = ?1 ORDER BY pi.sort_order, pi.id`. The library row *refreshes* the stored
+  snapshot, so a playlist opened after a rescan shows current tags. When there is no library row the fallback title
+  is `Path.GetFileName(path)` (splitting on `/` **and** `\`), or the whole path when the file name is blank. This
+  JOIN's column order differs from the cache read: `bitrate` comes after the video text tags.
+- **Durable schema version 1**; future migrations are sequential and never drop `playlists`/`playlist_items`.
+
+### Recent entries (`recent.rs`)
+
+- **Load** (`LoadRecentEntriesAsync`, default 100) joins `recent_entries re LEFT JOIN media_records mr ON re.kind =
+  ?1 AND mr.path = re.source_id` — the constant is `SingleMedia`, so a folder/playlist/album/artist entry never
+  joins even when a media row shares its `source_id`. `ORDER BY re.last_played DESC LIMIT ?2`. A joined record whose
+  title is NULL falls back to the *entry's* title.
+- **Upsert** (`UpsertRecentEntryAsync`) is one transaction: delete `replace_entry_id` **only** when it is non-empty
+  and differs from the new id (replacing an entry with itself would delete the row it is about to insert) → `INSERT
+  OR REPLACE` the entry → prune `WHERE id NOT IN (SELECT id ... ORDER BY last_played DESC LIMIT ?max)` **when
+  `max_entries > 0`**. Zero is the "do not prune" sentinel, not "keep none". All three steps roll back together.
+- `delete_recent_entry` and `clear_recent_entries` are single statements. `RecentContext::MAX_RECENT_ITEMS = 100`
+  is the value the coordinator (P5-B2) passes; the cap is enforced by the query, not the context.
+- **Dedupe key** = `QueueOrigin::entry_id()`: `"{kind as int}|{NormalizeLocation(source_id or title)}"` — `source_id`
+  when non-empty, else `title` (a loose multi-file collection has no path). `NormalizeLocation` returns `""` for
+  empty, lowercases everything **except** an absolute URI whose scheme is not `file` (`https://Example.com/Track`
+  keeps its case), and treats Windows drive forms (`C:\x`, `C:/x`, `C|/x`) as file paths (lowercased). The kind
+  prefix is why `RecentItemKind`'s discriminants are pinned (`0|` SingleMedia, `1|` MediaCollection, `2|` Playlist,
+  `3|` Album, `4|` Artist). Timestamps use `UtcTicks`; `subtitle`/`token` are nullable (`Option<String>`).
+
+### Playback progress (`progress.rs` + `services::PlaybackProgressTracker`)
+
+- **Persistence is a whole-table replacement** (`ReplacePlaybackProgressAsync`): one transaction,
+  `DELETE FROM playback_progress` then one `INSERT (location, position_ticks)` per snapshot row
+  (`position_ticks = TimeSpan::ticks`). A location missing from the snapshot is gone on purpose. `load` is an
+  unordered `SELECT location, position_ticks`; the caller builds the lookup.
+- **The tracker is the only writer**, and it never reads a setting. `PersistPlaybackPosition` and
+  `RestorePlaybackPosition` gate the *caller* (`SeekBarViewModel`, P4/P7):
+  - `UpdateProgress` is skipped when `!PersistPlaybackPosition`, when there is no current item, when
+    `NaturalDuration <= 1 min`, or when the tracker's `LastUpdated` is at most 3 s old (the throttle).
+  - A position is recorded when `position > 30 s && position + 10 s < NaturalDuration`; otherwise a position `> 5 s`
+    is *removed* (the near-end window — a finished item must not resume at the credits).
+  - `RestoreLastPosition` runs only when `PersistPlaybackPosition`, only when the tracker has a positive position for
+    the item, and seeks only when `RestorePlaybackPosition` is also on.
+  - `SettingsPageViewModel.ClearPlaybackPositionHistoryAsync` is `ClearAll()` then `SaveToDiskAsync()`.
+- **Capacity 64**, newest first. A new location is inserted at index 0 and, past 64, the entry at index 64 is
+  removed. An update-cache hit moves the entry to the front; an update found by search changes the position in
+  place (so the list is *not* a strict LRU — only a cache hit reorders). Two one-element caches keep the tick-rate
+  path cheap: `_updateCache` (the entry the last update touched) and `_removeCache` (the location the last removal
+  handled). `UpdateProgress` clears the remove cache; `ClearAll` clears both.
+- **Persistence is explicit**: `save_to_disk` snapshots the list, releases the lock, then replaces the table;
+  `load_from_disk` replaces the list and sets `LastUpdated` (that is what makes `is_loaded` true, which is how
+  `SeekBarViewModel` tells "no saved position" from "not read yet"). Both swallow and log a database error — a
+  failed load is a missing resume point, not a startup failure.
+- **Suspend flush:** the tracker registers as a `SuspendingMessage` recipient, so `Lifecycle::suspend` saves it in
+  step 3 — before the step-5 WAL checkpoint. The port's `MessageBus` is thread-confined and `Subscription` is
+  `!Send`, so registration belongs to the UI-thread composition root (P7-B1) and the handler contributes a
+  `SuspendingTask` that owns an `Arc` and may run on any thread; the tracker struct itself stores no subscription.
+- **Load cap deviation:** upstream assigns `loaded.Capacity = Capacity`, which throws when the table has more than
+  64 rows; the throw lands in the `catch`, so the tracker would silently stay unloaded. Only a foreign writer can
+  exceed 64 rows, so the port truncates to the first 64 rows the query returns instead of losing the whole load.
+
+### M3U8 export (`services::PlaylistService::export_playlist_items` + `format_m3u8`)
+
+`StringBuilder` + `AppendLine` produce this (one trailing newline, `\n` on Linux):
+
+```text
+#EXTM3U
+#EXTINF:<seconds>,<title>
+<path>
+```
+
+- An item whose `Location` is blank/whitespace or exactly `about:blank` (ordinal) is skipped; the header is written
+  once, before the loop, so an empty selection exports just `#EXTM3U\n`.
+- `seconds` is `(int)Math.Round(Duration.TotalSeconds)` when the duration is positive — banker's rounding
+  (`round_ties_even`: 2.5 s → 2, 3.5 s → 4) — and `-1` for zero or negative.
+- `title` is `item.Name` verbatim; a comma is not escaped (upstream does not escape it either).
+- `path` is `Uri.TryCreate(Location, Absolute).AbsoluteUri` when that succeeds, else the raw location. The port
+  rewrites the two Windows forms .NET parses as file URIs — a rooted drive path → `file:///C:/a%20b.mp3`, a UNC path
+  → `file://server/share/a.mp3` — with RFC 3986 path escaping; a POSIX path, a `file:`/`http(s):`/`rtsp:` URI and a
+  forward-slash UNC spelling are written verbatim (re-serialising them would change text .NET also leaves alone).
+- Bytes are UTF-8 **with no BOM** (`Encoding.UTF8.GetBytes`; `FileIO.WriteBytesAsync` writes no preamble), written
+  with `std::fs::write` to the path the save picker produced.
+
+### Playlist service (`services::playlist`)
+
+`DefaultPlaylistService` holds only the two collaborators it calls (`Arc<dyn DatabaseService>` +
+`Arc<dyn PlaylistThumbnailService>`); upstream's third dependency, `IQueueService`, exists only for the import.
+
+- `save_playlist` / `load_playlist` / `list_playlists` pass straight through.
+- `delete_playlist` deletes the DB row **first**, then the collage: a failed delete must not drop a picture that
+  still has a playlist behind it.
+- `add_to_playlist` checks the id first (`BlankPlaylistId` for empty/whitespace, upstream's `ArgumentException`),
+  then returns `Ok(())` for an empty item list **before** loading — appending nothing to a missing playlist is not
+  an error, which is upstream's order. A missing playlist is `PlaylistNotFound` (`InvalidOperationException`).
+  Appended items are `RawMediaRecordDto::from_media` rows and `last_updated` becomes now. Upstream's `null`-item
+  skip and `ArgumentNullException` for a null list are vacuous for `&[Arc<dyn MediaRecordSource>]`.
+- **Import is deferred to P4-B6/P7-B5.** Upstream's `ImportPlaylistItemsAsync` is three lines delegating to
+  `IQueueService.ParseQueueAsync(StorageFile)`, and neither `QueueService` nor `MediaViewModel` exists yet. The
+  result is already reachable: `MediaSourceFactory::create` turns a `.m3u`/`.m3u8` path into an
+  `M3uPlaylistMediaSource` whose `expand` returns the same `ExpandedMediaItem` list. No seam was invented here.
+
+### Legacy Windows JSON playlists
+
+`Playlists/*.json` (`PlaylistRecordDto`) are imported during corruption recovery (`Schema.cs:479`, ported in P3-B1)
+and the golden fixture in `crates/screenbox-core/tests/fixtures/json/legacy-playlist.json` is the payload upstream's
+own `JsonSerializationTests` produces.
 
 ## 5. Linux path layout (target, ADR-R5)
 
