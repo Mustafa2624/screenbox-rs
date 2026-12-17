@@ -6,5 +6,9 @@
 //! service group here; only the contract the runtime already needs is present now.
 
 mod database;
+pub mod files;
 
 pub use database::DatabaseService;
+pub use files::{
+    FileServiceError, FilesService, PickerLocationId, QueryOptions, SnapshotSource, name_pattern_matches,
+};

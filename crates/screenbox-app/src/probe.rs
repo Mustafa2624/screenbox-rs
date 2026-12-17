@@ -39,7 +39,7 @@ const VIDEO_W: usize = 320;
 const VIDEO_H: usize = 180;
 
 /// Run the probe window until the user closes it or `--exit-after` elapses.
-pub fn run(args: &Args, _dirs: &e2e::Dirs) -> Result<(), String> {
+pub fn run(args: &Args, _dirs: &screenbox_media::files::XdgDirs) -> Result<(), String> {
     let title = window_title();
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(&title)

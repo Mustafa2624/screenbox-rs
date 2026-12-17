@@ -921,3 +921,131 @@ Follow-ups: P2-B2 ports `FilesService`/`IFilesService` using `helpers::files` an
 Linux storage/path model and token→path mapping, and wires `DefaultMediaSourceFactory`/`FsPlaylistReader` into the
 files layer; P2-B5 reuses extension/classification helpers where needed.
 
+
+---
+
+## P2-B2 — FilesService & Linux filesystem integration
+
+- **Date:** 2026-12-17
+- **Status:** DONE
+- **Plan:** `plan/phase-02-media-sources-files-metadata.md#p2-b2---filesservice--linux-filesystem-integration`
+- **Source map:** `Screenbox.Core/Services/{IFilesService,FilesService}.cs` (136 + 365 lines),
+  `Screenbox.Core/Helpers/FilesHelpers.cs`, `Screenbox.Core.Tests/Services/FilesServiceTests.cs` (2 tests),
+  `Screenbox/Commands/{OpenInFileExplorerCommand,OpenWithCommand}.cs`, `Screenbox.Core/Services/DatabaseService.cs`
+  (`DbFileName = "screenbox.db"`).
+
+### What was done
+
+```
+crates/screenbox-core/src/models/storage.rs                    MediaFile / MediaFolder / StorageItem (path-based)
+crates/screenbox-core/src/services/files.rs                    FilesService trait, QueryOptions, PickerLocationId,
+                                                               SnapshotSource, FileServiceError, glob matcher
+crates/screenbox-core/src/services/mod.rs                      re-exports the new contract
+crates/screenbox-core/src/models/{mod,queue}.rs                StorageItem re-export; NeighboringFilesQuery operations
+crates/screenbox-core/src/helpers/files.rs                     + IMAGE_CONTENT_TYPES / content_type_for_extension
+crates/screenbox-core/src/media_source/mod.rs                  + local_path_for(file: URI -> local path)
+crates/screenbox-media/src/files/{mod,paths,query,shell,picker,service}.rs   XDG layout, query, shell, picker, service
+crates/screenbox-media/tests/files.rs                          39 integration tests (2 ported upstream + 37 new)
+crates/screenbox-app/src/{e2e,main,probe}.rs                    app dirs now come from XdgDirs (DB name fixed)
+crates/screenbox-app/Cargo.toml, Cargo.toml, Cargo.lock         app -> media edge, workspace rfd dependency
+```
+
+### Key facts & decisions
+
+- **Upstream test count is 2, and one assertion has no Linux analogue.** `ResolveFileAsync_NonExistentFileSource_ReturnsNull`
+  and `ResolveFileAsync_ExistingPath_ResolvesAndCachesStorageFile` are both ported. The second asserted that the
+  resolved `StorageFile` was cached *on the source* and returned by `TryGetStorageFile`; the port has no handle cache
+  (paths are the handle, P2-B1 decision), so the test asserts the returned `MediaFile` names the path and that a second
+  `resolve_file` returns the same value. Added cases: token beats path, opaque Windows token falls back to path,
+  `file:` URI sources, symlinks.
+- **`screenbox-core` owns the contract, `screenbox-media` owns the OS.** `FilesService` is synchronous (core has no
+  async runtime) and `Send + Sync`; `FsFilesService` runs blocking `std::fs` on the caller's thread (the app's
+  blocking pool). The contract uses `MediaFile`/`MediaFolder`/`StorageItem`; no WinRT type appears.
+- **`NeighboringFilesQuery` was extended in place** (`index_of`/`len`/`files_in_range`/`is_empty`) rather than
+  introducing a second trait; `QueueSession` already stored `Option<Arc<dyn NeighboringFilesQuery>>` and the doc said
+  P2-B2 would add the operations. `index_of` returns `Option<usize>`, upstream's `uint.MaxValue` sentinel is `None`.
+- **`PickerLocationId` is hand-written, not `csharp_enum!`.** It is a WinRT picker hint, never persisted in SQLite or
+  settings, so it carries no serde/`PersistedEnum` surface; it keeps the WinRT discriminants and adds `ALL`,
+  `as_i32`/`from_i32`, and `xdg_user_dir_variable`.
+- **`QueryOptions` replaces `QueryOptions(CommonFileQuery.DefaultQuery, formats)` + `ApplicationSearchFilter`.** The
+  AQS filter the app actually uses is `System.FileName:~"Iron*Man*2008*"`, so the port models it as an optional `*`
+  glob matched ASCII case-insensitively by `name_pattern_matches` (single backtrack point, so no exponential blowup on
+  hostile patterns). `QueryOptions::supported_formats()` is the upstream default; `matches` checks the extension list
+  (empty = every playable format) and the name pattern.
+- **Extension tables verified against upstream, not just reused.** `SUPPORTED_FORMATS` is 27 video + 25 audio + 2
+  playlist; the new integration test `the_media_type_tables_are_disjoint_and_cover_every_extension` walks the three
+  tables, asserts disjointness, asserts the union has `SUPPORTED_FORMATS.len()` entries, and asserts each extension
+  classifies to its expected `MediaPlaybackType`; `every_supported_extension_classifies_as_a_playable_media_type`
+  re-checks every extension in upper case. `subtitles_and_images_are_not_playable` covers the other two tables.
+- **`ContentType` is an image-only table.** `MediaFile::content_type` answers only for image extensions
+  (`IMAGE_CONTENT_TYPES`, 15 entries) because `GetMediaTypeForFile` only branches on `image*`; the full manifest MIME
+  table stays in `screenbox-app` for display. This keeps `screenbox-core` free of a MIME database.
+- **XDG resolution moved into one place and the app's `library.db` was a skeleton bug.** Upstream's
+  `DatabaseService.DbFileName` is `screenbox.db`; the app skeleton's `Dirs::database()` returned `library.db`, which
+  contradicted `context/persistence.md`, `context/architecture.md` (R5) and the plan. `screenbox_media::files::XdgDirs`
+  is now the single resolver; `screenbox-app::resolve_dirs` applies `--data-dir`/`--config-dir`/`--cache-dir` on top of
+  it and the old `Dirs` struct is gone. The P0-B4 harness only asserts the `data=/tmp/sbx-e2e/data` prefix and does not
+  name the database file, so nothing in `tests/e2e/runner.py` changed. `--print-dirs` output is unchanged in shape
+  (`data=… config=… cache=…`) because `XdgDirs` implements `Display`.
+- **XDG user directories are resolved with the environment, not read later.** An early version of
+  `picker_start_directory` re-read `std::env` at call time, which broke the injected-lookup tests and made picker
+  starts untestable; `XdgDirs` now carries `documents`/`downloads`/`music`/`pictures`/`videos`/`desktop` and exposes
+  `user_directory(PickerLocationId)`. Relative user-directory values are ignored like relative base values.
+- **Picker backend: `rfd 0.18` with `default-features = false, features = ["xdg-portal"]`.** Researched against the
+  vendored source: the portal backend speaks `org.freedesktop.portal.FileChooser` (portal answers here: `FileChooser`
+  version 4) and dynamically loads `libdbus-1.so.3` through a `OnceLock`, so there is no link-time dependency; the
+  GTK backends need headers at build time and the `wayland` feature only attaches a parent surface the app cannot pass
+  until P7-B1, so both are off. `rfd` falls back to `zenity` internally when the portal is unavailable, and to `None`
+  (a cancelled dialog) when neither exists. Adding it pulls `pollster`, `percent-encoding`, `libc`,
+  `raw-window-handle` and `log`, all already in the lock file or licence-allowed. `Cargo.toml` documents why.
+- **The picker trait is separate from the service so filters are testable.** `FilePicker` takes a `PickerRequest`
+  (`filters` as `(label, bare extensions)`, `start_directory`, `title`) or `SaveRequest`; `FakePicker` records calls,
+  so the tests assert exactly what the dialog would have shown — the "Media" filter over all 62 supported extensions,
+  the explicit `.m3u8`/`.m3u` filter, the save `FileTypeChoices` label, and the music-directory start for playlist
+  export. `RfdPicker::save_file` appends the first choice's extension when the dialog returns a name without one
+  (GTK does not; the WinRT picker did), and never double-appends.
+- **Shell: `org.freedesktop.FileManager1.ShowItems` via `gdbus`, `xdg-open` fallback, no D-Bus crate.** The port
+  shells out instead of adding `zbus`, which keeps `screenbox-media` free of an async runtime and of FFI (rule R6).
+  `DesktopShell::show_items` builds the `gdbus call --session --dest org.freedesktop.FileManager1 … ShowItems
+  ['file:///…'] <startup-id>` line (URIs percent-encoded by `file_uri`, GVariant-quoted by `quote_list`) and falls back
+  to opening the folder when the call is rejected; a missing program is `ShellError::Unavailable`, a non-zero exit
+  `ShellError::Failed`. `open_with` uses `xdg-open`: there is no portable "open with chooser", and the desktop's
+  default association is the closest equivalent (documented as a platform difference).
+- **Snapshot policy is in the service, not the player.** `SnapshotSource::try_take_snapshot(&self, folder) -> bool`
+  is the one capability `screenbox-media` needs; `screenbox-vlc` implements it in P4-B2 by delegating to
+  `libvlc_video_take_snapshot`. The service creates `<cache>/snapshots/snapshot_<ticks>` (retry loop for
+  `FailIfExists`), copies the first produced file as `Screenbox_yyyyMMdd_HHmmss<ext>` with ` (n)` until free, and
+  removes the scratch folder in every path. Tests cover success, a second snapshot in the same second, a failing
+  player, and cancellation, and assert no scratch folder survives.
+- **Frame-capture fallback chain and token release.** `get_frame_capture_folder(token)` tries token path → existing
+  directory, then `<pictures>/Screenbox` (created on demand; failure falls through rather than erroring, like
+  upstream's `UnauthorizedAccessException` catch), then `<data>/Captures`. `set_frame_capture_folder` returns the path
+  and only logs the previous token's release: `FutureAccessList.Remove` drops a permission entry, and there is nothing
+  to delete.
+- **`local_path_for` was promoted to `screenbox-core::media_source`.** `resolve_file` needs `file:` → path conversion,
+  and the `uri` module helpers are `pub(crate)`; rather than duplicating URI logic in `screenbox-media`, a public
+  `local_path_for` wraps them (drive paths and non-file strings pass through unchanged).
+- **No `unsafe`, no new crate in core.** `check-deps.sh` still reports 7 crates / 32 forbidden edges / 3 single-owner
+  rules; `screenbox-media` depends on `screenbox-core` + `rfd` + `thiserror` + `tracing` only.
+
+### Evidence
+
+| Check | Result |
+|---|---|
+| `cargo test -p screenbox-core` | **288 tests** (192 lib + 32 collections + 9 json_parity + 22 media_sources + 14 runtime + 19 state/messaging), 0 failed |
+| `cargo test -p screenbox-media` | **81 tests** (37 lib + 39 `tests/files.rs` + 5 `tests/sources.rs`), 0 failed |
+| `cargo test -p screenbox-app` | 27 tests, 0 failed |
+| `cargo test --workspace --all-targets` | **410 tests**: app 27, core 288, i18n 14, media 81, db/ui/vlc 0; 0 failures |
+| `cargo clippy --workspace --all-targets -- -D warnings` | clean |
+| `RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --all-features` | clean |
+| `./scripts/check-deps.sh` | 7 workspace crates, 32 forbidden edges, 3 single-owner rules — OK |
+| `cargo deny check` | advisories/bans/licenses/sources ok |
+| `./scripts/ci.sh` | **CI PASSED** |
+
+Note: the lib test count in `screenbox-media` grew from 1 to 37 (paths 7, picker 9, query 8, service 4, shell 8,
+sources 1); `tests/sources.rs` keeps its 5 and `tests/files.rs` adds 39.
+
+Follow-ups: P2-B3 (`StorageMetadataService`) uses `MediaFile::media_type`/`content_type` and `XdgDirs` for its cache;
+P2-B4 writes collages to `XdgDirs::playlist_thumbnails`; P3-B2 stores the path token in `recent_entries.token`;
+P4-B2 implements `SnapshotSource` in `screenbox-vlc`; P7-B1 passes a real parent window to `RfdPicker` when the window
+exists (the portal `parent_window` handle), and the app registers `FsFilesService` in the composition root.

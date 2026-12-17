@@ -11,7 +11,7 @@ Linux path/XDG behavior verified; helper test classes from upstream pass; no Win
 | Batch | Name | Depends on | Status |
 |---|---|---|---|
 | P2-B1 | Media source contracts & implementations | P1-B1 | DONE |
-| P2-B2 | FilesService & Linux filesystem integration | P1-B3, P2-B1 | IN_PROGRESS |
+| P2-B2 | FilesService & Linux filesystem integration | P1-B3, P2-B1 | DONE |
 | P2-B3 | Metadata probing & thumbnail extraction | P2-B2 | PENDING |
 | P2-B4 | Playlist thumbnails & subtitle services | P2-B3 | PENDING |
 | P2-B5 | Helpers, grouping & gesture math | P1-B1 | PENDING |
@@ -59,7 +59,7 @@ Linux path/XDG behavior verified; helper test classes from upstream pass; no Win
 
 ## P2-B2 — FilesService & Linux filesystem integration
 
-- **Status:** IN_PROGRESS (started 2026-12-17)
+- **Status:** DONE (2026-12-17)
 - **Depends on:** P1-B3, P2-B1
 - **Source map:** `Screenbox.Core/Services/{IFilesService,FilesService}.cs` (365 lines),
   `Screenbox.Core/Helpers/FilesHelpers.cs`, `Screenbox.Core/Services/ISettingsStorage.cs`,
@@ -101,6 +101,23 @@ Linux path/XDG behavior verified; helper test classes from upstream pass; no Win
   `MediaPlaybackType`.
 - Data/config/cache dirs created correctly with env overrides under test.
 - Manual injected-input scenario (when app shell exists): Ctrl+O opens picker (deferred full verification in E2E).
+
+### Completion notes (2026-12-17)
+
+- **Delivered:** `screenbox-core::models::{MediaFile, MediaFolder, StorageItem}`, `screenbox-core::services::FilesService`
+  (+ `QueryOptions`, `PickerLocationId`, `SnapshotSource`, `FileServiceError`), `NeighboringFilesQuery` operations,
+  `screenbox-media::files::{XdgDirs, DirectoryQuery, SystemShell/DesktopShell/FakeShell, FilePicker/RfdPicker/FakePicker,
+  FsFilesService}`.
+- **Tests:** 39 integration tests in `crates/screenbox-media/tests/files.rs`, including both upstream
+  `FilesServiceTests` cases adapted to Linux and exhaustive extension classification. 37 unit tests in the media
+  modules. Workspace total 410 tests.
+- **Picker:** `rfd 0.18` (`xdg-portal` only; no GTK headers, no `wayland` surface). Real-dialog manual smoke is deferred
+  to P7-B1, when the app has a window to pass as the portal parent; Ctrl+O E2E is deferred with it.
+- **Deviation from plan text:** the plan listed `ashpd` as the alternative; `rfd` was chosen instead because its portal
+  backend is synchronous (no async runtime in `screenbox-media`) and it already falls back to `zenity`.
+- **Database name correction:** `screenbox-app` now resolves XDG through `screenbox_media::files::XdgDirs` and reports
+  `<data>/screenbox.db`, matching upstream `DatabaseService.DbFileName` and `context/persistence.md`; the skeleton's
+  `library.db` was wrong. The P0-B4 harness contract is unaffected (it only asserts the data-directory prefix).
 
 ### Handoff & context updates
 - `context/architecture.md`: Linux path layout, token→path compatibility rule.

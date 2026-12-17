@@ -72,6 +72,27 @@ pub use file::FileMediaSource;
 pub use m3u::M3uPlaylistMediaSource;
 pub use uri::{UriMediaSource, is_non_file_uri};
 
+/// Converts a location to the local path it names, when it names one.
+///
+/// - A Windows drive path (`C:\...`) is already a path and is returned unchanged.
+/// - A `file:` URI is decoded; a Windows drive file URI becomes Windows form.
+/// - Anything else — a relative path, a non-file URI — is returned unchanged, because the caller's next step is
+///   "treat this as a path", which is only wrong for a URI the caller would not have asked about.
+///
+/// This is the conversion a file service needs when a dropped item or a command-line argument arrives as a URI.
+/// [`MediaSourceError::InvalidUri`] is returned only for a malformed `file:` URI.
+pub fn local_path_for(location: &str) -> Result<String, MediaSourceError> {
+    if path::is_windows_drive_path(location) {
+        return Ok(location.to_string());
+    }
+    match uri::split_scheme(location) {
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("file") && !rest.is_empty() => {
+            uri::file_uri_to_path(location)
+        }
+        _ => Ok(location.to_string()),
+    }
+}
+
 /// A media source's identity and intrinsic capabilities (`IMediaSource`).
 pub trait MediaSource: fmt::Debug + fmt::Display + Send + Sync {
     /// The canonical location or identifier, e.g. a file path or URI string (`Location`).

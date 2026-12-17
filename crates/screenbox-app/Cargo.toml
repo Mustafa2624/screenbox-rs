@@ -15,6 +15,7 @@ workspace = true
 [dependencies]
 screenbox-core.workspace = true
 screenbox-i18n.workspace = true
+screenbox-media.workspace = true
 eframe.workspace = true
 egui.workspace = true
 thiserror.workspace = true

@@ -484,6 +484,98 @@ upstream GC-pinning tests in `MediaSourceTests.cs` are not ported; `Token` remai
 persistence field (`token()`/`set_token()`), and path-based resolution arrives with `FilesService` in P2-B2. P2-B2
 reuses `helpers::files` and `media_source::path` rather than duplicating extension/path rules.
 
+### Filesystem, storage model & XDG layout (P2-B2)
+
+WinRT's shell namespace is replaced by paths. Three value types stand in for the storage handles, the service
+contract stays in `screenbox-core`, and every OS call lives in `screenbox-media` behind a trait.
+
+| Module | Contents |
+|---|---|
+| `screenbox-core/src/models/storage.rs` | `MediaFile` (`path`, `name`, `display_name`, `file_type`, `content_type`, `media_type`, `is_supported*`), `MediaFolder` (`path`, `name` — trailing separators ignored), `StorageItem` union (`is_file`/`is_folder`/`as_file`/`as_folder`/`into_file`/`into_folder`). Pure values: building one never touches the filesystem, and both `/` and `\` are separators so upstream's `C:\...` test strings keep working |
+| `screenbox-core/src/services/files.rs` | `FilesService` trait (sync, `Send + Sync`), `QueryOptions` (`file_types` + `name_pattern`), `PickerLocationId` (WinRT numeric values + `xdg_user_dir_variable`), `SnapshotSource` (one-method player capability), `FileServiceError` (`NotFound`/`Io`/`Unsupported`/`Snapshot`/`Cancelled`), `name_pattern_matches` |
+| `screenbox-core/src/models/queue.rs` | `NeighboringFilesQuery` gained the three operations the service drives: `index_of` (`FindStartIndexAsync`, `None` = `uint.MaxValue`), `len`, `files_in_range(start, end)` (`GetFilesAsync`), `is_empty` |
+| `screenbox-media/src/files/paths.rs` | `XdgDirs`: data/config/cache (`screenbox` suffix), `home`, and the five XDG user directories (`documents`, `downloads`, `music`, `pictures`, `videos`, `desktop`); `database()` = `<data>/screenbox.db`, `settings()` = `<config>/settings.json`, `logs()` = `<cache>/logs`, `playlist_thumbnails()` = `<cache>/PlaylistThumbnails`, `frame_capture_folder()` = `<pictures>/Screenbox`, `app_captures()` = `<data>/Captures`; `from_lookup` (injectable), `with_overrides`, `prepare`, `owns`/`owns_any`, `user_directory(PickerLocationId)`, `Display` for `--print-dirs` |
+| `screenbox-media/src/files/query.rs` | `DirectoryQuery`: a `readdir` snapshot filtered by `QueryOptions`, sorted by name (ASCII case-insensitive, exact-name tiebreak), implementing `NeighboringFilesQuery`; `index_of` compares canonically when both paths exist, else literally |
+| `screenbox-media/src/files/shell.rs` | `SystemShell` (`show_folder`, `show_items`, `open_with`), `ShellError` (`Unavailable`/`Failed`), `DesktopShell` (`org.freedesktop.FileManager1.ShowItems` via `gdbus`, `xdg-open` fallback), `ShellRequest`/`ShellInvocation` (what would have run), `FakeShell`, `file_uri`, `picker_start_directory` |
+| `screenbox-media/src/files/picker.rs` | `FilePicker` trait (`pick_file`/`pick_files`/`save_file`/`pick_folder`), `PickerRequest`/`SaveRequest`, `RfdPicker` (`rfd` over the XDG desktop portal), `FakePicker`, `strip_dots`, `open_filters` |
+| `screenbox-media/src/files/service.rs` | `FsFilesService` implementing the full trait over `XdgDirs` + `SystemShell` + `FilePicker`; snapshot scratch/copy policy, token→path lookups, frame-capture fallback chain |
+| `screenbox-core/src/media_source/mod.rs` | `local_path_for(location)`: `file:` URI → local path, drive paths unchanged, everything else unchanged — the conversion a drop/CLI argument needs |
+
+**Storage-model mapping.** `StorageFile` → `MediaFile`, `StorageFolder` → `MediaFolder`, `IStorageItem` →
+`StorageItem`, `StorageFileQueryResult` → `Arc<dyn NeighboringFilesQuery>`. Deliberately absent: `DateCreated`,
+`DateModified`, `Size` (a `stat`; P2-B3's probing job), the destructive `DeleteAsync`/`CopyAsync`/`MoveAsync`
+(policy belongs to the calling service), and a full MIME table (`content_type` carries only the `image/*` subset,
+because only `image*` changes `GetMediaTypeForFile`; the manifest MIME table in `screenbox-app` is for display).
+
+**XDG layout** (every variable: unset *or empty* → default; relative value → ignored, as the spec requires; missing
+`HOME` → relative `.` so path-building never fails):
+
+| Purpose | Path |
+|---|---|
+| Data (DB, captures fallback) | `$XDG_DATA_HOME/screenbox` (default `~/.local/share/screenbox`) |
+| Database | `<data>/screenbox.db` (matches upstream `DatabaseService.DbFileName`) |
+| Settings (P3-B3) | `$XDG_CONFIG_HOME/screenbox/settings.json` |
+| Cache (logs, collages, snapshot scratch) | `$XDG_CACHE_HOME/screenbox` |
+| Logs | `<cache>/logs` |
+| Playlist collages (P2-B4) | `<cache>/PlaylistThumbnails` |
+| Frame captures | `$XDG_PICTURES_DIR/Screenbox` (default `~/Pictures/Screenbox`) |
+| Frame-capture fallback | `<data>/Captures` (upstream `KnownFolders.AppCaptures`) |
+
+`screenbox-app::resolve_dirs` is the only place the CLI overrides (`--data-dir`/`--config-dir`/`--cache-dir`) are
+applied, so `--print-dirs`, the log directory, the marker output and the files service all read one layout. The
+previous app-local resolver and its `library.db` name are gone; `library.db` existed only in the skeleton.
+
+**Service semantics** (verified against `FilesService.cs`):
+
+- **Neighbouring query:** parent directory of the file, filtered by `QueryOptions` (default: every playable
+  format); unreadable parent → `None` (upstream `catch → null`). `get_next_file` = first *supported* result after
+  the current index; `get_previous_file` = last supported result before it. Both `None` when the file is not in the
+  results (`FindStartIndexAsync == uint.MaxValue`). A subtitle query may include `.srt` entries; navigation skips
+  them because only playable files count.
+- **Folder listing:** `get_supported_items` filters `readdir` with the supported-format table; unreadable → 
+  `NotFound`. `get_supported_item_count` counts files.
+- **Pickers:** `pick_file(&[])`/`pick_multiple_files(&[])` become the single "Media" filter over
+  `SUPPORTED_FORMATS` (upstream adds `*` too; a portal filter list is not a wildcard, so the port uses the supported
+  set). Explicit formats are normalised (`strip_dots`: `.MP4` → `mp4`, deduplicated, `*`/empty dropped). Save dialogs
+  keep the `FileTypeChoices` labels and start at the requested `PickerLocationId` (playlist export → music
+  directory). A cancelled dialog is `Ok(None)`; a backend failure is `Unsupported`.
+- **Shell:** `open_file_location(path)` opens the *parent directory* and is a silent no-op when the path has no
+  directory part (upstream's `Path.GetDirectoryName` check); `open_file_location_of(file)` asks the shell to select
+  the file (`ItemsToSelect`); `open_folder` opens the folder; `open_with` launches the MIME default (`xdg-open`).
+  `ShellError::Unavailable` → `Unsupported`, `Failed` → `Io`. No panic on a missing shell.
+- **Recent items:** the token is the item's path (see below); an empty path → `None`.
+- **Frame capture:** token → `<Pictures>/Screenbox` (created on demand) → `<data>/Captures`. The pictures branch
+  mirrors upstream's `UnauthorizedAccessException` fall-through: a pictures directory that cannot be created is not
+  an error, it just moves on to the fallback. `set_frame_capture_folder` returns the folder path and, for a previous
+  token, only logs the release — nothing is deleted, because the directory belongs to the user.
+- **Snapshot:** scratch folder `<cache>/snapshots/snapshot_<ticks>` (unique by retry, `FailIfExists` equivalent),
+  `SnapshotSource::try_take_snapshot` → `false` becomes `FileServiceError::Snapshot` (upstream's
+  `Exception("Media player failed to save snapshot")`), the first produced file is copied as
+  `Screenbox_yyyyMMdd_HHmmss<ext>` with a ` (n)` suffix until the name is free
+  (`NameCollisionOption.GenerateUniqueName`), and the scratch folder is removed on every path, including failure.
+  Cancellation is checked before the capture and after it.
+- **Path/token lookups:** `try_get_file_from_path`/`try_get_folder_from_path` check `is_file`/`is_dir`;
+  `try_get_file_from_token`/`try_get_folder_from_token` accept only absolute paths that exist.
+  `resolve_file` is token → path, with a `file:` URI normalised through `media_source::local_path_for`.
+
+**Token→path compatibility rule (T2.2.3, for P3-B2).** Linux has no capability broker: a process reads what the user
+reads. The port therefore stores the **resolved path** in the columns that hold an opaque WinRT token:
+
+| Upstream | Column/setting | Port value |
+|---|---|---|
+| `MostRecentlyUsedList.Add(item)` | `recent_entries.token` | the item's path |
+| `FutureAccessList.Add(folder)` | `General/FrameCaptureFolderToken` | the folder's path |
+| `TryGetFileFromTokenAsync(token)` | read | path → file, when absolute and existing |
+
+Nothing about the schema changes; only the string's meaning. A token written by the Windows app is not an absolute
+Linux path, resolves to `None`, and the caller falls back to `source.path()`, so a copied `screenbox.db` degrades
+instead of breaking.
+
+**Intentionally not ported.** The `StorageFile` weak/pin cache (P2-B1 decision, re-confirmed: paths are the handle),
+`StorageApplicationPermissions` MRU bookkeeping (there is no list to keep), and `LauncherOptions.DisplayApplicationPicker`
+(there is no portable "open with chooser"; `xdg-open` honours the desktop's default association, and the user changes
+it in their desktop settings).
+
 ### Runtime — service registry, lifecycle & diagnostics (P1-B3)
 
 `crates/screenbox-core/src/runtime/` turns the domain/state vocabulary into a runnable core:

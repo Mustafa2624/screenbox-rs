@@ -30,6 +30,7 @@ pub mod media;
 pub mod misc;
 pub mod queue;
 pub mod search;
+pub mod storage;
 
 pub use dto::{
     MediaPlaybackProgress, MediaRecordSource, MusicCacheRecordDto, PlaylistRecordDto, RawCacheLoadResultDto,
@@ -43,3 +44,4 @@ pub use queue::{
     SessionId, ShuffleBackup, normalize_location,
 };
 pub use search::{SearchResult, SearchSuggestion, SearchSuggestionData};
+pub use storage::{MediaFile, MediaFolder, StorageItem};

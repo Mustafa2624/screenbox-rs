@@ -9,9 +9,25 @@
 //! ```
 //!
 //! Values are percent-encoded so a value containing a space or `=` cannot break parsing.
+//!
+//! The XDG layout itself lives in [`screenbox_media::files::XdgDirs`]; the app resolves it through
+//! `resolve_dirs` so `--print-dirs`, the log directory, the database path and the files service all
+//! agree on one definition.
 
-use std::fmt;
-use std::path::{Path, PathBuf};
+/// Resolves the XDG layout from the CLI overrides and the environment.
+///
+/// `--data-dir`/`--config-dir`/`--cache-dir` replace the three application directories on top of
+/// [`screenbox_media::files::XdgDirs::resolve`], so there is one definition of the layout shared with the
+/// files service and later composition.
+#[must_use]
+pub fn resolve_dirs(args: &crate::cli::Args) -> screenbox_media::files::XdgDirs {
+    screenbox_media::files::XdgDirs::resolve().with_overrides(
+        args.data_dir.clone(),
+        args.config_dir.clone(),
+        args.cache_dir.clone(),
+    )
+}
+
 use std::sync::OnceLock;
 use std::time::Instant;
 
@@ -78,93 +94,10 @@ fn encode(value: &str) -> String {
     out
 }
 
-/// Data, config and cache directories following the XDG base directory specification.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Dirs {
-    /// Persistent application data (library database, thumbnails).
-    pub data: PathBuf,
-    /// User settings.
-    pub config: PathBuf,
-    /// Regenerable cache (decoded art, logs).
-    pub cache: PathBuf,
-}
-
-impl Dirs {
-    /// Resolve directories from `--data-dir`/`--config-dir`/`--cache-dir`, else XDG env vars, else
-    /// `~/.local/share/screenbox`, `~/.config/screenbox`, `~/.cache/screenbox`.
-    pub fn resolve(args: &crate::cli::Args) -> Self {
-        let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("."), PathBuf::from);
-        let xdg = |var: &str, fallback: &[&str]| -> PathBuf {
-            std::env::var_os(var)
-                .filter(|value| !value.is_empty())
-                .map_or_else(
-                    || fallback.iter().fold(home.clone(), |acc, part| acc.join(part)),
-                    PathBuf::from,
-                )
-        };
-        Self {
-            data: args
-                .data_dir
-                .clone()
-                .unwrap_or_else(|| xdg("XDG_DATA_HOME", &[".local", "share"]).join("screenbox")),
-            config: args
-                .config_dir
-                .clone()
-                .unwrap_or_else(|| xdg("XDG_CONFIG_HOME", &[".config"]).join("screenbox")),
-            cache: args
-                .cache_dir
-                .clone()
-                .unwrap_or_else(|| xdg("XDG_CACHE_HOME", &[".cache"]).join("screenbox")),
-        }
-    }
-
-    /// Create the directories, returning the first failure.
-    pub fn prepare(&self) -> std::io::Result<()> {
-        for dir in [&self.data, &self.config, &self.cache] {
-            std::fs::create_dir_all(dir)?;
-        }
-        // Guards against a `--data-dir` that would place the database outside the sandbox.
-        debug_assert!(
-            self.owns(&self.database()),
-            "database must live inside the data directory"
-        );
-        Ok(())
-    }
-
-    /// The log directory (inside the cache directory).
-    pub fn logs(&self) -> PathBuf {
-        self.cache.join("logs")
-    }
-
-    /// The SQLite database path (inside the data directory).
-    pub fn database(&self) -> PathBuf {
-        self.data.join("library.db")
-    }
-
-    /// Whether `path` is inside the data directory.
-    ///
-    /// Used by tests and by later batches that must refuse to touch files outside the app's own data
-    /// directory (import/export, wallpaper visualizer cache). Kept here so the rule has one definition.
-    pub fn owns(&self, path: &Path) -> bool {
-        path.starts_with(&self.data)
-    }
-}
-
-impl fmt::Display for Dirs {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "data={} config={} cache={}",
-            self.data.display(),
-            self.config.display(),
-            self.cache.display()
-        )
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::{Path, PathBuf};
 
     #[test]
     fn encode_escapes_parsing_breakers() {
@@ -176,27 +109,40 @@ mod tests {
     }
 
     #[test]
-    fn dirs_follow_xdg_overrides() {
+    fn resolve_dirs_applies_the_cli_overrides_on_the_xdg_layout() {
         let args = crate::cli::Args {
             data_dir: Some(PathBuf::from("/tmp/sbx/data")),
             config_dir: Some(PathBuf::from("/tmp/sbx/config")),
             cache_dir: Some(PathBuf::from("/tmp/sbx/cache")),
             ..Default::default()
         };
-        let dirs = Dirs::resolve(&args);
-        assert_eq!(dirs.data, PathBuf::from("/tmp/sbx/data"));
-        assert_eq!(dirs.database(), PathBuf::from("/tmp/sbx/data/library.db"));
+        let dirs = resolve_dirs(&args);
+        assert_eq!(dirs.data, Path::new("/tmp/sbx/data"));
+        assert_eq!(dirs.config, Path::new("/tmp/sbx/config"));
+        assert_eq!(dirs.cache, Path::new("/tmp/sbx/cache"));
+        assert_eq!(dirs.database(), PathBuf::from("/tmp/sbx/data/screenbox.db"));
         assert_eq!(dirs.logs(), PathBuf::from("/tmp/sbx/cache/logs"));
         assert!(dirs.owns(Path::new("/tmp/sbx/data/x.db")));
         assert!(!dirs.owns(Path::new("/tmp/sbx/other/x.db")));
+        assert_eq!(
+            dirs.playlist_thumbnails(),
+            Path::new("/tmp/sbx/cache/PlaylistThumbnails")
+        );
+        assert!(dirs.frame_capture_folder().ends_with("Screenbox"));
+        assert_eq!(
+            dirs.to_string(),
+            "data=/tmp/sbx/data config=/tmp/sbx/config cache=/tmp/sbx/cache"
+        );
     }
 
     #[test]
-    fn dirs_have_distinct_leaf_names() {
-        let dirs = Dirs::resolve(&crate::cli::Args::default());
+    fn default_dirs_have_distinct_leaf_names() {
+        let dirs = resolve_dirs(&crate::cli::Args::default());
         assert!(dirs.data.ends_with("screenbox"));
         assert!(dirs.config.ends_with("screenbox"));
         assert!(dirs.cache.ends_with("screenbox"));
         assert_ne!(dirs.data, dirs.config);
+        assert_ne!(dirs.data, dirs.cache);
+        assert_ne!(dirs.config, dirs.cache);
     }
 }

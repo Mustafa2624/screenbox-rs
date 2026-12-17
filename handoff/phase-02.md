@@ -5,7 +5,7 @@ Plan: `../plan/phase-02-media-sources-files-metadata.md` · Active handoff: `CUR
 | Batch | Name | Status | Completed |
 |---|---|---|---|
 | P2-B1 | Media source contracts & implementations | DONE | 2026-12-17 |
-| P2-B2 | FilesService & Linux filesystem integration | IN_PROGRESS | — |
+| P2-B2 | FilesService & Linux filesystem integration | DONE | 2026-12-17 |
 | P2-B3 | Metadata probing & thumbnail extraction | PENDING | — |
 | P2-B4 | Playlist thumbnails & subtitle services | PENDING | — |
 | P2-B5 | Helpers, grouping & gesture math | PENDING | — |
@@ -32,20 +32,20 @@ None — promote P2-B2 (active in `CURRENT.md`). P2-B2 should reuse `helpers::fi
 
 ## P2-B2 — FilesService & Linux filesystem integration
 
-- **Status:** IN_PROGRESS (started 2026-12-17) · **Plan:** ../plan/phase-02-media-sources-files-metadata.md#p2-b2---filesservice--linux-filesystem-integration
+- **Status:** DONE (2026-12-17) · **Plan:** ../plan/phase-02-media-sources-files-metadata.md#p2-b2---filesservice--linux-filesystem-integration
 
-### What is being done
-Replace WinRT storage tokens/MRU with path-based Linux storage (XDG dirs), port `IFilesService` (pickers, open folder/
-file location, open with, frame capture folder), `FilesHelpers` extension table, and tests.
-
-### How it is being done
-Planned tasks T2.2.1–T2.2.5: XDG layout (`~/.local/share|config|cache/screenbox`), `SystemShell` trait + fake, portal/
-rfd pickers, D-Bus FileManager1/xdg-open, token→path compatibility rule, ported `FilesServiceTests`.
+### What was done
+Replaced WinRT storage handles with path-based `MediaFile`/`MediaFolder`/`StorageItem` and ported the full
+`IFilesService` surface as a synchronous `screenbox_core::services::FilesService` trait implemented by
+`screenbox_media::files::FsFilesService`: XDG layout (`XdgDirs`), directory-backed `NeighboringFilesQuery`,
+`rfd` XDG-portal pickers behind a `FilePicker` trait + `FakePicker`, `DesktopShell`/`FakeShell` (`FileManager1` via
+`gdbus`, `xdg-open` fallback), token→path rule, frame-capture fallback chain, and snapshot saving behind a one-method
+`SnapshotSource`. `screenbox-app` now resolves its directories through `XdgDirs` (DB is `<data>/screenbox.db`).
+Details, decisions and evidence are in `context/batch-log.md` P2-B2 and `context/architecture.md`.
 
 ### What should be done next
-Active — see `CURRENT.md`: audit `IFilesService`/`FilesService` + `FilesServiceTests` and define the Linux storage
-model, XDG paths, token→path mapping and `SystemShell` abstraction; implement paths/types, port tests, verify the
-extension table against upstream, record exact list refs, then promote P2-B3.
+None — promote P2-B3. P2-B3 should use `MediaFile::media_type`/`content_type`, `XdgDirs` and `screenbox-media::files`
+for its directory layout; P2-B4 writes collages under `XdgDirs::playlist_thumbnails()`.
 
 ---
 

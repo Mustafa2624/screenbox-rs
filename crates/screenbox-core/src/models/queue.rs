@@ -7,8 +7,8 @@
 //!   and compares it by identity, so [`QueueSession`] is generic over the slot type and [`MediaSlot`] is the
 //!   minimal slot the model layer can build on its own.
 //! - **`StorageFileQueryResult`** (the WinRT folder query used for single-file next/previous, P2-B2) — the
-//!   session only stores and shares it, so it is held as `Arc<dyn NeighboringFilesQuery>` and the concrete
-//!   type arrives with the filesystem layer.
+//!   session only stores and shares it, so it is held as `Arc<dyn NeighboringFilesQuery>`; the trait keeps the
+//!   three operations `FilesService` needs and the Linux implementation arrives with the filesystem layer.
 //!
 //! Slot identity is `Arc` pointer identity, which is the port's equivalent of upstream's reference equality
 //! (`Items.IndexOf(currentItem)`, duplicate media slots in a queue). Sessions share slots with the session
@@ -17,6 +17,7 @@
 use std::sync::Arc;
 
 use crate::enums::RecentItemKind;
+use crate::models::storage::MediaFile;
 
 /// A slot in a play queue (`QueueItemViewModel` upstream, data half).
 ///
@@ -33,9 +34,35 @@ pub trait QueueSlot {
 
 /// A folder query used to walk the files around a single opened file (`StorageFileQueryResult` upstream).
 ///
-/// The session never calls it; it only stores and shares the handle, so the trait is empty here. P2-B2 adds
-/// the query operations (`get_files`, next/previous) when the Linux filesystem layer exists.
-pub trait NeighboringFilesQuery: std::fmt::Debug + Send + Sync {}
+/// The queue session stores and shares the handle; [`FilesService`](crate::services::FilesService) drives the
+/// navigation. Upstream's `StorageFileQueryResult` is a live WinRT view over a folder with `QueryOptions`; the port
+/// keeps the operations the app uses and lets the implementation decide when to enumerate:
+///
+/// - [`index_of`](Self::index_of) is `FindStartIndexAsync` — `None` is upstream's `uint.MaxValue` "not in results".
+/// - [`len`](Self::len) is the result count.
+/// - [`files_in_range`](Self::files_in_range) is `GetFilesAsync(startIndex, maxNumberOfItems)`.
+///
+/// A query is built for one folder and one [`QueryOptions`](crate::services::QueryOptions), so the results it
+/// reports already pass the extension and name filters. Implementations are shared across threads.
+pub trait NeighboringFilesQuery: std::fmt::Debug + Send + Sync {
+    /// The index of `file` in the results (`FindStartIndexAsync`), or `None` when it is not among them.
+    fn index_of(&self, file: &MediaFile) -> Option<usize>;
+
+    /// The number of results.
+    fn len(&self) -> usize;
+
+    /// The results in `[start, end)`, clamped to the result count (`GetFilesAsync`).
+    ///
+    /// The range is half-open because the callers upstream pass `(startIndex, uint.MaxValue)` and `(0, startIndex)`;
+    /// returning a slice would force the query to materialise everything, which a Linux directory listing does
+    /// anyway, but the contract stays range-based so a future indexed backend can page.
+    fn files_in_range(&self, start: usize, end: usize) -> Vec<MediaFile>;
+
+    /// True when the query has no results.
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
 
 /// A play-queue session identifier (upstream `Guid`).
 ///

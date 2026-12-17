@@ -38,7 +38,7 @@ fn main() -> std::process::ExitCode {
     e2e::start_clock();
     e2e::set_markers_enabled(args.test_mode);
 
-    let dirs = e2e::Dirs::resolve(&args);
+    let dirs = e2e::resolve_dirs(&args);
     if args.print_dirs {
         println!("{dirs}");
         return std::process::ExitCode::SUCCESS;

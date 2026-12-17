@@ -13,3 +13,6 @@ workspace = true
 
 [dependencies]
 screenbox-core.workspace = true
+rfd = { workspace = true }
+thiserror.workspace = true
+tracing.workspace = true

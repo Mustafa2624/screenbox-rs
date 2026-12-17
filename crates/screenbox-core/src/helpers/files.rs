@@ -33,6 +33,49 @@ pub const SUPPORTED_PLAYLIST_FORMATS: &[&str] = &[".m3u8", ".m3u"];
 /// Extensions of subtitle files that can be loaded (upstream `SupportedSubtitleFormats`).
 pub const SUPPORTED_SUBTITLE_FORMATS: &[&str] = &[".srt", ".vtt", ".ass", ".idx", ".sub"];
 
+/// Image extensions and their MIME types, for the `image*` content-type rule of [`media_type_for_file`].
+///
+/// Upstream reads `StorageFile.ContentType` from the shell, so any image the OS recognises classifies as
+/// [`MediaPlaybackType::Image`]. Linux has no equivalent query without a MIME database, and the port only needs the
+/// distinction for files it shows in a library, so this table covers the formats a media player is likely to meet.
+/// It is not the manifest's association list: images are not openable media, only displayable thumbnails.
+pub const IMAGE_CONTENT_TYPES: &[(&str, &str)] = &[
+    (".png", "image/png"),
+    (".jpg", "image/jpeg"),
+    (".jpeg", "image/jpeg"),
+    (".jpe", "image/jpeg"),
+    (".jfif", "image/jpeg"),
+    (".gif", "image/gif"),
+    (".bmp", "image/bmp"),
+    (".webp", "image/webp"),
+    (".tif", "image/tiff"),
+    (".tiff", "image/tiff"),
+    (".ico", "image/x-icon"),
+    (".svg", "image/svg+xml"),
+    (".heic", "image/heic"),
+    (".heif", "image/heif"),
+    (".avif", "image/avif"),
+];
+
+/// The MIME content type for an image extension (`StorageFile.ContentType` for the formats the port knows).
+///
+/// Accepts `.ext` or `ext` in any case; `None` for everything that is not in [`IMAGE_CONTENT_TYPES`].
+#[must_use]
+pub fn content_type_for_extension(extension: &str) -> Option<&'static str> {
+    if extension.is_empty() {
+        return None;
+    }
+    let with_dot = if extension.starts_with('.') {
+        Cow::Borrowed(extension)
+    } else {
+        Cow::Owned(format!(".{extension}"))
+    };
+    IMAGE_CONTENT_TYPES
+        .iter()
+        .find(|(candidate, _)| candidate.eq_ignore_ascii_case(&with_dot))
+        .map(|(_, content_type)| *content_type)
+}
+
 /// Every playable format, in upstream's `video ++ audio ++ playlist` order (upstream `SupportedFormats`).
 pub const SUPPORTED_FORMATS: &[&str] = &[
     // video

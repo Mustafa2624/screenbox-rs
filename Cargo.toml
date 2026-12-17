@@ -31,6 +31,7 @@ authors = ["Screenbox contributors"]
 # Internal crates (path deps keep versioning in one place).
 screenbox-core = { path = "crates/screenbox-core", version = "0.1.0" }
 screenbox-i18n = { path = "crates/screenbox-i18n", version = "0.1.0" }
+screenbox-media = { path = "crates/screenbox-media", version = "0.1.0" }
 
 # Third-party: pinned at workspace level so every crate agrees.
 # `default_fonts` is required: without it egui has no font atlas at all and every glyph renders
@@ -40,6 +41,10 @@ eframe = { version = "0.38", default-features = false, features = ["wgpu", "x11"
 egui = "0.38"
 libloading = "0.8"
 quick-xml = { version = "0.41", default-features = false }
+# File dialogs (P2-B2). The XDG desktop portal backend is the only Linux backend enabled: it shows the desktop's
+# own chooser and needs no GTK headers at build time. `wayland` is off because it only attaches a parent surface and
+# the app has no window handle to pass until P7-B1; disabling it drops the `wayland-*` tree.
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
