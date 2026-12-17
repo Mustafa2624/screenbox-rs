@@ -113,6 +113,36 @@ renaming a column is. Durable tables only ever get `CREATE TABLE IF NOT EXISTS`,
 - **Playlist delete** relies on the `ON DELETE CASCADE`, so `PRAGMA foreign_keys=ON` must be set on the connection
   doing the delete (it is, in `connect`); the test asserts no orphan `playlist_items` remain.
 
+### Cache freshness and the DTO boundary (P3-B2)
+
+`LibraryService.FetchMusicAsync`/`FetchVideosAsync` do not trust a cache just because rows exist. Upstream's
+`AreLibraryPathsChanged(cachedFolderPaths, library)` compares the stored `library_folders` list with the configured
+one: different **count** → stale; otherwise any cached path missing from the configured list → stale. The comparison
+is `StringComparer.OrdinalIgnoreCase`. The port exposes that rule on the DTO it already returns, as
+`RawCacheLoadResultDto::folder_paths_changed(&[String])` and `is_empty()`, so P5-B1 can call it without re-deriving
+the semantics. Case folding is the same Unicode `to_lowercase` used by `LocationIndex`, with the same documented
+divergence for a handful of non-ASCII characters.
+
+`SqlParameter`/`SqlValue` are the port's replacement for `SqlParameterDto` (`string Name`, `object Value = DBNull`).
+`screenbox-core` cannot name `rusqlite`, so `crates/screenbox-db/src/bind.rs` is the other half:
+
+- `to_sqlite_value`/`from_sqlite_value` map the five `SqlValue` kinds onto SQLite's dynamic storage classes
+  (`Null`, `Integer` for `i64`/`i32`/`u32`/`bool` as 0/1, `Real` for `f64`, `Text` as UTF-8, `Blob` for bytes);
+- `bind_parameters` resolves each `@name` through `Statement::raw_bind_parameter`, which is SQLite's own parameter
+  index (the equivalent of `cmd.Parameters.AddWithValue("@mt", …)`). A name the statement does not declare is
+  `InvalidParameterName`, matching `Microsoft.Data.Sqlite`; a declared placeholder with no parameter stays `NULL`;
+- `execute_with_parameters` is upstream's `ExecuteNonQuery(connection, sql, params SqlParameterDto[])`.
+
+Every parameter bound through the binder must be bound that way before the statement runs — that is
+`rusqlite`'s contract for `raw_execute`/`raw_query`. The layer's own queries use positional `?1` parameters, so
+they do not mix the two styles.
+
+### Cache load benchmark (10k rows, T3.2.4)
+
+`cargo run --release -p screenbox-db --example cache_bench -- 10000` builds a real `screenbox.db` under the temp
+directory, writes 10k music rows through `save_music_cache`, then times two `load_library_cache` calls. Recorded in
+`context/performance.md` § "P3-B2 library cache load".
+
 ## 2. Settings contexts & keys (verified from `Screenbox.Core/Contexts/Settings/*.cs`)
 
 Storage: `ISettingsStorage` (`SettingsStorage.cs` wrapper); upstream Windows stores settings in UWP `ApplicationData`

@@ -5,8 +5,8 @@ Plan: `../plan/phase-03-persistence-settings-search.md` · Active handoff: `CURR
 | Batch | Name | Status | Completed |
 |---|---|---|---|
 | P3-B1 | SQLite database layer & recovery | DONE | 2026-12-17 |
-| P3-B2 | DTOs & library cache queries | IN_PROGRESS | — |
-| P3-B3 | Settings storage & contexts | PENDING | — |
+| P3-B2 | DTOs & library cache queries | DONE | 2026-12-17 |
+| P3-B3 | Settings storage & contexts | IN_PROGRESS | — |
 | P3-B4 | Playlists, recent & playback progress services | PENDING | — |
 | P3-B5 | Search service & index | PENDING | — |
 
@@ -40,25 +40,38 @@ None — promote P3-B2 (active in `CURRENT.md`). P3-B2 builds fresh/stale DTO ma
 
 ## P3-B2 — DTOs & library cache queries
 
-- **Status:** PENDING · **Plan:** ../plan/phase-03-persistence-settings-search.md#p3-b2---dtos--library-cache-queries
+- **Status:** DONE (2026-12-17) · **Plan:** ../plan/phase-03-persistence-settings-search.md#p3-b2---dtos--library-cache-queries
 
-### What is being done
-Port `DatabaseService.LibraryCache` read/write APIs (folder replacement, media_records upsert/merge semantics,
-raw-load fresh/stale DTO mapping) and JSON serialization parity tests.
+### What was done
+Added `crates/screenbox-db/src/bind.rs` (the `SqlValue`/`SqlParameter` → `rusqlite` boundary: `to_sqlite_value`,
+`from_sqlite_value`, `bind_parameters` via `raw_bind_parameter`, `execute_with_parameters` = upstream's
+`ExecuteNonQuery`), `RawCacheLoadResultDto::folder_paths_changed`/`is_empty` (upstream `AreLibraryPathsChanged` plus
+the caller's empty-cache check), 8 new integration tests in `crates/screenbox-db/tests/database.rs` (full-field music
+and video round-trips, repeated-save idempotence, duplicate-path last-wins, music/video isolation, stale-folder
+detection, tick/NULL degradation, unknown `media_type`, legacy-fixture import through the real `initialize()`), and
+`crates/screenbox-db/examples/cache_bench.rs` (10k/50k save + cold/warm load, peak RSS). Details and evidence in
+`context/batch-log.md` P3-B2; freshness/binder rules in `context/persistence.md`; numbers in
+`context/performance.md`.
 
-### How it is being done
-Planned tasks T3.2.1–T3.2.4: inspect exact SQL/multi-value encoding in source, implement conversions, port
-`JsonSerializationTests`, add field-complete round-trip tests and 10k-record load benchmark.
+### Deviations from the plan
+- **T3.2.1 needed no new implementation:** P3-B1's `cache.rs` already had the SQL constants, whole-snapshot
+  replacement, `INSERT OR REPLACE` last-wins semantics and the 19-column reader with tests. P3-B2 added the
+  conversion/binding boundary and the coverage instead of duplicating the queries.
+- **T3.2.3 added no cache-DTO JSON fixtures:** upstream's `CoreJsonContext` registers only `PlaylistRecordDto` and
+  `RawMediaRecordDto`; the cache DTOs never cross JSON. `json_parity.rs` already covers both plus defaults, integer
+  enums, fractional seconds, non-UTC offsets, NULL subtitle/token and the legacy fixture.
+- The DB layer's own statements stay positional (`?1`); the named binder exists for upstream-shaped call sites.
+  Mixing both styles in one statement is invalid in `rusqlite`.
 
 ### What should be done next
-After P3-B1: implement cache queries + DTO conversions, verify round-trips and legacy JSON fixtures, record row
-replacement/encoding facts in `context/persistence.md`, promote P3-B3.
+None — promote P3-B3 (active in `CURRENT.md`). P5-B1 consumes `folder_paths_changed`/`is_empty`; `screenbox-app`
+still uses `MemoryDatabase` until P3-B4/P5-B1.
 
 ---
 
 ## P3-B3 — Settings storage & contexts
 
-- **Status:** PENDING · **Plan:** ../plan/phase-03-persistence-settings-search.md#p3-b3---settings-storage--contexts
+- **Status:** IN_PROGRESS · **Plan:** ../plan/phase-03-persistence-settings-search.md#p3-b3---settings-storage--contexts
 
 ### What is being done
 Implement atomic JSON settings store at `$XDG_CONFIG_HOME/screenbox/settings.json` (corruption quarantine, memory test

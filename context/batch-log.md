@@ -1523,3 +1523,94 @@ golden diff against the six SQL constants, WAL mode + `wal_checkpoint(TRUNCATE)`
 - P3-B2: `RawCacheLoadResultDto` fresh/stale semantics and JSON golden fixtures on top of `cache.rs`.
 - Any future schema migration must be sequential inside `schema::ensure_durable_schema` using `ALTER TABLE` or a
   temp-table copy-and-rename, never `DROP TABLE` on the durable pair.
+
+## P3-B2 — DTOs & library cache queries
+
+- **Date:** 2026-12-17
+- **Status:** DONE
+- **Plan:** `plan/phase-03-persistence-settings-search.md#p3-b2---dtos--library-cache-queries`
+- **Source map:** `Screenbox.Core/Services/DatabaseService.LibraryCache.cs`, `Screenbox.Core/Models/{MusicCacheRecordDto,
+  VideoCacheRecordDto,RawCacheLoadResultDto,SqlParameterDto,MediaPlaybackProgress}.cs`,
+  `Screenbox.Core/Services/DatabaseService.Schema.cs:583` (`ExecuteNonQuery`), `LibraryService.cs` (`CacheSongsAsync`,
+  `CacheVideosAsync`, `LoadRawMusicCacheAsync`, `AreLibraryPathsChanged`), `Screenbox.Core.Tests/Serialization/
+  JsonSerializationTests.cs`.
+
+### What was done
+
+- **`crates/screenbox-db/src/bind.rs` (new):** the other half of `SqlParameterDto`. `screenbox-core` cannot name
+  `rusqlite`, so `SqlValue`/`SqlParameter` stay pure data and this module maps them onto SQLite:
+  `to_sqlite_value`/`from_sqlite_value` over the five kinds, `bind_parameters` (resolves each `@name` through
+  `Statement::raw_bind_parameter`, i.e. SQLite's own parameter index, like `cmd.Parameters.AddWithValue`), and
+  `execute_with_parameters` = upstream's `ExecuteNonQuery(connection, sql, params)`. 5 unit tests.
+- **`RawCacheLoadResultDto::folder_paths_changed(&[String])` + `is_empty()`** (`screenbox-core::models::dto`):
+  upstream `AreLibraryPathsChanged` + the caller's empty-record check, so P5-B1 does not re-derive them. Count
+  check, then membership with `to_lowercase` folding; unit-tested for order, case, count, replacement and the
+  empty-cache/empty-folder corner.
+- **8 new integration tests** in `crates/screenbox-db/tests/database.rs`: full-field music round-trip, full-field
+  video round-trip (each asserting the other media type's columns read back as defaults), repeated-save
+  idempotence with row counts, duplicate path in one snapshot (last wins), music/video isolation, stale-folder
+  detection through the real DB, out-of-range tick + NULL text degradation, unknown `media_type` isolation, and a
+  legacy-fixture import through the real `initialize()` path using the tracked
+  `crates/screenbox-core/tests/fixtures/json/legacy-playlist.json`.
+- **`crates/screenbox-db/examples/cache_bench.rs` (new):** 10k/50k row save + cold/warm load benchmark with
+  `VmHWM` peak RSS, self-cleaning temp database, optional folder argument. Numbers in
+  `context/performance.md` § "P3-B2 library cache load".
+- **Docs:** `context/persistence.md` gained "Cache freshness and the DTO boundary (P3-B2)" (freshness rule,
+  binder contract, parameter styles) and a pointer to the benchmark.
+
+### Facts established
+
+- **T3.2.1 was already delivered by P3-B1's `cache.rs`** — the SQL constants, whole-snapshot replacement,
+  `INSERT OR REPLACE` last-wins behaviour and the fixed 19-column reader were written and tested there. P3-B2
+  therefore added the DTO/binding boundary and the coverage the plan asked for, not a second cache implementation.
+- **T3.2.3 needed no new JSON cases.** Upstream's `CoreJsonContext` registers exactly two types
+  (`PlaylistRecordDto`, `RawMediaRecordDto`); `MusicCacheRecordDto`/`VideoCacheRecordDto`/`RawCacheLoadResultDto`
+  never cross a JSON boundary in the C# (they go through SQL columns), and `JsonSerializationTests` has only those
+  two tests. `crates/screenbox-core/tests/json_parity.rs` already covers both plus defaults, integer enums,
+  fractional seconds, non-UTC offsets, NULL subtitle/token and the legacy fixture. Adding JSON fixtures for the
+  cache DTOs would have asserted a contract upstream does not have.
+- **`rusqlite` raw binding is all-or-nothing:** once any parameter is bound with `raw_bind_parameter`, the query
+  must run through `raw_query`/`raw_execute`; mixing in `query_row([], …)` fails with
+  `InvalidParameterCount(0, 1)` because the positional API validates the count. Two bind tests caught this.
+- **`media_records.media_type` is the discriminator**, not the row's column shape: a row inserted with
+  `media_type = 99` is invisible to both `Music` and `Video` loads and is not an error.
+- **The benchmark is allocation-bound, not IO-bound:** warm loads are not reliably faster than cold ones because
+  filling `Vec<RawMediaRecordDto>` (eight heap strings per row) dominates. 10k rows: ~25 ms cold, ~20.6 MB peak RSS
+  for the whole process; 50k rows: ~98 ms, 77.4 MB.
+
+### Decisions and deviations
+
+- **`SqlParameter`/`SqlValue` are not used by the DB layer's own queries.** They are positional `?1` there, because
+  the statements are written once and the indices are checked at compile time by the call site. The binder exists
+  for the upstream-shaped API and for P3-B4/P3-B5 code that port SQL with `@name` placeholders; mixing styles in one
+  statement is avoided deliberately (see the `rusqlite` note above).
+- **`folder_paths_changed` is a method on the DTO, not on the service.** The trait already returns the DTO and
+  upstream compares in `LibraryService` (a coordinator), which lands in P5-B1; putting the predicate on the DTO keeps
+  the rule testable in `screenbox-core` without a database.
+- **Case folding deviates for a handful of non-ASCII characters** (`ß` etc.) exactly as `LocationIndex` already
+  documents — a full Unicode case-folding table is not worth it for a folder list.
+- **Benchmark lives as an `examples/` binary, not a `#[bench]`/criterion test**, matching
+  `screenbox-media/examples/probe_bench.rs`: stable toolchain, no new dev-dependency, and it prints the numbers the
+  context file records.
+
+### Evidence
+
+| Check | Result |
+|---|---|
+| `cargo test -p screenbox-db` | 6 unit + 33 integration, 0 failed |
+| `cargo test --workspace` | **666 tests**, 0 failed (was 650) |
+| `cargo clippy --workspace --all-targets --all-features -- -D warnings` | clean |
+| `RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps` | clean |
+| `./scripts/check-deps.sh` | OK (7 crates; `screenbox-db` → `screenbox-core` only, no `unsafe`) |
+| `cargo deny check` | advisories/bans/licenses/sources ok |
+| `./scripts/ci.sh` | **CI PASSED** |
+| `cache_bench 10000` | save 23.4–27.9 ms, cold load 24.0–25.0 ms, warm 18.3–20.6 ms, peak RSS 20.4 MB |
+
+### Follow-ups
+
+- P5-B1 calls `folder_paths_changed`/`is_empty` before trusting a snapshot, and uses the binder if it ports
+  upstream SQL verbatim.
+- P3-B4 (playlists/recent/progress services) and P3-B5 (search) may adopt `SqlParameter` for multi-value statements;
+  keep one style per statement.
+- `MusicCacheRecordDto`/`VideoCacheRecordDto` still have no JSON golden by design (see facts above); if a future
+  feature serializes them, add the fixture then.

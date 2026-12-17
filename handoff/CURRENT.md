@@ -4,116 +4,116 @@
 **Project:** Screenbox → Linux (Rust) port, workspace `/home/zain/Projects/screenbox-rs`
 **Reference source:** `/home/zain/Projects/screenbox` @ `e267e222` (GPL-3.0, read-only)
 **Knowledge graph:** `/home/zain/Projects/screenbox/graphify-out/`
-**Active batch:** **P3-B1 — SQLite database layer & recovery** (`IN_PROGRESS`)
-**Plan:** `plan/phase-03-persistence-settings-search.md#p3-b1---sqlite-database-layer--recovery`
-**Previous batches:** Phase 0 complete; Phase 1 complete (P1-B1…P1-B3); **Phase 2 complete** — P2-B1…P2-B5 DONE
-(HEAD `0627d9d`, `P2-B5` helpers/grouping/gesture math); P3-B1 now active.
-
-**Phase promotion (End Note):** Phase 2 is complete, so Phase 3 starts without asking. Dependencies are met:
-P1-B3 (`DatabaseService` trait, `DatabaseError`, `Lifecycle`, `AppServices`), P1-B1 (`RawMediaRecordDto`,
-`PlaylistRecordDto`, `RecentEntryDto`, `MediaPlaybackProgress`, `MusicCacheRecordDto`, `VideoCacheRecordDto`,
-`RawCacheLoadResultDto`, `MediaPlaybackType`, `RecentItemKind`), P2-B5 (`helpers`).
+**Active batch:** **P3-B3 — Settings storage & contexts** (`IN_PROGRESS`)
+**Plan:** `plan/phase-03-persistence-settings-search.md#p3-b3---settings-storage--contexts`
+**Previous batches:** Phase 0 complete; Phase 1 complete; **Phase 2 complete**; **P3-B1 DONE** (`3488472`),
+**P3-B2 DONE** (`feat(db): bind DTO SQL values and cover the library cache (P3-B2)`).
 
 ---
 
 ## 1. What is being done
 
-Implement `screenbox-db` as the real SQLite implementation of `screenbox_core::services::DatabaseService`:
-schema creation, WAL, replaceable-cache drift handling, durable playlists (`PRAGMA user_version`), corruption
-detection/salvage/quarantine, legacy JSON playlist import/cleanup, and the 15 trait methods. Upstream sources:
+Two things:
 
-- `Screenbox.Core/Services/DatabaseService.cs` (71), `DatabaseService.Schema.cs` (697),
-  `DatabaseService.LibraryCache.cs` (228), `DatabaseService.PlaybackProgress.cs` (56),
-  `DatabaseService.Playlists.cs` (192), `DatabaseService.Recent.cs` (151), `IDatabaseService.cs` (67).
-- Tests: `Screenbox.Core.Tests/Database/DatabaseServiceTests.cs` (16 tests), `LegacyMigrationTests.cs` (2).
-- Local reference already read in full for P3-B1 (facts below and in `context/persistence.md` §1).
+1. **The JSON settings store** at `$XDG_CONFIG_HOME/screenbox/settings.json` — the Linux replacement for UWP
+   `ApplicationData.Current.LocalSettings.Values` (`IPropertySet`). Atomic write, corruption fallback, typed get/set.
+2. **The four settings contexts** — already ported in `crates/screenbox-core/src/state/contexts.rs` (P1-B2) with
+   exact keys/defaults; P3-B3 verifies them against source, adds the descriptor table, restart-required metadata,
+   and the ported `SettingsContextTests` as integration tests.
 
-## 2. How it is being done
+Upstream sources:
 
-### Upstream facts already verified (from source)
+- `Screenbox.Core/Services/ISettingsStorage.cs` (24), `SettingsStorage.cs` (36) — `GetValue<T>`/`SetValue<T>`.
+- `Screenbox.Core/Contexts/Settings/{SettingsContextBase,GeneralSettingsContext,LibrarySettingsContext,
+  PlaybackSettingsContext,PlayerSettingsContext}.cs` (141/51/44/58/161).
+- `Screenbox.Core/Messages/SettingChangedMessage.cs` (20).
+- Tests: `Screenbox.Core.Tests/Contexts/SettingsContextTests.cs` (160), `Helpers/MemorySettingsStorage.cs` (26).
+- `Screenbox/Pages/SettingsPage.xaml` + `SettingsPageViewModel` for which settings are advanced/relaunch-required.
 
-- **Constants:** `CurrentDurableSchemaVersion = 1`, corrupt error codes 11/26, `CorruptBackupSuffix = ".corrupt"`,
-  DB file `screenbox.db`, legacy folder `Playlists/`, legacy local files `songs.bin` and `videos.bin`.
-- **Init single-flight:** `_initializationTask ??= InitializeCoreAsync()` under a lock; on failure the stored task is
-  cleared so the next call retries (`EnsureInitializedAsync`). Every trait method awaits it first.
-- **Open:** connection string `Data Source=<db>;Mode=ReadWriteCreate;DefaultTimeout=5`; `InitializeCoreAsync` sets
-  `PRAGMA foreign_keys=ON` on every created connection (`CreateConnection`), and the schema pass uses
-  `PRAGMA journal_mode=WAL`, `PRAGMA foreign_keys=OFF` inside a transaction, then `foreign_keys=ON` after commit.
-- **Schema step order (exact):** transaction → `EnsureReplaceableTable` for `library_folders` (cols id, path,
-  media_type), `media_records` (19 cols in order path, title, media_type, date_added, duration_ticks, year, artist,
-  album, album_artist, composers, genre, track_number, bitrate, subtitle, producers, writers, width, height,
-  video_bitrate), `playback_progress` (location, position_ticks), `recent_entries` (id, kind, source_id, title,
-  subtitle, token, last_played) → `EnsureDurableSchema` (`CREATE TABLE IF NOT EXISTS` playlists + playlist_items;
-  `user_version < 1` → set 1; `> 1` → log warning and leave untouched) → `TryImportLegacyPlaylistsAsync` →
-  commit → `PRAGMA foreign_keys=ON` → if `migrationComplete`, `TryDeleteLegacyMigrationArtifacts`.
-- **Replaceable drift:** `PRAGMA table_info(table)` → case-insensitive column-name set; missing table (0 columns) →
-  create; set ≠ expected → `DROP TABLE IF EXISTS <table>` + create. No `CREATE INDEX`/triggers exist in any of the
-  six `CREATE TABLE` statements (confirmed again in `Schema.cs:630–696`).
-- **Corruption flow:** only `SqliteException` with code 11/26 enters recovery. `TrySalvagePlaylists(dbPath)` opens
-  read-only (no pooling): reads `playlists` rows (skip null/whitespace/duplicate id; display_name blank → id;
-  last_updated read as UTC ticks, out-of-range/unreadable → `UtcNow`; per-row cast errors skip the row), and if at
-  least one playlist survived reads `playlist_items` (skip null/blank/unknown playlist_id; sort_order and row id
-  default `i64::MAX`; per-row errors skip; order by sort_order then id) appending `{path}` items. Then
-  `QuarantineCorruptDatabase`: move `screenbox.db` → `screenbox.db.corrupt` (overwrite), on IO failure →
-  `screenbox.db.corrupt.<UtcTicks>` (no overwrite); delete `-wal` and `-shm` sidecars (ignore IO errors). Re-open a
-  fresh DB, create all six tables directly (replaceable tables are NOT dropped first here), set `user_version = 1`,
-  restore salvaged playlists (INSERT OR REPLACE playlist + items with sort_order = index) OR legacy-import if none;
-  commit. Log messages as upstream.
-- **Legacy import:** skipped (returns `true`) when `playlists` has rows or `Playlists/` is missing/empty; reads
-  `*.json` in `Playlists/`, deserializes `PlaylistRecordDto` (our `serde_json` DTO, P1-B1); bad file / null / blank
-  id sets `hasImportFailure` and is skipped; display_name blank → id; `last_updated == default` → `UtcNow`; replaces
-  playlist and items (blank item paths are skipped, `sort_order = i`); returns `!hasImportFailure`.
-  `TryDeleteLegacyMigrationArtifacts` deletes `songs.bin`/`videos.bin` and `Playlists/` recursively (errors logged).
-- **Query semantics:** all 15 methods are straightforward SQL; exact statements already read:
-  `LoadLibraryCacheAsync` selects folders by `media_type` and `media_records WHERE media_type = @mt` in the fixed
-  19-column order; `SaveMusicCache`/`SaveVideoCache` do DELETE folders for type, `INSERT OR IGNORE` folders,
-  DELETE records for type, then INSERT OR REPLACE each record in one transaction (music writes the 13 music
-  columns, video the 12 video columns; the other columns become NULL); `ReplacePlaybackProgress` DELETE all +
-  insert in a transaction; playlists `INSERT OR REPLACE` + DELETE items + insert items in a transaction;
-  `ListPlaylists` orders by `last_updated DESC`; `ReadPlaylistItems` LEFT JOINs `media_records` on path, orders by
-  `pi.sort_order, pi.id`, falls back to `Path.GetFileName(path)` (or path) when title is NULL; recent
-  `LoadRecentEntries` LEFT JOINs `media_records` only for `kind = SingleMedia`, orders `last_played DESC LIMIT @max`,
-  `UpsertRecentEntry` deletes `replaceEntryId` when different, upserts, prunes beyond `maxEntries` when > 0 (all in
-  one transaction). `date_added` stores `DateAdded.UtcDateTime.Ticks` (not `UtcTicks` — DateTime kind is UTC),
-  `last_played`/`last_updated` store `UtcTicks`.
+## 2. Already in place (do not rewrite)
 
-### Planned implementation (tasks T3.1.1–T3.1.5)
+- `SettingsStorage` trait + `SettingsStorageExt` + `SettingsStorageValue` (bool/i32/f64/String) in
+  `crates/screenbox-core/src/state/contexts.rs`; `Arc<T>` shares one store across contexts.
+- `MemorySettingsStorage` in `crates/screenbox-core/src/testing/`.
+- `SettingsContextCore` with `get`/`set`, `get_enum`/`set_enum`, the write-through cache, the "first write always
+  writes and notifies" rule, `PropertyChanged` local listeners, `PropertyChangedMessage<T>` and
+  `SettingChangedMessage<C,T>` on the `MessageBus`.
+- The four contexts as `settings_context!` tables with every upstream key, default and property name.
+- `PersistedEnum::to_i32`/`from_i32` and the contiguous-from-zero test.
 
-- Add `rusqlite` (bundled) to the workspace `Cargo.toml` and `screenbox-db` only. `screenbox-db` keeps
-  `#![forbid(unsafe_code)]` and depends only on `screenbox-core` among workspace crates.
-- `crates/screenbox-db/src/{schema,init,recovery,migrate_legacy,error}.rs` + existing `cache.rs`, `playlists.rs`,
-  `progress.rs`, `recent.rs`. Implement `DatabaseService` for a `SqliteDatabase` (path injectable, `open_in_memory`
-  or temp-dir helper for tests). Trait is synchronous (`screenbox_core::services::DatabaseService`); blocking calls
-  stay synchronous like the trait (callers on the blocking pool), matching P1-B3.
-- Schema SQL string constants identical to upstream (`CREATE TABLE IF NOT EXISTS ...` with the original whitespace
-  if practical — the gate diffs `sqlite_master` against upstream constants).
-- Use `screenbox_core::models::dto` types as-is; map enum ints with `as_i32()`/`from_i32` helpers (inspect
-  `screenbox-core::enums` for the existing conversion helpers before writing).
-- Errors: map `rusqlite::Error` to `DatabaseError` (existing enum in `runtime::errors`); corruption detection via
-  `rusqlite::ffi::ErrorCode` (`DatabaseCorrupt` = 11, `NotADatabase` = 26).
-- Tests in `crates/screenbox-db/tests/database.rs` (port all 16 `DatabaseServiceTests` + 2 `LegacyMigrationTests`,
-  plus corruption byte-flip, WAL recovery, concurrent init, rollback and schema golden snapshot).
+## 3. What P3-B3 must still do
+
+### T3.3.1 JSON file store
+
+- New `crates/screenbox-core/src/settings/store.rs` (or `state/settings_store.rs`) implementing `SettingsStorage`
+  over a file:
+  - **Format:** one flat JSON object `{ "<key>": <scalar> }` with the upstream key strings verbatim
+    (`"General/Theme"`, `"Values/Volume"`, …). Values are JSON `bool`/`number`/`string`; **enums are numbers**
+    (`PersistedEnum::to_i32`), because that is what `Set<TEnum>` writes into `IPropertySet` today, so an existing
+    Windows settings export can be read.
+  - `f64` must round-trip exactly (serde_json writes shortest-round-trip; do not format with `{}`).
+  - **Load:** missing file → empty map (all defaults). Unreadable/malformed JSON → log, quarantine to
+    `settings.json.corrupt` (overwrite, or `.corrupt.<utc ticks>` on failure, mirroring the DB quarantine), start
+    empty. A value of the wrong JSON type is kept but simply fails the `T` downcast, which the trait already
+    handles — do **not** fail the whole load for one bad entry.
+  - **Write:** temp file in the same directory + `rename` (atomic on POSIX), `fsync` the file before rename and
+    the directory after; create the directory first. Debounce is optional — the upstream store is write-through
+    and settings writes are rare; prefer write-through for simplicity and correctness, and document it.
+  - `XdgDirs` lives in `screenbox-media`, and `screenbox-core` may not depend on it: take the path in the
+    constructor (`SettingsFile::new(path)`) and let `screenbox-app` resolve `XdgDirs::resolve().config`.
+- Keep `#![forbid(unsafe_code)]`; only `std::fs` is needed.
+
+### T3.3.2 Context verification + descriptors
+
+- Build **one descriptor table** in `crates/screenbox-core/src/settings/descriptors.rs` (key, type, default,
+  context, relaunch flag, upstream file:line) that the four `settings_context!` blocks can be checked against by a
+  test, so a typo in a key literal fails the build rather than silently persisting a new key. **35 keys** total by
+  the current tables (5 general + 4 library + 6 playback + 20 player, gestures included in the player's 20) —
+  recount from source and record the number.
+- **Relaunch-required:** audit `Screenbox/Pages/SettingsPage.xaml` and its view model for restart prompts. Known
+  candidates: `Advanced/MultipleInstances` (single-instance mutex is created at startup) and
+  `Values/GlobalArguments` (libvlc is created once). Language may or may not need one. Record what the source
+  actually says — do not guess.
+- **Default sanity:** `PlayerAutoResizeOption` default is `Never` (2), not variant 0 — already handled in the
+  macro table; the descriptor test must assert defaults, not `Default::default()`.
+
+### T3.3.3 Optional Windows data migration
+
+- Best effort only: read a copied `screenbox.db` (schema already compatible, P3-B1) and, if a Windows
+  `settings.dat`/registry export is not practical, document the key→JSON mapping so a user can hand-write it.
+  Record the path-mapping caveat (Windows `C:\…` paths do not resolve on Linux).
+
+### T3.3.4 Tests
+
+- Port all 6 `SettingsContextTests` as `crates/screenbox-core/tests/settings.rs` (or extend
+  `state_and_messaging.rs`): rewind-step write/no-op/notify-once, theme change broadcasts both messages, domain
+  routing (a `PlayerSettingsContext` message is not seen by a `GeneralSettingsContext` recipient), position flags,
+  global arguments, double overload.
+- New store tests: round-trip every value type, exact `f64`, atomic replace leaves no temp file, missing file →
+  defaults, corrupt file → quarantine + defaults, wrong-typed entry → default for that key only, concurrent
+  writes from two handles do not lose a key (last write wins per file, no torn JSON), key with `/` round-trips.
+- Descriptor test: every key in the table exists in a context and vice versa; defaults match source.
 
 ### Verification gate
 
-- `cargo test -p screenbox-db` green with the ported DB/legacy tests and the new corruption/rollback tests.
-- Schema SQL diff against upstream `Schema.cs` constants empty (dump `sqlite_master`).
-- `PRAGMA user_version` = 1 on a fresh DB; durable playlists survive drift in a cache table; corrupt DB quarantines
-  and salvages playlists.
-- `./scripts/ci.sh` CI PASSED, clippy `-D warnings`, rustdoc `-D warnings`, `check-deps.sh`, `cargo deny check`.
+- Descriptor table test lists every key (count recorded) and matches upstream source lines.
+- Ported `SettingsContextTests` pass; restart-required metadata verified against `SettingsPage` source.
+- Store handles a corrupt file by restoring defaults and quarantining; no partial writes on crash (temp+rename).
+- `cargo test --workspace`, clippy `-D warnings`, rustdoc `-D warnings`, `./scripts/check-deps.sh`,
+  `cargo deny check`, `./scripts/ci.sh` all green.
 
 ### Docs to update when done
 
-- `context/persistence.md`: full schema, pragmas, drift/recovery/import rules, date units (`date_added` uses
-  `UtcDateTime.Ticks`, `last_played`/`last_updated` use `UtcTicks`), schema golden.
-- `context/batch-log.md`: P3-B1 entry; `handoff/phase-03.md` P3-B1 DONE; `handoff/CURRENT.md`: promote P3-B2;
-  `BATCH_INDEX.md` and `plan/phase-03-persistence-settings-search.md` statuses.
+- `context/persistence.md`: settings file format, key table (key, type, default, relaunch flag, source line),
+  atomic-write and quarantine rules.
+- `context/batch-log.md`: P3-B3 entry with evidence.
+- `handoff/phase-03.md`: P3-B3 DONE; `BATCH_INDEX.md` + `plan/phase-03-…md` statuses; rewrite this file for P3-B4.
 
-### Practical commands & environment gotchas
+## 4. Practical commands & environment gotchas
 
 ```bash
 cd /home/zain/Projects/screenbox-rs
-cargo test -p screenbox-db
+cargo test -p screenbox-core
 cargo test --workspace
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps
@@ -123,9 +123,32 @@ cargo deny check
 ```
 
 - `cargo fmt --all` after any `.rs` edit; CI starts with `cargo fmt --check`.
-- Check `deny.toml` license allow-list before adding `rusqlite` (MIT); `cargo::unused_dependencies = "warn"` is
-  active, add workspace deps only when used.
-- Commit signing unavailable: write message to a file and `git -c commit.gpgsign=false commit -F <file>`.
+- `screenbox-core` must not depend on `screenbox-media`/`screenbox-db`/`screenbox-vlc`/`screenbox-ui`
+  (`scripts/check-deps.sh` enforces it) — the store takes a path, it does not resolve XDG itself.
+- `cargo::unused_dependencies = "warn"` is active; `serde_json` is currently only a **dev**-dependency of
+  `screenbox-core`, so promote it to a normal dependency only when the store actually uses it.
+- Clippy `-D warnings` rejects `field_reassign_with_default`, redundant closures, collapsible `if`, non-snake-case
+  fn names; rustdoc `-D warnings` rejects private intra-doc links.
+- Commit signing unavailable: write the message to a file and
+  `git -c commit.gpgsign=false commit -F <file>`.
 - Root `tests/fixtures/` and `tests/e2e/out/` are git-ignored; tracked test data lives under
-  `crates/.../tests/fixtures/`.
-- Keep `tests/e2e/runner.py`, `tests/baselines/budgets.json`, and the `SBX_E2E` marker format untouched (P0-B4).
+  `crates/.../tests/fixtures/`. Keep `tests/e2e/runner.py`, `tests/baselines/budgets.json` and the `SBX_E2E`
+  marker format untouched (P0-B4).
+- Upstream C# tests cannot be executed here (no `dotnet`/`mono`/`csi`): port by reading source.
+
+## 5. Facts worth not re-deriving
+
+- **`GetValue<T>` semantics:** a stored value counts only if it really is a `T`; otherwise the default is
+  returned. The port keeps that as a `dyn Any` downcast, which is why a hand-edited `settings.json` cannot crash
+  a context.
+- **First `set` always writes and always notifies**, even when the value equals storage's current one; only a
+  later equal `set` is a no-op. Upstream's `SetCore` distinguishes "not cached yet" from "cached and equal".
+- **Enum storage is `int`** (`(int)(object)value`), and a stored integer that is not a member falls back to the
+  default on read (`E::from_i32(raw).unwrap_or(default)` in the port; upstream casts blindly, which is why the
+  port's fallback is a documented hardening).
+- **`SettingChangedMessage<TContext,TValue>` is typed by the context**, so a recipient registers for its own
+  domain and never sees another context's changes (`SettingChangedMessage_RoutesExclusivelyToMatchingContextDomain`).
+- **`PlayerSettingsContext` gesture defaults branch on `SystemInformation.IsXbox`**, which is always `false` on
+  Linux (`helpers::system_info`), so the desktop values are the only ones that occur.
+- **P3-B2 delivered** `crates/screenbox-db/src/bind.rs`, `RawCacheLoadResultDto::folder_paths_changed`/`is_empty`,
+  8 cache integration tests and `examples/cache_bench.rs` (10k rows: save ~25 ms, load ~25 ms, 20.4 MB peak RSS).

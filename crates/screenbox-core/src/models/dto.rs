@@ -307,6 +307,42 @@ pub struct RawCacheLoadResultDto {
     pub records: Vec<RawMediaRecordDto>,
 }
 
+impl RawCacheLoadResultDto {
+    /// True when the cached folder list no longer matches `current_folders` (`AreLibraryPathsChanged`).
+    ///
+    /// The cache is keyed to the folders that produced it: adding, removing, renaming or replacing a library
+    /// folder makes every row suspect, so the caller rescans instead of trusting the snapshot. The comparison is
+    /// by count plus membership, which is upstream's `Count` check followed by
+    /// `cachedPath => paths.Contains(cachedPath, OrdinalIgnoreCase)`. With the counts equal, "every cached path
+    /// is in `current_folders`" is the same as set equality.
+    ///
+    /// Case folding is Unicode `to_lowercase`, the same rule [`Located`](crate::models::library::Located) uses for
+    /// its location index: it matches .NET's ordinal-ignore-case comparison for the ASCII paths that reach it and
+    /// diverges only for a handful of characters (documented on `LocationIndex`).
+    ///
+    /// An empty cache against an empty folder list is *not* changed; an empty cache against a configured folder
+    /// list is, so a first run with folders set scans rather than reporting an empty fresh library.
+    #[must_use]
+    pub fn folder_paths_changed(&self, current_folders: &[String]) -> bool {
+        if self.folder_paths.len() != current_folders.len() {
+            return true;
+        }
+        let current: Vec<String> = current_folders.iter().map(|path| path.to_lowercase()).collect();
+        self.folder_paths
+            .iter()
+            .any(|cached| !current.contains(&cached.to_lowercase()))
+    }
+
+    /// True when there is nothing cached (`Records.Count == 0` in upstream's caller).
+    ///
+    /// Upstream treats an empty record list as "no cache" before it even compares folders, so a fresh database
+    /// never skips its first scan.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.records.is_empty()
+    }
+}
+
 /// One saved playback position (`MediaPlaybackProgress`).
 ///
 /// Upstream is a mutable record with a parameterless constructor that yields
@@ -601,5 +637,48 @@ mod tests {
         assert_eq!(SqlValue::from("text"), SqlValue::Text("text".to_string()));
         assert!(SqlValue::Null.is_null());
         assert!(!SqlValue::Integer(0).is_null());
+    }
+
+    #[test]
+    fn cache_load_result_is_stale_when_the_folder_list_changes() {
+        let folders = vec![r"C:\Music".to_string(), r"D:\Audio".to_string()];
+        let record = RawMediaRecordDto {
+            path: r"C:\Music\a.mp3".to_string(),
+            ..RawMediaRecordDto::default()
+        };
+        let fresh = RawCacheLoadResultDto {
+            folder_paths: folders.clone(),
+            records: vec![record.clone()],
+        };
+        assert!(!fresh.folder_paths_changed(&folders));
+        assert!(!fresh.is_empty());
+
+        // Order does not matter: the comparison is by membership, like `Contains(..., OrdinalIgnoreCase)`.
+        assert!(!fresh.folder_paths_changed(&[r"D:\Audio".to_string(), r"C:\Music".to_string()]));
+
+        // Case does not matter either.
+        assert!(!fresh.folder_paths_changed(&[r"c:\music".to_string(), r"d:\AUDIO".to_string()]));
+
+        // Count differs.
+        assert!(fresh.folder_paths_changed(&[r"C:\Music".to_string()]));
+        // Same count, different folder.
+        assert!(fresh.folder_paths_changed(&[r"C:\Music".to_string(), r"E:\Other".to_string()]));
+
+        // A cache with rows but no folders recorded is stale against a configured list.
+        let unkeyed = RawCacheLoadResultDto {
+            folder_paths: Vec::new(),
+            records: vec![record],
+        };
+        assert!(unkeyed.folder_paths_changed(&folders));
+        // ... and not stale against an empty list (nothing configured, nothing cached).
+        assert!(!RawCacheLoadResultDto::default().folder_paths_changed(&[]));
+
+        // Empty records means "no cache" even when the folders still match.
+        let empty = RawCacheLoadResultDto {
+            folder_paths: folders.clone(),
+            records: Vec::new(),
+        };
+        assert!(empty.is_empty());
+        assert!(!empty.folder_paths_changed(&folders));
     }
 }

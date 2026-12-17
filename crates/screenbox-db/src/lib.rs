@@ -13,6 +13,7 @@
 //! | `init` | `DatabaseService.cs` + `EnsureInitializedAsync` | connection setup, single-flight retryable initialization |
 //! | `recovery` | `DatabaseService.Schema.cs` (salvage/quarantine) | playlist salvage, corrupt-file quarantine, fresh DB restore |
 //! | [`migrate_legacy`] | `TryImportLegacyPlaylistsAsync` | `Playlists/*.json` import and legacy artifact cleanup |
+//! | [`bind`] | `SqlParameterDto` + `ExecuteNonQuery` | named-parameter binding for `SqlValue`/`SqlParameter` |
 //! | [`cache`] | `DatabaseService.LibraryCache.cs` | music/video cache snapshots, row readers |
 //! | [`playlists`] | `DatabaseService.Playlists.cs` | durable playlist save/load/list/delete |
 //! | [`progress`] | `DatabaseService.PlaybackProgress.cs` | full-snapshot playback positions |
@@ -33,6 +34,7 @@ mod error;
 mod init;
 mod recovery;
 
+pub mod bind;
 pub mod cache;
 pub mod migrate_legacy;
 pub mod playlists;

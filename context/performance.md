@@ -151,6 +151,33 @@ Interpretation and caveats:
 
 
 
+### P3-B2 library cache load (measured 2026-12-17)
+
+Command: `cargo build --release -p screenbox-db --example cache_bench`, then
+`./target/release/examples/cache_bench 10000`. The example creates a real `screenbox.db` in the temp directory,
+writes N music rows through `save_music_cache` (the same path the library scan uses), then times
+`load_library_cache` twice: "cold" opens a fresh connection, "warm" reuses the process's page cache. Rows are the
+full 13-column music shape with realistic tag strings (artist/album/genre populated, one folder per 1,000 rows).
+
+| Rows | Save | Cold load | Warm load | Peak RSS (`VmHWM`) |
+|---|---|---|---|---|
+| 10,000 | 23.4–27.9 ms (358–428k rows/s) | 24.0–25.0 ms (401–417k rows/s) | 18.3–20.6 ms (486–545k rows/s) | **20.4 MB** |
+| 50,000 | 143.5 ms (349k rows/s) | 98.5 ms (508k rows/s) | 125.1 ms (400k rows/s) | **77.4 MB** |
+
+Interpretation and caveats:
+
+- **10k rows load in ~25 ms**, well inside the P5-B1 scan budget and far below a frame at 60 Hz for the UI to
+  consume asynchronously. The 50k row is the P3-B5 search corpus size, not a library size, and is included only to
+  show the curve is linear (≈2.5 µs/row) rather than quadratic.
+- **Peak RSS 20.4 MB is the whole process** including bundled SQLite, and most of it is the 10k `MusicCacheRecordDto`
+  values themselves (each row carries eight heap strings). It is not a per-load leak: the example runs one save and
+  two loads.
+- **Warm is not reliably faster than cold.** At 10k the difference is within noise; at 50k the second run measured
+  slower. Both are dominated by allocating and filling the `Vec<RawMediaRecordDto>` (each row owns eight heap
+  strings), not by SQLite page reads, so page-cache warmth buys little. The absolute time is small enough that P5-B1
+  can load the whole snapshot on one blocking thread instead of needing a streaming API.
+- The example removes its database on exit unless a folder argument is passed, so repeated runs are independent.
+
 The i18n generator runs as a build script, so its cost is per build where its inputs change, never at runtime. The
 binary gains one `&'static str` per UI string used and no new runtime dependency: `quick-xml` is a **build-dependency
 only** for both `screenbox-i18n` and `screenbox-app` (`cargo tree -e normal -i quick-xml` shows no edge from either;

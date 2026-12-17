@@ -1312,6 +1312,302 @@ fn legacy_json_matches_the_csharp_contract() {
 }
 
 // ---------------------------------------------------------------------------
+// P3-B2: DTO conversions, cache freshness and the library cache API
+// ---------------------------------------------------------------------------
+
+/// A music record with every column populated, so a round-trip that drops a field fails.
+fn full_music_record(path: &str) -> MusicCacheRecordDto {
+    MusicCacheRecordDto {
+        path: path.to_owned(),
+        title: "Midnight City".to_owned(),
+        date_added: fixed_time(),
+        duration: TimeSpan::from_ticks(2_400_000_001),
+        year: 2011,
+        artist: "M83".to_owned(),
+        album: "Hurry Up, We're Dreaming".to_owned(),
+        album_artist: "M83".to_owned(),
+        composers: "Anthony Gonzalez".to_owned(),
+        genre: "Synthpop, Dream Pop".to_owned(),
+        track_number: 1,
+        bitrate: 960_000,
+    }
+}
+
+/// A video record with every column populated.
+fn full_video_record(path: &str) -> VideoCacheRecordDto {
+    VideoCacheRecordDto {
+        path: path.to_owned(),
+        title: "Demo Video".to_owned(),
+        date_added: fixed_time(),
+        duration: TimeSpan::from_ticks(6_000_000_001),
+        year: 2024,
+        subtitle: "English".to_owned(),
+        producers: "Producer D".to_owned(),
+        writers: "Writer E".to_owned(),
+        width: 3840,
+        height: 2160,
+        video_bitrate: 15_000_000,
+    }
+}
+
+#[test]
+fn music_cache_round_trips_every_column() {
+    let fixture = TempDir::new("music-fields");
+    let db = database(&fixture);
+    db.initialize().expect("initialize");
+
+    let record = full_music_record(r"C:\Music\a.mp3");
+    db.save_music_cache(&[r"C:\Music".to_owned()], std::slice::from_ref(&record))
+        .expect("save");
+
+    let loaded = db.load_library_cache(MediaPlaybackType::Music).expect("load");
+    assert_eq!(loaded.records.len(), 1);
+    let row = &loaded.records[0];
+
+    // Every field of the DTO, checked against the input rather than a literal, so a column reorder fails too.
+    assert_eq!(row.path, record.path);
+    assert_eq!(row.title, record.title);
+    assert_eq!(row.media_type, MediaPlaybackType::Music);
+    assert_eq!(row.date_added, record.date_added);
+    assert_eq!(row.duration, record.duration);
+    assert_eq!(row.year, record.year);
+    assert_eq!(row.artist, record.artist);
+    assert_eq!(row.album, record.album);
+    assert_eq!(row.album_artist, record.album_artist);
+    assert_eq!(row.composers, record.composers);
+    assert_eq!(row.genre, record.genre);
+    assert_eq!(row.track_number, record.track_number);
+    assert_eq!(row.bitrate, record.bitrate);
+
+    // The video half of the flat row is NULL, read back as the DTO defaults.
+    assert_eq!(row.subtitle, "");
+    assert_eq!(row.producers, "");
+    assert_eq!(row.writers, "");
+    assert_eq!(row.width, 0);
+    assert_eq!(row.height, 0);
+    assert_eq!(row.video_bitrate, 0);
+}
+
+#[test]
+fn video_cache_round_trips_every_column() {
+    let fixture = TempDir::new("video-fields");
+    let db = database(&fixture);
+    db.initialize().expect("initialize");
+
+    let record = full_video_record(r"C:\Videos\a.mp4");
+    db.save_video_cache(&[r"C:\Videos".to_owned()], std::slice::from_ref(&record))
+        .expect("save");
+
+    let loaded = db.load_library_cache(MediaPlaybackType::Video).expect("load");
+    assert_eq!(loaded.records.len(), 1);
+    let row = &loaded.records[0];
+
+    assert_eq!(row.path, record.path);
+    assert_eq!(row.title, record.title);
+    assert_eq!(row.media_type, MediaPlaybackType::Video);
+    assert_eq!(row.date_added, record.date_added);
+    assert_eq!(row.duration, record.duration);
+    assert_eq!(row.year, record.year);
+    assert_eq!(row.subtitle, record.subtitle);
+    assert_eq!(row.producers, record.producers);
+    assert_eq!(row.writers, record.writers);
+    assert_eq!(row.width, record.width);
+    assert_eq!(row.height, record.height);
+    assert_eq!(row.video_bitrate, record.video_bitrate);
+
+    // The music half is NULL.
+    assert_eq!(row.artist, "");
+    assert_eq!(row.album, "");
+    assert_eq!(row.album_artist, "");
+    assert_eq!(row.composers, "");
+    assert_eq!(row.genre, "");
+    assert_eq!(row.track_number, 0);
+    assert_eq!(row.bitrate, 0);
+}
+
+#[test]
+fn saving_the_same_snapshot_twice_is_idempotent() {
+    let fixture = TempDir::new("cache-idempotent");
+    let db = database(&fixture);
+    db.initialize().expect("initialize");
+
+    let folders = vec![r"C:\Music".to_owned()];
+    let records = vec![
+        full_music_record(r"C:\Music\a.mp3"),
+        full_music_record(r"C:\Music\b.mp3"),
+    ];
+    db.save_music_cache(&folders, &records).expect("first save");
+    let first = db
+        .load_library_cache(MediaPlaybackType::Music)
+        .expect("first load");
+    db.save_music_cache(&folders, &records).expect("second save");
+    let second = db
+        .load_library_cache(MediaPlaybackType::Music)
+        .expect("second load");
+
+    assert_eq!(first, second, "a repeated refresh must not change the snapshot");
+
+    // No duplicate folder rows accumulated across the two saves.
+    let connection = open_raw(&fixture.join("screenbox.db"));
+    assert_eq!(
+        scalar_i64(&connection, "SELECT COUNT(*) FROM library_folders;"),
+        1
+    );
+    assert_eq!(scalar_i64(&connection, "SELECT COUNT(*) FROM media_records;"), 2);
+}
+
+#[test]
+fn duplicate_paths_in_one_snapshot_keep_the_last_row() {
+    let fixture = TempDir::new("cache-duplicate");
+    let db = database(&fixture);
+    db.initialize().expect("initialize");
+
+    let mut first = full_music_record(r"C:\Music\same.mp3");
+    first.title = "First".to_owned();
+    let mut second = full_music_record(r"C:\Music\same.mp3");
+    second.title = "Second".to_owned();
+
+    // `INSERT OR REPLACE` on the path primary key: the later row wins, as upstream's upsert does.
+    db.save_music_cache(&[r"C:\Music".to_owned()], &[first, second])
+        .expect("save");
+
+    let loaded = db.load_library_cache(MediaPlaybackType::Music).expect("load");
+    assert_eq!(loaded.records.len(), 1);
+    assert_eq!(loaded.records[0].title, "Second");
+}
+
+#[test]
+fn saving_music_does_not_touch_the_video_cache() {
+    let fixture = TempDir::new("cache-isolation");
+    let db = database(&fixture);
+    db.initialize().expect("initialize");
+
+    db.save_video_cache(
+        &[r"C:\Videos".to_owned()],
+        &[full_video_record(r"C:\Videos\a.mp4")],
+    )
+    .expect("save video");
+    db.save_music_cache(&[r"C:\Music".to_owned()], &[full_music_record(r"C:\Music\a.mp3")])
+        .expect("save music");
+
+    let music = db
+        .load_library_cache(MediaPlaybackType::Music)
+        .expect("load music");
+    let video = db
+        .load_library_cache(MediaPlaybackType::Video)
+        .expect("load video");
+    assert_eq!(music.records.len(), 1);
+    assert_eq!(music.records[0].media_type, MediaPlaybackType::Music);
+    assert_eq!(music.folder_paths, vec![r"C:\Music".to_owned()]);
+    assert_eq!(video.records.len(), 1);
+    assert_eq!(video.records[0].media_type, MediaPlaybackType::Video);
+    assert_eq!(video.folder_paths, vec![r"C:\Videos".to_owned()]);
+}
+
+#[test]
+fn cache_load_reports_a_changed_folder_list_as_stale() {
+    let fixture = TempDir::new("cache-freshness");
+    let db = database(&fixture);
+    db.initialize().expect("initialize");
+
+    let folders = vec![r"C:\Music".to_owned(), r"D:\Audio".to_owned()];
+    db.save_music_cache(&folders, &[full_music_record(r"C:\Music\a.mp3")])
+        .expect("save");
+    let loaded = db.load_library_cache(MediaPlaybackType::Music).expect("load");
+
+    // What `LibraryService.FetchMusicAsync` does before trusting the snapshot.
+    assert!(!loaded.is_empty());
+    assert!(!loaded.folder_paths_changed(&folders));
+    assert!(!loaded.folder_paths_changed(&[r"d:\audio".to_owned(), r"c:\music".to_owned()]));
+    assert!(loaded.folder_paths_changed(&[r"C:\Music".to_owned()]));
+    assert!(loaded.folder_paths_changed(&[r"C:\Music".to_owned(), r"E:\Other".to_owned()]));
+
+    // An empty cache is "no cache" regardless of the folder list.
+    let empty = db
+        .load_library_cache(MediaPlaybackType::Video)
+        .expect("load empty");
+    assert!(empty.is_empty());
+    assert!(!empty.folder_paths_changed(&[]));
+}
+
+#[test]
+fn an_out_of_range_tick_count_degrades_instead_of_failing_the_load() {
+    let fixture = TempDir::new("cache-bad-ticks");
+    let db = database(&fixture);
+    db.initialize().expect("initialize");
+    db.save_music_cache(&[r"C:\Music".to_owned()], &[full_music_record(r"C:\Music\a.mp3")])
+        .expect("save");
+
+    // The cache is rebuildable, so a row that cannot be represented must not stop the library opening.
+    {
+        let connection = open_raw(&fixture.join("screenbox.db"));
+        execute(
+            &connection,
+            "UPDATE media_records SET date_added = 9223372036854775807 WHERE path = 'C:\\Music\\a.mp3';",
+        );
+        execute(
+            &connection,
+            "UPDATE media_records SET title = NULL WHERE path = 'C:\\Music\\a.mp3';",
+        );
+    }
+
+    let loaded = db.load_library_cache(MediaPlaybackType::Music).expect("load");
+    assert_eq!(loaded.records.len(), 1);
+    assert_eq!(loaded.records[0].date_added, DateTimeOffset::default());
+    assert_eq!(loaded.records[0].title, "");
+}
+
+#[test]
+fn an_unknown_media_type_row_loads_as_unknown_not_as_an_error() {
+    let fixture = TempDir::new("cache-unknown-type");
+    let db = database(&fixture);
+    db.initialize().expect("initialize");
+
+    {
+        let connection = open_raw(&fixture.join("screenbox.db"));
+        execute(
+            &connection,
+            "INSERT INTO media_records (path, title, media_type) VALUES ('C:\\odd.bin', 'Odd', 99);",
+        );
+        execute(
+            &connection,
+            "INSERT INTO library_folders (path, media_type) VALUES ('C:\\Odd', 99);",
+        );
+    }
+
+    // A `media_type` the enum does not know reads as `Unknown`; the row is still returned by a direct query.
+    let loaded = db.load_library_cache(MediaPlaybackType::Music).expect("load");
+    assert!(loaded.records.is_empty(), "the row belongs to type 99, not music");
+}
+
+#[test]
+fn a_legacy_playlist_fixture_imports_through_the_real_initialize_path() {
+    let fixture = TempDir::new("legacy-fixture-import");
+    let playlists_dir = fixture.join("Playlists");
+    fs::create_dir_all(&playlists_dir).expect("create legacy folder");
+
+    // The tracked fixture is the payload upstream's own `JsonSerializationTests` produces.
+    let fixture_json = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../screenbox-core/tests/fixtures/json/legacy-playlist.json");
+    let json = fs::read_to_string(&fixture_json).expect("read tracked fixture");
+    fs::write(playlists_dir.join("ClassicRock.json"), json).expect("write legacy playlist");
+
+    let db = database(&fixture);
+    db.initialize().expect("initialize and import");
+
+    let imported = db
+        .load_playlist("legacy_pl_123")
+        .expect("load")
+        .expect("imported");
+    assert_eq!(imported.display_name, "Classic Rock");
+    assert_eq!(imported.items.len(), 2);
+    assert_eq!(imported.items[0].path, r"C:\Music\Rock\stairway.flac");
+    assert_eq!(imported.items[1].path, r"C:\Music\Rock\hotel_california.flac");
+    // `MediaType` is `Unknown` in the fixture and stays `Unknown` through the SQL round-trip.
+    assert_eq!(imported.items[0].media_type, MediaPlaybackType::Unknown);
+}
+
+// ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
