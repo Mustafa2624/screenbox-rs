@@ -7,8 +7,15 @@
 
 mod database;
 pub mod files;
+pub mod metadata;
+pub mod thumbnails;
 
 pub use database::DatabaseService;
 pub use files::{
     FileServiceError, FilesService, PickerLocationId, QueryOptions, SnapshotSource, name_pattern_matches,
 };
+pub use metadata::{
+    MediaSummary, PlaybackMetadataItem, PlaybackMetadataService, SourceMetadataService,
+    summary_from_media_info,
+};
+pub use thumbnails::{DEFAULT_THUMBNAIL_SIZE, MediaThumbnailService, Thumbnail, ThumbnailFormat};

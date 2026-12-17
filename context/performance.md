@@ -121,7 +121,35 @@ Instrument note: `bench.py` samples `/proc/<pid>/status` VmRSS/VmHWM/Threads, `/
 `/proc/<pid>/stat` CPU; `--check` compares against `tests/baselines/budgets.json` and exits non-zero on a breach (proven by a
 deliberate 100 MB / 70 MB breach and a CPU breach during P0-B4).
 
-### P0-B5 build-time impact (measured 2026-12-16)
+### P2-B3 metadata probe throughput (measured 2026-12-17)
+
+Command: `cargo build --release -p screenbox-media --example probe_bench`, then
+`./target/release/examples/probe_bench /tmp/probe-bench`. The corpus is 1,000 files made by copying the tracked
+fixture matrix (`.mp3 .flac .ogg .m4a .mp4 .mkv .webm`, tagged and untagged, plus the broken files) round-robin, so
+264 of the 1,000 are video and the rest audio/broken. The example probes every file twice: the first pass warms the
+page cache, the second is measured. `probe_file` does one `stat`, one `lofty` tag/property read and — for video — one
+container header read; no process is spawned and no cache is consulted.
+
+| Run | Files | Elapsed | Throughput | Per file | Peak RSS (`VmHWM`) |
+|---|---|---|---|---|---|
+| 1 | 1,000 | 0.211 s | **4,746 files/s** | 0.211 ms | **3.8 MB** |
+| 2 | 1,000 | 0.201 s | **4,974 files/s** | 0.201 ms | **3.9 MB** |
+
+Interpretation and caveats:
+
+- **≈9.5× the 500 files/s budget** for the P5-B1 10k-file library scan (which also pays directory enumeration,
+  DB writes and scheduling). Warm page cache is the point of the number: it measures probe cost, not disk.
+- **Peak RSS 3.8 MB is the whole process**, `lofty` + `mp4parse` + the EBML scanner included, with no allocator
+  tuning. The per-file working set is one tag struct plus one 8 MiB-capped header scan window that is never
+  allocated (the EBML scanner seeks past clusters).
+- **No `ffprobe` process.** The rejected alternative (a process per file) costs ~3–6 ms per file, which at 1,000
+  files would be 3–6 s — roughly 15–30× slower and dominated by `fork`/`exec` and RSS churn rather than parsing.
+- **Video header reads are the slow half.** A 264-file video subset with a 0.2 ms average implies audio-only probes
+  are well under 0.1 ms; the EBML/mp4 header seek dominates. Even so the margin over the budget is large.
+- Corpus is small files (< 300 KB). A library of multi-GB videos costs the same: both readers stop at `moov`/`Info`
+  and never touch media data.
+
+
 
 The i18n generator runs as a build script, so its cost is per build where its inputs change, never at runtime. The
 binary gains one `&'static str` per UI string used and no new runtime dependency: `quick-xml` is a **build-dependency

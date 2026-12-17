@@ -12,7 +12,7 @@ Linux path/XDG behavior verified; helper test classes from upstream pass; no Win
 |---|---|---|---|
 | P2-B1 | Media source contracts & implementations | P1-B1 | DONE |
 | P2-B2 | FilesService & Linux filesystem integration | P1-B3, P2-B1 | DONE |
-| P2-B3 | Metadata probing & thumbnail extraction | P2-B2 | PENDING |
+| P2-B3 | Metadata probing & thumbnail extraction | P2-B2 | DONE |
 | P2-B4 | Playlist thumbnails & subtitle services | P2-B3 | PENDING |
 | P2-B5 | Helpers, grouping & gesture math | P1-B1 | PENDING |
 
@@ -128,6 +128,7 @@ Linux path/XDG behavior verified; helper test classes from upstream pass; no Win
 
 ## P2-B3 — Metadata probing & thumbnail extraction
 
+- **Status:** DONE (2026-12-17)
 - **Depends on:** P2-B2
 - **Source map:** `Screenbox.Core/Services/{ISourceMetadataService,StorageMetadataService}.cs` (207 lines),
   `Screenbox.Core/Services/IPlaybackMetadataService.cs` + `VlcMetadataService.cs` (99 lines),
@@ -166,6 +167,22 @@ Linux path/XDG behavior verified; helper test classes from upstream pass; no Win
 - Ported service tests pass; fixture matrix green (mp3/flac/ogg/m4a/mp4/mkv/webm + corrupt file).
 - `/usr/bin/time -v` or bench script reports metadata throughput and peak RSS on 1k fixtures; record baseline.
 - No `unsafe`, no UI/OS-shell dependencies inside `screenbox-media` metadata modules.
+
+### Completion notes (2026-12-17)
+
+- **Delivered:** `screenbox-core::services::{metadata,thumbnails}` (contracts, `MediaSummary`, `Thumbnail`,
+  `ThumbnailFormat`, `PlaybackMetadataService` left for P4-B4); `screenbox-media::metadata::{tags,video_props,ebml,source}`
+  (`StorageMetadataService`, `probe_file`); `screenbox-media::thumbnails::{embedded,video_frame,cache,FileThumbnailService}`.
+- **Tests:** 14 fixture-matrix integration tests in `crates/screenbox-media/tests/metadata.rs` plus 102 lib tests
+  (11 of them EBML scanner tests); tracked fixtures under `crates/screenbox-media/tests/fixtures/`.
+- **Bench:** 1k-file probe at **≈4.8k files/s, 0.21 ms/file, 3.8 MB peak RSS** (`examples/probe_bench.rs`), recorded
+  in `context/performance.md`.
+- **Deviation from plan text:** `symphonia` was not added — `lofty` already reports every audio property the port
+  needs. `matroska` was dropped in favour of a local panic-free EBML scanner (the crate `assert_eq!`s on IDs read from
+  the file, which aborts under `panic = "abort"`). `ffmpeg` remains a subprocess for video thumbnails only; metadata
+  probing spawns no process.
+- **Deferred:** `PlaybackMetadataService` implementation (P4-B4), `libvlc_video_take_snapshot` behind
+  `VideoFrameExtractor` (P4-B2), and wiring the services into `AppServices` (later composition-root batch).
 
 ### Handoff & context updates
 - `context/architecture.md`: metadata/thumbnail service mapping, crate/lib choices.

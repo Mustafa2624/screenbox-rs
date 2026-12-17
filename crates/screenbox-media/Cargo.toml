@@ -16,3 +16,6 @@ screenbox-core.workspace = true
 rfd = { workspace = true }
 thiserror.workspace = true
 tracing.workspace = true
+lofty = { workspace = true }
+mp4parse = { workspace = true }
+image = { workspace = true }

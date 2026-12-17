@@ -1049,3 +1049,108 @@ Follow-ups: P2-B3 (`StorageMetadataService`) uses `MediaFile::media_type`/`conte
 P2-B4 writes collages to `XdgDirs::playlist_thumbnails`; P3-B2 stores the path token in `recent_entries.token`;
 P4-B2 implements `SnapshotSource` in `screenbox-vlc`; P7-B1 passes a real parent window to `RfdPicker` when the window
 exists (the portal `parent_window` handle), and the app registers `FsFilesService` in the composition root.
+
+---
+
+## P2-B3 — Metadata probing & thumbnail extraction
+
+- **Date:** 2026-12-17
+- **Status:** DONE
+- **Plan:** `plan/phase-02-media-sources-files-metadata.md#p2-b3---metadata-probing--thumbnail-extraction`
+- **Source map:** `Screenbox.Core/Services/{ISourceMetadataService,StorageMetadataService}.cs` (207 lines),
+  `Screenbox.Core/Services/{IPlaybackMetadataService,VlcMetadataService}.cs`,
+  `Screenbox.Core/Services/{IMediaThumbnailService,MediaThumbnailService}.cs`,
+  `Screenbox.Core/Models/{MediaInfo,MusicInfo,VideoInfo}.cs`, `Screenbox.Core/Helpers/MediaInfoExtensions.cs`,
+  `Screenbox.Core.Tests/Services/{StorageMetadataServiceTests,VlcMetadataServiceTests,MediaThumbnailServiceTests}.cs`.
+
+### What was done
+
+```
+crates/screenbox-core/src/services/metadata.rs        SourceMetadataService, MediaSummary, summary_from_media_info,
+                                                      PlaybackMetadataItem, PlaybackMetadataService (contract only)
+crates/screenbox-core/src/services/thumbnails.rs      MediaThumbnailService, Thumbnail, ThumbnailFormat,
+                                                      DEFAULT_THUMBNAIL_SIZE = 1280
+crates/screenbox-core/src/services/mod.rs             re-exports both contracts
+
+crates/screenbox-media/src/metadata/mod.rs            module wiring + re-exports
+crates/screenbox-media/src/metadata/tags.rs           Tags::read (lofty tags + audio properties)
+crates/screenbox-media/src/metadata/video_props.rs    VideoProperties, ContainerKind, read_video_properties (mp4parse)
+crates/screenbox-media/src/metadata/ebml.rs           panic-free EBML scanner for mkv/webm (replaces `matroska`)
+crates/screenbox-media/src/metadata/source.rs         StorageMetadataService + probe_file
+
+crates/screenbox-media/src/thumbnails/mod.rs          FileThumbnailService (artwork → frame → image itself)
+crates/screenbox-media/src/thumbnails/embedded.rs     read_embedded_picture, select_picture, fit_image
+crates/screenbox-media/src/thumbnails/video_frame.rs  VideoFrameExtractor, FfmpegFrameExtractor, FixedFrameExtractor
+crates/screenbox-media/src/thumbnails/cache.rs        ThumbnailCache (FNV-1a key, atomic writes, budget trim)
+
+crates/screenbox-media/src/test_support.rs            fixture() helper (cfg(test))
+crates/screenbox-media/tests/metadata.rs              14 fixture-matrix integration tests
+crates/screenbox-media/examples/probe_bench.rs        1k-file probe throughput + peak RSS
+scripts/make_media_fixtures.py                        tracked-fixture generator
+crates/screenbox-media/tests/fixtures/                16 files, 344 KB (music/video/broken matrix)
+```
+
+### Important verified facts
+
+- **`lofty 0.26` covers tags *and* properties for every fixture format.** Duration, sample rate, channels, bit depth
+  and bit rate come from `lofty`'s `AudioProperties` for mp3/flac/ogg/m4a. `symphonia` — named in ADR-R6 — is
+  therefore not a dependency; it would have added nothing the port reads.
+- **`lofty` exposes no video dimensions.** `mp4parse 0.17` supplies them from `tkhd` (16.16 fixed point) and the
+  `stsd` sample entry for ISO BMFF. `lofty` also refuses MKV outright and fails on some mp4s, so the video path must
+  tolerate a probe failure and still return `stat`-derived information.
+- **`matroska 0.30` is unsafe under `panic = "abort"`.** Its seektable path runs `assert_eq!(id, ids::INFO)` on
+  element IDs read *from the file*; a crafted MKV whose seektable points elsewhere aborts the process. Replaced with
+  `metadata/ebml.rs` (~200 lines: `Info/TimecodeScale`, `Info/Duration`, first video `TrackEntry`'s
+  pixel/display size), which is length-checked, bounded to 8 MiB, stops at the first `Cluster`, and drops the
+  `matroska` → `phf`/`bitstream-io` dependency tree.
+- **`mp4parse` reports rotation only through the `tkhd` matrix.** `a == 0 && b != 0` means 90° or 270°, so the stored
+  width/height are swapped for display; the fixture `video/portrait.mp4` stores 96×64 with a 90° matrix and reports
+  64×96. Matroska has no equivalent in the scanner: a rotated MKV keeps its stored orientation (documented limit).
+- **`mp4parse`'s `MediaContext` exposes no `mvhd` duration**, so movie duration is the longest track's
+  `TrackScaledTime / TrackTimeScale`.
+- **Container duration is authoritative for video.** `lofty`'s audio-track length can be tens of milliseconds longer
+  (codec padding), and `ffprobe format.duration` agrees with the container. Video metadata duration therefore takes
+  the container value with a `lofty` fallback; `get_summary_properties` does the same.
+- **`lofty` bit rates are kbit/s.** Converted once in `Tags::read` so `MediaInfo`/`MusicInfo` carry bits/s like
+  upstream's `System.Audio.Bitrate`.
+- **`ItemKey::Year` has no ID3v2 mapping.** MP3 years are read from `RecordingDate` with `OriginalReleaseDate` as the
+  fallback; the fixture matrix asserts 2026 for all four audio containers.
+- **`Tag::insert_text` replaces repeated keys; `Tag::push` keeps them.** Multi-value fields (artists, composers,
+  genres) use `push` and are joined with `", "` on read, matching the string upstream gets from the property handler.
+- **ffmpeg option order matters.** `-ss` is an *input* option (before `-i`, keyframe seek) and `-vf` is an *output*
+  option (after `-i`). The first implementation emitted `-vf` before `-i`; ffmpeg refuses that with "Option vf …
+  cannot be applied to input url", and every video thumbnail came back empty.
+- **A one-second clip has no frame at `-ss 1.000`.** Seeking to exactly the end produces no output at all (the mjpeg
+  encoder receives no frames). The extractor retries at 0 s when the seeked attempt yields nothing.
+- **`image::ImageReader::into_dimensions` parses only the header**, so a cache hit costs a few hundred bytes of
+  decoding rather than a full pixel decode.
+- **`matroska`'s 8-byte size field needs a 16-bit mask.** `0xFF >> 8` on a `u8` is a panic in debug and a wrong value
+  in release; the size-marker mask is computed in `u16` and narrowed.
+
+### Evidence
+
+| Check | Result |
+|---|---|
+| `cargo test -p screenbox-media` | **160 tests** (102 lib + 39 `tests/files.rs` + 14 `tests/metadata.rs` + 5 `tests/sources.rs`), 0 failed |
+| `cargo test --workspace` | **497 tests**: app 27, core 295, i18n 14, media 160, db/ui/vlc 0, 1 doc-test; 0 failures |
+| `cargo clippy --workspace --all-targets --all-features -- -D warnings` | clean |
+| `RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps` | clean |
+| `./scripts/check-deps.sh` | 7 workspace crates, 32 forbidden edges, 3 single-owner rules — OK |
+| `cargo deny check` | advisories/bans/licenses/sources ok (`lofty`, `mp4parse`, `image` all licence-allowed) |
+| `cargo run --release -p screenbox-media --example probe_bench -- /tmp/probe-bench` | 1,000 files: **4,746 / 4,974 files/s**, 0.20–0.21 ms/file, **peak RSS 3.8–3.9 MB** |
+| `./scripts/ci.sh` | **CI PASSED** |
+
+Fixture matrix, all green: `music/track.{mp3,flac,ogg,m4a}` (title "Fixture Song", artist "Screenbox Test Artist",
+album "Test Album", composer "Test Composer", genre "Test", track 3, year 2026, 5 s),
+`music/untagged.mp3` (1 s, no tags), `music/art.{mp3,flac,m4a}` + `cover.png`,
+`video/clip.{mp4,mkv,webm}` (96×64, 1 s), `video/portrait.mp4` (90° matrix → 64×96),
+`broken/{not-media.mp4,truncated.mp4,empty.mkv}`.
+
+### Follow-ups
+
+- P4-B2: implement `VideoFrameExtractor` over `libvlc_video_take_snapshot` so video thumbnails stop spawning ffmpeg.
+- P4-B4: implement `PlaybackMetadataService` (`VlcMetadataService` port) against the live player item.
+- P4/later: register `StorageMetadataService`/`FileThumbnailService` in `AppServices` (composition root wiring was
+  out of scope here, like P2-B2's `FilesService`).
+- P5-B1: the 10k-file library scan should reuse `probe_file` and measure end-to-end throughput against the 500 files/s
+  budget; the probe itself is ~9.5× over it.

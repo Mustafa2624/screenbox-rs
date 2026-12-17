@@ -6,7 +6,7 @@ Plan: `../plan/phase-02-media-sources-files-metadata.md` · Active handoff: `CUR
 |---|---|---|---|
 | P2-B1 | Media source contracts & implementations | DONE | 2026-12-17 |
 | P2-B2 | FilesService & Linux filesystem integration | DONE | 2026-12-17 |
-| P2-B3 | Metadata probing & thumbnail extraction | PENDING | — |
+| P2-B3 | Metadata probing & thumbnail extraction | DONE | 2026-12-17 |
 | P2-B4 | Playlist thumbnails & subtitle services | PENDING | — |
 | P2-B5 | Helpers, grouping & gesture math | PENDING | — |
 
@@ -51,20 +51,25 @@ for its directory layout; P2-B4 writes collages under `XdgDirs::playlist_thumbna
 
 ## P2-B3 — Metadata probing & thumbnail extraction
 
-- **Status:** PENDING · **Plan:** ../plan/phase-02-media-sources-files-metadata.md#p2-b3---metadata-probing--thumbnail-extraction
+- **Status:** DONE (2026-12-17) · **Plan:** ../plan/phase-02-media-sources-files-metadata.md#p2-b3---metadata-probing--thumbnail-extraction
 
-### What is being done
-Implement split metadata contracts (source probing vs playback metadata), tag/property probing (`lofty`/`symphonia`,
-ffmpeg fallback only if decided), and on-demand thumbnails (embedded art, video frame extraction) without UI types.
+### What was done
+Added `screenbox-core::services::{metadata,thumbnails}` (split `SourceMetadataService` / `PlaybackMetadataService`
+contracts, `MediaSummary`, `Thumbnail`/`ThumbnailFormat`) and implemented the file half in `screenbox-media`:
+`metadata::{tags,video_props,ebml,source}` (`StorageMetadataService`, `probe_file`) and
+`thumbnails::{embedded,video_frame,cache}` (`FileThumbnailService`, `FfmpegFrameExtractor`, `ThumbnailCache`).
+Tracked fixture matrix + 14 integration tests + a 1k-file probe benchmark (≈4.8k files/s, 0.21 ms/file, 3.8 MB peak
+RSS). Details in `context/batch-log.md` P2-B3 and `context/architecture.md` § "Metadata probing & thumbnails".
 
-### How it is being done
-Planned tasks T2.3.1–T2.3.4 with fixture media matrix (mp3/flac/ogg/m4a/mp4/mkv/webm/corrupt), cancellation checks,
-blocking pool execution, ported `StorageMetadataServiceTests`/`VlcMetadataServiceTests` pure parts, throughput RSS
-baseline.
+### Deviations from the plan
+- `symphonia` was not added: `lofty 0.26` already reports every audio property needed.
+- The `matroska` crate was replaced by a local panic-free EBML scanner — the crate asserts on IDs read from the file,
+  which aborts the process under `panic = "abort"`.
+- `mp4parse 0.17` is the ISO BMFF reader for video dimensions; ffmpeg stays a subprocess for video thumbnails only.
 
 ### What should be done next
-After P2-B2: implement metadata + thumbnails, run fixture matrix tests + 1k probe benchmark, record throughput in
-`context/performance.md`, promote P2-B4.
+None — promote P2-B4. P2-B4 reuses `FileThumbnailService`/`fit_image` for collage source images, `XdgDirs::
+playlist_thumbnails()` for the cache and the same atomic write pattern as `ThumbnailCache`.
 
 ---
 

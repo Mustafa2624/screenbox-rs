@@ -12,3 +12,6 @@ pub mod search;
 pub mod sources;
 pub mod subtitles;
 pub mod thumbnails;
+
+#[cfg(test)]
+mod test_support;
