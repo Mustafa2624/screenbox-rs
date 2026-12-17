@@ -22,8 +22,8 @@ Context (important facts from each batch) → `context/batch-log.md` + domain fi
 | P2-B5 | Helpers, grouping & gesture math | P2 | P1-B1 | `screenbox-core::helpers` | DONE |
 | P3-B1 | SQLite database layer & recovery | P3 | P1-B3 | `screenbox-db` schema/init/recovery | DONE |
 | P3-B2 | DTOs & library cache queries | P3 | P3-B1 | `screenbox-core::dto`, `screenbox-db::{cache,bind}` | DONE |
-| P3-B3 | Settings storage & contexts | P3 | P1-B2, P3-B1 | `screenbox-core::settings`, settings store | IN_PROGRESS |
-| P3-B4 | Playlists, recent & playback progress services | P3 | P3-B2 | `screenbox-db::{playlists,recent,progress}`, services | PENDING |
+| P3-B3 | Settings storage & contexts | P3 | P1-B2, P3-B1 | `screenbox-core::settings`, settings store | DONE |
+| P3-B4 | Playlists, recent & playback progress services | P3 | P3-B2 | `screenbox-db::{playlists,recent,progress}`, services | IN_PROGRESS |
 | P3-B5 | Search service & index | P3 | P2-B5, P3-B2 | `screenbox-media::search` / `screenbox-core::search` | PENDING |
 | P4-B1 | libvlc FFI & safe bindings | P4 | P0-B2, P0-B4 | `screenbox-vlc` sys/bindings + smoke example | PENDING |
 | P4-B2 | Engine-neutral contracts & buffer manager | P4 | P1-B1, P4-B1 | `screenbox-core::playback`, `::buffer` | PENDING |
@@ -62,5 +62,5 @@ Context (important facts from each batch) → `context/batch-log.md` + domain fi
 | P10-B1 | Release builds, packaging & distribution | P10 | P9 | release binaries, flatpak/AppImage/AUR/deb | PENDING |
 | P10-B2 | Documentation, migration notes & closeout | P10 | P10-B1 | final docs, parity sign-off | PENDING |
 
-**Currently active:** P3-B3 — Settings storage & contexts.
+**Currently active:** P3-B4 — Playlists, recent & playback progress services.
 **Next after that:** P3-B3 — Settings storage & contexts (see plan/phase-03).

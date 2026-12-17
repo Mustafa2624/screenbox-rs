@@ -23,7 +23,7 @@
 //!   `SettingChangedMessage<Self, T>` — the last one typed by the context so recipients only see their own domain.
 //!
 //! Storage is behind [`SettingsStorage`]. The in-memory implementation (upstream's `MemorySettingsStorage`, used by
-//! the tests) is [`crate::testing::MemorySettingsStorage`]; the JSON file store arrives in P3-B3.
+//! the tests) is [`crate::testing::MemorySettingsStorage`]; the JSON file store is [`crate::settings::SettingsFile`].
 
 use std::any::Any;
 use std::collections::HashMap;
@@ -47,7 +47,7 @@ use crate::state::property::{ContextId, ContextNotifier, Property, SubscriptionI
 ///
 /// The port keeps the generic shape of the C# interface — a key plus a value, with the caller naming the type.
 /// Upstream's UWP implementation stores `object` in an `IPropertySet` and returns the default when the stored value
-/// is not a `T`; the Linux store (P3-B3) persists JSON and applies the same rule. The values that actually occur are
+/// is not a `T`; the Linux store ([`crate::settings::SettingsFile`]) persists JSON and applies the same rule. The values that actually occur are
 /// `bool`, `i32`, `f64`, `String` and the enums (stored as `i32` through the enum's [`PersistedEnum`] conversions,
 /// exactly as the C# `Set<TEnum>` casts to `int`).
 ///

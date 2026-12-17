@@ -759,8 +759,9 @@ contexts share one store.
 **Startup.** `Lifecycle::start` (only from `Created`; otherwise `LifecycleError::WrongPhase`):
 1. `DatabaseService::initialize` — failure is logged and recorded, startup continues degraded (upstream
    `StartupInitAsync` catches and logs).
-2. settings load — `SettingsContexts::warm()` reads every one of the 36 settings getters (5 General, 4 Library,
-   6 Playback, 21 Player), populating the write-through caches; reads never persist defaults.
+2. settings load — `SettingsContexts::warm()` reads every one of the 35 settings getters (5 General, 4 Library,
+   6 Playback, 20 Player), populating the write-through caches; reads never persist defaults. `ALL_SETTINGS`
+   (`screenbox_core::settings`) is the authoritative count.
 3. composition-root steps registered with `add_startup_step(name, FnOnce(&AppServices, &CancellationToken) ->
    Result<(), RuntimeError>)`, in registration order (playback services → contexts → coordinators → background
    library/playlist/recent loads; the cancellation token starts the root token for background workers). A failing

@@ -143,11 +143,61 @@ they do not mix the two styles.
 directory, writes 10k music rows through `save_music_cache`, then times two `load_library_cache` calls. Recorded in
 `context/performance.md` § "P3-B2 library cache load".
 
-## 2. Settings contexts & keys (verified from `Screenbox.Core/Contexts/Settings/*.cs`)
+## 2. Settings storage & contexts (implemented in P3-B3, `crates/screenbox-core/src/settings` + `src/state/contexts.rs`)
 
-Storage: `ISettingsStorage` (`SettingsStorage.cs` wrapper); upstream Windows stores settings in UWP `ApplicationData`
-local settings. Target: atomic JSON key-value file `$XDG_CONFIG_HOME/screenbox/settings.json` + `MemorySettingsStorage`
-for tests (P3-B3). **Exact enum storage representation must be audited in P3-B3** (`SettingsContextBase.Get/Set`).
+Upstream stores settings in the UWP `ApplicationData.Current.LocalSettings` container — an `IPropertySet` keyed by
+string, holding `bool`/`int`/`double`/`string` — through `ISettingsStorage` (`GetValue<T>` / `SetValue<T>`). On
+Linux the same `SettingsStorage` contract is implemented by [`SettingsFile`] over
+`$XDG_CONFIG_HOME/screenbox/settings.json` (`XdgDirs::settings()`); the test double upstream calls
+`MemorySettingsStorage` is `screenbox_core::testing::MemorySettingsStorage`.
+
+### Storage semantics (verified)
+
+- **Typed read:** `GetValue<T>` returns the stored value only when it is a `T`, else the caller's default. The port
+  keeps the stored value boxed (`dyn Any`) and downcasts, so a key written with another type reads as the default
+  — this is what makes a hand-edited file safe.
+- **Enum storage:** `Set<TEnum>` casts the enum to `int` (`(int)(object)value`) and calls `SetValue(key, int)`;
+  `Get<TEnum>` reads an `int` and casts it back. The port stores `PersistedEnum::to_i32` and decodes with
+  `from_i32`, falling back to the default when the integer is not a member (upstream's blind cast is undefined
+  behaviour for an out-of-range value; the fallback is documented on `SettingsCache::get_enum`).
+- **First write always writes and notifies.** `SettingsContextBase.SetCore`/`Set<TEnum>` look in the in-memory
+  cache first: on a cache miss the write is always sent to storage and `PropertyChanged` + `PropertyChangedMessage<T>`
+  + `SettingChangedMessage<TSelf, T>` are always raised, with the previous value read from storage (or the type's
+  zero). Only a later write with an equal cached value is a no-op (`return false`).
+- **`SettingChangedMessage<TContext, TValue>`** is typed by the context type, so a recipient registered for
+  `SettingChangedMessage<PlayerSettingsContext, bool>` never sees a `GeneralSettingsContext` bool change. In the
+  port the context type is a routing marker and the instance identity is the context's `ContextId`.
+- **The enum/plain cache trap:** a key read through `get_enum` is cached as the enum, a key read through a plain
+  getter as the primitive. A plain `i32` read after an enum read misses the cache (boxed type differs), which
+  is upstream's `cached is T` behaviour and why enum keys must be read through enum accessors.
+
+### JSON file (`crates/screenbox-core/src/settings/store.rs`)
+
+- **Shape:** one flat JSON object `{ "<key>": <scalar> }`; keys are the upstream key strings verbatim. `bool` →
+  JSON bool, `i32`/enums → JSON integer, `double` → JSON number (shortest round-trip, `f64` bit-exact),
+  `String` → JSON string. A non-finite `double` is written as `null` (JSON has no NaN/Infinity) and reads back as
+  the default.
+- **Load:** a missing file is an empty store (all defaults), and opening does **not** create the file. Invalid
+  JSON or a non-object document is **quarantined** to `settings.json.corrupt` (overwrite); if that rename fails,
+  `settings.json.corrupt.<UtcTicks>` (no overwrite); if both fail the original is left and the store starts
+  empty. A supported scalar under the wrong type for its key is kept and simply fails the caller's downcast;
+  arrays, objects and `null` are dropped; an integer outside `i32` is kept as `i64` (reads as absent) without
+  rejecting the rest of the file. One bad entry never discards the good ones.
+- **Write:** always the whole map, atomically — temp file in the same directory (`<pid>` suffix), `fsync`, `rename`
+  over the target, then a best-effort `fsync` of the directory. `SettingsStorage::set_stored` has no error return
+  (as upstream's setter has none), so a failed write is logged and the value stays in the in-memory map; the next
+  write persists the full map again. A crash leaves either the old file or the new one, never a truncated one.
+- **Sharing:** each handle keeps its own in-memory map (loaded at `open`) and persists on every write; a second
+  handle created later sees the file as of its open. This matches the UWP container-per-process model; the app
+  opens one handle per process (`screenbox-app`).
+
+### Descriptor table (`crates/screenbox-core/src/settings/descriptors.rs`)
+
+`ALL_SETTINGS` is the one enumerable list of all **35** settings: key, C# property name, storage kind, default,
+owning context, source file:line, and whether the key participates in the relaunch prompt. A test drives all
+four contexts through every accessor and compares the keys written to the file with the table, so a key literal
+typo fails rather than silently persisting a new key. The table is also the reference for a hand-written
+settings file.
 
 | Context | Key | Type | Default | Source |
 |---|---|---|---|---|
@@ -158,15 +208,15 @@ for tests (P3-B3). **Exact enum storage representation must be audited in P3-B3*
 | General | `Advanced/MultipleInstances` | bool | `false` | :16,43 |
 | Library | `Libraries/UseIndexer` | bool | `true` | LibrarySettingsContext.cs:12,19 |
 | Library | `Libraries/SearchRemovableStorage` | bool | `true` | :13,25 |
-| Library | `Values/Songs/SortOrder` | `SongSortOrder` | `Title` | :14,31 |
-| Library | `Values/Albums/SortOrder` | `AlbumSortOrder` | `Title` | :15,37 |
+| Library | `Values/Songs/SortOrder` | `SongSortOrder` | `Title` (0) | :14,31 |
+| Library | `Values/Albums/SortOrder` | `AlbumSortOrder` | `Title` (0) | :15,37 |
 | Playback | `Values/Volume` | int | `100` | PlaybackSettingsContext.cs:12,21 |
 | Playback | `Values/MaxVolume` | int | `100` | :13,27 |
-| Playback | `Values/RepeatMode` | `MediaPlaybackAutoRepeatMode` | `None` | :14,33 |
+| Playback | `Values/RepeatMode` | `MediaPlaybackAutoRepeatMode` | `None` (0) | :14,33 |
 | Playback | `Values/SubtitleLanguage` | string | `""` | :15,39 |
 | Playback | `Privacy/PersistPlaybackPosition` | bool | `true` | :16,45 |
 | Playback | `General/RestorePlaybackPosition` | bool | `false` | :17,51 |
-| Player | `Player/AutoResize` | `PlayerAutoResizeOption` | `Never` | PlayerSettingsContext.cs:15,40 |
+| Player | `Player/AutoResize` | `PlayerAutoResizeOption` | `Never` (2) | PlayerSettingsContext.cs:15,40 |
 | Player | `Player/ShowControls` | bool | `true` | :16,46 |
 | Player | `Player/ControlsHideDelay` | int (seconds) | `3` | :17,52 |
 | Player | `Player/ShowChapters` | bool | `true` | :18,58 |
@@ -174,23 +224,43 @@ for tests (P3-B3). **Exact enum storage representation must be audited in P3-B3*
 | Player | `Player/RewindStep` | int (s) | `5` | :20,70 |
 | Player | `Player/FastForwardStep` | int (s) | `5` | :21,76 |
 | Player | `General/FrameCaptureFolderToken` | string | `""` | :22,82 |
-| Player | `Player/Gesture/Tap` | `PlaybackActionKind` | desktop `PlayPause`, Xbox `None` | :23,88 |
-| Player | `Player/Gesture/SwipeUp` | `PlaybackActionKind` | desktop `IncreaseVolume`, Xbox `None` | :24,94 |
-| Player | `Player/Gesture/SwipeDown` | `PlaybackActionKind` | desktop `DecreaseVolume`, Xbox `None` | :25,100 |
-| Player | `Player/Gesture/SwipeLeft` | `PlaybackActionKind` | desktop `Rewind`, Xbox `None` | :26,106 |
-| Player | `Player/Gesture/SwipeRight` | `PlaybackActionKind` | desktop `FastForward`, Xbox `None` | :27,112 |
-| Player | `Player/Gesture/SlideVertical` | bool | `!IsXbox` (true on desktop) | :28,118 |
-| Player | `Player/Gesture/SlideHorizontal` | bool | `!IsXbox` (true) | :29,124 |
-| Player | `Player/Gesture/PressAndHold` | bool | `!IsXbox` (true) | :30,130 |
+| Player | `Player/Gesture/Tap` | `PlaybackActionKind` | desktop `PlayPause` (1) | :23,88 |
+| Player | `Player/Gesture/SwipeUp` | `PlaybackActionKind` | desktop `IncreaseVolume` (5) | :24,94 |
+| Player | `Player/Gesture/SwipeDown` | `PlaybackActionKind` | desktop `DecreaseVolume` (4) | :25,100 |
+| Player | `Player/Gesture/SwipeLeft` | `PlaybackActionKind` | desktop `Rewind` (2) | :26,106 |
+| Player | `Player/Gesture/SwipeRight` | `PlaybackActionKind` | desktop `FastForward` (3) | :27,112 |
+| Player | `Player/Gesture/SlideVertical` | bool | `true` (!IsXbox) | :28,118 |
+| Player | `Player/Gesture/SlideHorizontal` | bool | `true` (!IsXbox) | :29,124 |
+| Player | `Player/Gesture/PressAndHold` | bool | `true` (!IsXbox) | :30,130 |
 | Player | `Player/Lively/Path` | string | `""` | :31,136 |
 | Player | `Advanced/IsEnabled` | bool | `false` | :32,142 |
-| Player | `Advanced/VideoUpscale` | `VideoUpscaleOption` | `Linear` | :33,148 |
+| Player | `Advanced/VideoUpscale` | `VideoUpscaleOption` | `Linear` (0) | :33,148 |
 | Player | `Values/GlobalArguments` | string | `""` | :34,154 |
 
-Notes: Linux uses desktop gesture defaults (`IsXbox == false`). Target "Lively Path" semantics decided in ADR-R7
-(visualizer/background provider path). Relaunch-required settings and exact UI mapping: **TBD P3-B3/P7-B9** (audit
-`SettingsPage.xaml` / `SettingsPageViewModel.cs`). Changes broadcast `SettingChangedMessage` and property changed
-recipients.
+Notes: Linux uses desktop gesture defaults (`SystemInformation.IsXbox == false`). `Lively/Path` is a visualizer
+background path (ADR-R7). The enum integer values are those above (`PersistedEnum`), so e.g. a stored
+`"Player/AutoResize": 2` means `Never`.
+
+### Relaunch prompt (`SettingsPageViewModel.CheckForRelaunch`, ported as `RelaunchSnapshot::relaunch_required`)
+
+The settings page captures the four values that cannot change in a running process when it is constructed
+(`_initialValues ??= …`, so the baseline survives later visits) and shows a relaunch banner when, compared with the
+current values:
+
+`IsRelaunchRequired = upscalingChanged || languageChanged || whenOn || whenOff || whenOnAndChanged`
+
+where `upscalingChanged` = `Advanced/VideoUpscale` differs, `languageChanged` = `General/Language` differs,
+`argsChanged` = `Values/GlobalArguments` differs, `modeChanged` = `Advanced/IsEnabled` differs, `hasArgs` =
+current arguments non-empty; `whenOn = modeChanged && AdvancedMode && hasArgs`,
+`whenOff = modeChanged && !AdvancedMode && ((!hasArgs && argsChanged) || hasArgs)`,
+`whenOnAndChanged = AdvancedMode && argsChanged`.
+
+The four keys that feed the rule are `ALL_SETTINGS` rows with `relaunch: true`: `General/Language`,
+`Advanced/VideoUpscale`, `Advanced/IsEnabled`, `Values/GlobalArguments`. It is **value-dependent**, not a flag on a
+key — enabling advanced mode with no arguments does not prompt, nor does disabling it with no arguments before or
+after. `Advanced/MultipleInstances` does **not** prompt: the single-instance decision is made once in
+`Program.Main` (via `AppInstance`), so it takes effect on the next ordinary launch without a banner. All other
+settings apply live.
 
 ## 3. Playlist thumbnail cache (implemented in P2-B4)
 

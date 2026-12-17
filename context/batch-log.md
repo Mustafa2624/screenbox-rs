@@ -1614,3 +1614,94 @@ golden diff against the six SQL constants, WAL mode + `wal_checkpoint(TRUNCATE)`
   keep one style per statement.
 - `MusicCacheRecordDto`/`VideoCacheRecordDto` still have no JSON golden by design (see facts above); if a future
   feature serializes them, add the fixture then.
+
+## P3-B3 — Settings storage & contexts
+
+- **Date:** 2026-12-18
+- **Status:** DONE
+- **Plan:** `plan/phase-03-persistence-settings-search.md#p3-b3---settings-storage--contexts`
+- **Source map:** `Screenbox.Core/Services/{ISettingsStorage.cs, SettingsStorage.cs}`,
+  `Screenbox.Core/Contexts/Settings/{SettingsContextBase,GeneralSettingsContext,LibrarySettingsContext,
+  PlaybackSettingsContext,PlayerSettingsContext}.cs`, `Messages/SettingChangedMessage.cs`,
+  `ViewModels/SettingsPageViewModel.cs` (`CheckForRelaunch`), `Screenbox/Program.cs` (instance decision),
+  `Screenbox/Pages/SettingsPage.xaml`, `Screenbox.Core.Tests/Contexts/SettingsContextTests.cs`,
+  `Tests/Helpers/MemorySettingsStorage.cs`.
+
+### What was done
+
+- **`crates/screenbox-core/src/settings/store.rs` — `SettingsFile`:** `SettingsStorage` over
+  `$XDG_CONFIG_HOME/screenbox/settings.json`. Flat JSON object with the verbatim upstream keys; `bool`/`i32`/`f64`/
+  `String`/enums-as-`i32`. Atomic whole-map write (same-directory temp file → `fsync` → `rename` → best-effort
+  directory `fsync`), missing file = empty store (and opening does not create it), corrupt or non-object file
+  quarantined to `settings.json.corrupt` then `.corrupt.<UtcTicks>`, per-entry type tolerance so one bad value does
+  not discard the rest. The path is injected, not resolved: `screenbox-core` cannot depend on `XdgDirs`
+  (`screenbox-media`).
+- **`crates/screenbox-core/src/settings/descriptors.rs`:** `ALL_SETTINGS` — the single enumerable table of all **35**
+  settings (key, C# property, storage kind, default, context, source file:line, relaunch participation), plus
+  `relaunch_keys()`.
+- **`crates/screenbox-core/src/settings/relaunch.rs`:** `RelaunchSnapshot` and the literal port of
+  `SettingsPageViewModel.CheckForRelaunch`, including its value-dependent asymmetry.
+- **`crates/screenbox-core/tests/settings.rs` (25 tests):** store round-trips per type, exact `f64`, flat-object
+  shape, no leftover temp file, corrupt/array quarantine, blocked-backup timestamped fallback, unreadable file,
+  wrong-typed entry, out-of-range integer, shared handles, full context write→reload, invalid enum integer,
+  descriptor count/uniqueness/per-context counts, descriptor↔accessor key parity (drives all four contexts through
+  every accessor and compares the file's keys), property-name and kind spot checks, and 6 relaunch-rule cases.
+- **Docs:** `context/persistence.md` §2 rewritten (storage semantics, JSON shape/load/write rules, the 35-row table
+  with enum integers, the relaunch formula and the `MultipleInstances` note).
+
+### Facts established
+
+- **Enum storage is `int`** (`Set<TEnum>` casts to `int`), so an existing Windows settings export can be read by
+  writing the integer; the port decodes with `from_i32` and falls back to the property default for a non-member
+  integer (upstream's blind `(TEnum)(object)raw` is undefined for those).
+- **`PlayerAutoResizeOption`'s default is `Never` = 2**, not the enum's first variant — already noted in P1-B2 and
+  now asserted through the descriptor table and the reload test.
+- **`General/EnqueueAllInFolder` maps to the property `EnqueueAllFilesInFolder`**, `Advanced/MultipleInstances` to
+  `UseMultipleInstances`, `Advanced/IsEnabled` to `AdvancedMode`, `Player/Lively/Path` to `LivelyActivePath` — the
+  key and the property name disagree in four places and the descriptor table carries both.
+- **The relaunch rule is value-dependent.** `whenOff` is true when advanced mode is turned off and arguments were
+  removed *or* are still set; `whenOn` needs arguments to be set. An "is relaunch-required" boolean on the key would
+  have been wrong, so the rule is code with 6 tests.
+- **`Advanced/MultipleInstances` never prompts.** `Program.Main` reads it once via `AppInstance` before the UI
+  starts, so the change simply applies on the next ordinary launch. The plan guessed it might be a relaunch flag.
+- **A corrupt settings file is not fatal:** the store quarantines and starts empty, and because the settings
+  contexts read lazily every value becomes its default — no startup failure path is needed.
+
+### Decisions and deviations
+
+- **`serde_json` promoted from a dev-dependency to a dependency of `screenbox-core`** (it is the store's format);
+  `cargo::unused_dependencies` would otherwise flag it, and it is already in the workspace.
+- **The store is write-through, not debounced.** Upstream's `IPropertySet` is write-through and settings writes are
+  rare (a user moving a slider); a debounce would add a flush-on-exit path that can lose the last change. Every write
+  is one small `rename`, so the cost is bounded.
+- **Quarantine overwrites the previous backup** (POSIX `rename` replaces), matching the database quarantine; the
+  timestamped name is only used when the plain rename fails. A test covers both branches.
+- **No Windows settings migration:** there is no practical mapping from UWP's binary `settings.dat`, so the
+  descriptor table doubles as the documented hand-migration reference (`context/persistence.md` §2). The database
+  side needs no work — the schema is already upstream-compatible (P3-B1).
+- **`ALL_SETTINGS` duplicates the key literals** rather than being generated from the macro: the macro's keys are
+  per-context and private, and a table built from `stringify!` would be unable to carry the source line, the default
+  and the relaunch flag. The parity test is what keeps the two honest.
+- **`RelaunchSnapshot` is a value type in `screenbox-core`**, not a view-model: the rule is domain logic
+  (`SettingsPageViewModel` only wires property changes to it) and belongs where it can be tested without a UI.
+
+### Evidence
+
+| Check | Result |
+|---|---|
+| `cargo test -p screenbox-core` | 292 lib + 25 settings + … , 0 failed |
+| `cargo test --workspace` | **692 tests**, 0 failed (was 666) |
+| `cargo clippy --workspace --all-targets --all-features -- -D warnings` | clean |
+| `RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps` | clean |
+| `./scripts/check-deps.sh` | OK (7 crates; core still depends on no workspace crate) |
+| `cargo deny check` | advisories/bans/licenses/sources ok |
+| `./scripts/ci.sh` | **CI PASSED** |
+
+### Follow-ups
+
+- `screenbox-app` still builds `MemorySettingsStorage` for `--services-check`; the real app wiring
+  (`SettingsFile::open(dirs.settings())`) belongs with the composition root in P7-B1, alongside `SqliteDatabase`.
+- P7-B9 (settings page) binds the four contexts and calls `RelaunchSnapshot::relaunch_required` for the banner; the
+  baseline must be captured once per process, not per page visit.
+- P4-B4 sanitizes `Values/GlobalArguments` at the UI boundary (`VlcArgumentHelper.SanitizeArguments`, ported in
+  P2-B5 as `helpers::args`), not in the store.

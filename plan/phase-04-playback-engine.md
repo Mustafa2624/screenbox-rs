@@ -369,3 +369,5 @@ scenarios pass via injected input when shell exists (P4-B6 headless + later E2E)
   semantics, transport-controls trait shape, deadlock-safe advance path.
 - `context/batch-log.md`: P4-B6 entry.
 - `handoff/phase-04.md`: phase complete; `handoff/CURRENT.md`: promote P5-B1.
+### End Note
+- Move to the next phase when phase 4 is compeleted. You don't need to ask to move to nth phase.

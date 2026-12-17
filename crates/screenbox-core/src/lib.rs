@@ -21,6 +21,7 @@ pub mod models;
 pub mod playback;
 pub mod runtime;
 pub mod services;
+pub mod settings;
 pub mod state;
 pub mod testing;
 pub mod time;

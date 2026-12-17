@@ -6,8 +6,8 @@ Plan: `../plan/phase-03-persistence-settings-search.md` · Active handoff: `CURR
 |---|---|---|---|
 | P3-B1 | SQLite database layer & recovery | DONE | 2026-12-17 |
 | P3-B2 | DTOs & library cache queries | DONE | 2026-12-17 |
-| P3-B3 | Settings storage & contexts | IN_PROGRESS | — |
-| P3-B4 | Playlists, recent & playback progress services | PENDING | — |
+| P3-B3 | Settings storage & contexts | DONE | 2026-12-18 |
+| P3-B4 | Playlists, recent & playback progress services | IN_PROGRESS | — |
 | P3-B5 | Search service & index | PENDING | — |
 
 ---
@@ -71,20 +71,34 @@ still uses `MemoryDatabase` until P3-B4/P5-B1.
 
 ## P3-B3 — Settings storage & contexts
 
-- **Status:** IN_PROGRESS · **Plan:** ../plan/phase-03-persistence-settings-search.md#p3-b3---settings-storage--contexts
+- **Status:** DONE (2026-12-18) · **Plan:** ../plan/phase-03-persistence-settings-search.md#p3-b3---settings-storage--contexts
 
-### What is being done
-Implement atomic JSON settings store at `$XDG_CONFIG_HOME/screenbox/settings.json` (corruption quarantine, memory test
-store), port all 4 SettingsContexts with exact keys/defaults/enum mappings and `SettingChanged` broadcasts, plus
-restart-required metadata.
+### What was done
+`crates/screenbox-core/src/settings/` with three modules: `store.rs` (`SettingsFile`, the atomic JSON store at
+`$XDG_CONFIG_HOME/screenbox/settings.json` behind the existing `SettingsStorage` trait — flat object with the
+verbatim upstream keys, enums as integers, temp+`fsync`+`rename` writes, corrupt/non-object file quarantined,
+per-entry type tolerance), `descriptors.rs` (`ALL_SETTINGS`: 35 rows of key/property/kind/default/context/source/
+relaunch), and `relaunch.rs` (`RelaunchSnapshot::relaunch_required`, the literal port of
+`SettingsPageViewModel.CheckForRelaunch`). 25 integration tests in `crates/screenbox-core/tests/settings.rs`,
+including a parity test that drives all four contexts through every accessor and compares the persisted keys with
+the table. `context/persistence.md` §2 rewritten.
 
-### How it is being done
-Planned tasks T3.3.1–T3.3.4: single descriptor table generated from context source + SettingsPage audit, ported
-`SettingsContextTests`, exhaustive key/default test.
+### Deviations from the plan
+- **T3.3.2's contexts already existed** (P1-B2); P3-B3 verified them and added the descriptor table, the key-parity
+  test and the relaunch rule rather than rewriting the contexts.
+- **`Advanced/MultipleInstances` is not a relaunch-required setting** (the plan guessed it might be): `Program.Main`
+  reads it once via `AppInstance`, so it applies on the next ordinary launch without a banner. Only
+  `General/Language`, `Advanced/VideoUpscale`, `Advanced/IsEnabled` and `Values/GlobalArguments` feed the rule, and
+  the rule is value-dependent (advanced mode on prompts only with arguments set).
+- **Write-through store, no debounce** (upstream's `IPropertySet` is write-through and a debounce needs a
+  flush-on-exit path that can lose the last change).
+- **No Windows settings migration:** UWP `settings.dat` has no practical mapping; the descriptor table is the
+  documented hand-migration reference.
+- `serde_json` moved from a dev-dependency to a dependency of `screenbox-core` (it is the store's format).
 
 ### What should be done next
-After P1-B2 + P3-B1: implement store + contexts, audit enum storage representations and relaunch flags from source,
-fill settings table in `context/persistence.md`, promote P3-B4.
+None — promote P3-B4 (active in `CURRENT.md`). Real store wiring (`SettingsFile::open(dirs.settings())`) lands in
+P7-B1 with the composition root; P7-B9 binds the settings page and the relaunch banner.
 
 ---
 

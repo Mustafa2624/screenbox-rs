@@ -27,7 +27,7 @@
 //! | [`GeneralSettingsContext`] | every setting | 5 settings, see `contexts` |
 //! | [`LibrarySettingsContext`] | every setting | 4 settings |
 //! | [`PlaybackSettingsContext`] | every setting | 6 settings |
-//! | [`PlayerSettingsContext`] | every setting | 21 settings (including the 8 gesture settings) |
+//! | [`PlayerSettingsContext`] | every setting | 20 settings (including the 8 gesture settings) |
 //!
 //! # Threading
 //!

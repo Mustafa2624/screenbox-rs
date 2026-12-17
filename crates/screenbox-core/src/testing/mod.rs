@@ -8,7 +8,7 @@
 //! |---|---|---|
 //! | [`SystemClock`](crate::state::SystemClock) | [`TestClock`] | timer firing: time moves only when the test says so |
 //! | [`QueueDispatcher`](crate::dispatch::QueueDispatcher) / `ThreadDispatcher` | [`TestDispatcher`] | ordering and nesting: nothing runs until the test drains |
-//! | JSON settings store (P3-B3) | [`MemorySettingsStorage`] | settings round-trips without touching disk |
+//! | [`SettingsFile`](crate::settings::SettingsFile) (P3-B3) | [`MemorySettingsStorage`] | settings round-trips without touching disk |
 //! | SQLite database (P3-B1) | [`MemoryDatabase`] | startup/shutdown and registry wiring without SQLite |
 //! | Filesystem playlist reader (`screenbox-media`) | [`MemoryPlaylistReader`] | playlist expansion without disk I/O |
 //!

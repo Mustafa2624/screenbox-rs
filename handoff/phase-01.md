@@ -143,7 +143,7 @@ crates/screenbox-core/tests/runtime.rs                      14 runtime tests, in
   contexts are not in `AppServices`; `SettingsContexts` bundles the four settings contexts over one shared
   `Arc<dyn SettingsStorage>` (`SettingsStorage for Arc<T>` forwarding impl).
 - **Lifecycle:** `start()` = DB initialize (failure logged/recorded, startup continues degraded) → settings warm
-  (36 getters, no default writes) → app startup steps with `&AppServices` + root `CancellationToken`. `suspend()` =
+  (35 getters, no default writes) → app startup steps with `&AppServices` + root `CancellationToken`. `suspend()` =
   cancel → suspend steps → `SuspendingMessage` task drain (panics caught/recorded, rest still run) → telemetry flush
   when enabled (2 s) → DB checkpoint. Phase guards make early/duplicate calls `LifecycleError::WrongPhase`; duplicate
   `suspend` returns the stored report without re-running.
