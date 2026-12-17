@@ -85,15 +85,35 @@ Notes: Linux uses desktop gesture defaults (`IsXbox == false`). Target "Lively P
 `SettingsPage.xaml` / `SettingsPageViewModel.cs`). Changes broadcast `SettingChangedMessage` and property changed
 recipients.
 
-## 3. Playlist thumbnail cache (verified `PlaylistThumbnailService.cs`)
+## 3. Playlist thumbnail cache (implemented in P2-B4)
 
-- Constants (`PlaylistThumbnailService.cs:23–28`): `ThumbnailCollageSize = 400`, `MaxArtworkCount = 4`,
-  `MaxScanCount = 32`, `BytesPerPixel = 4`, `JpegQuality = 0.85f`, `CacheFolderName = "PlaylistThumbnails"`.
-- Target cache path: `$XDG_CACHE_HOME/screenbox/PlaylistThumbnails/<playlistId>.jpg` (upstream UWP temp/cache folder);
-  atomic write via temp + rename; self-heal missing/corrupt; duplicate-build de-duplication. Exact `CollageSlot`
-  geometry/layout, naming, and self-heal rules: **TBD P2-B4** (read source lines 60–519).
-- Upstream considers only up to `MaxScanCount` media items when collecting artworks; scaling uses cover-fit
-  (`Math.Max(width/pixelWidth, height/pixelHeight)` then centered crop — `:436–438`).
+- Constants (`PlaylistThumbnailService.cs:23–28`, ported in `screenbox_core::services::playlist_thumbnails`):
+  `ThumbnailCollageSize = 400`, `MaxArtworkCount = 4`, `MaxScanCount = 32`, `BytesPerPixel = 4`,
+  `JpegQuality = 0.85f`, `CacheFolderName = "PlaylistThumbnails"`. `MaxScanCount` is public because
+  `PlaylistViewModel` reads it.
+- Cache path: `$XDG_CACHE_HOME/screenbox/PlaylistThumbnails/<playlistId>.jpg`
+  (`XdgDirs::playlist_thumbnails()`); the id is reduced to its last path component (`Path.GetFileName`), so a
+  separator in the id cannot escape the directory. Blank/whitespace-only ids are rejected everywhere (read → `None`,
+  build → `None`, delete → no-op).
+- **Write** (`FilePlaylistThumbnailService::build_and_cache_thumbnail`): `create_dir_all` the cache folder, write
+  `<last-component>.<pid>.<serial>.tmp` in the same directory, `rename` over `<id>.jpg`. The temp file is removed
+  if either step fails; no `.tmp` survives a successful or failed write (asserted by the ported cache test). Two
+  concurrent builds of one playlist resolve last-writer-wins; the view model already cancels superseded builds.
+- **Read**: missing, empty (0-byte) or unreadable file → `None`. A corrupt non-empty cache file is still returned as
+  bytes; the UI detects the decode failure, calls `delete_thumbnail`, and regenerates
+  (`PlaylistViewModel.TryApplyThumbnailBytesAsync` → `ApplyThumbnailResult.Failed`).
+- **Self-heal / delete**: an empty item list, no readable artwork, a failed collage decode, or a cancelled build
+  before write deletes the existing entry and returns `None`. `delete_thumbnail` is a no-op for a missing file or a
+  missing parent directory and logs-and-ignores any other error (never fails).
+- **Not plain `ThumbnailCache`**: `ThumbnailCache` (`<cache>/Thumbnails/<fnv>-<size>.ext`) stays the opt-in cache for
+  list thumbnails; collages use their own playlist-id-keyed folder because the name is the playlist id, not a hash,
+  and the view model reads/deletes by id.
+- **Selection** (exact rules in `context/architecture.md` § "Playlist collages & subtitle discovery"): scan
+  `min(items.len(), 32)`; at most 4 artworks; group key (else `loc:<location>`) deduped case-insensitively and only
+  recorded after a successful open; failed locations probed once. Every artwork is requested at 400 px from
+  `MediaThumbnailService` and fitted to its slot with cover-fit (`max(w/pw, h/ph)`, centre crop).
+- **Not persisted elsewhere**: no DB row, no settings key; deleting the cache directory only costs a re-render.
+
 
 ## 4. Playlists, recent & progress semantics
 

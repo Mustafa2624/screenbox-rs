@@ -643,6 +643,64 @@ async runtime and no `unsafe`.
 policy): keys include size and mtime so an edited file misses, writes are atomic, and the directory is trimmed to a
 32 MiB default by modification time.
 
+### Playlist collages & subtitle discovery (P2-B4)
+
+Two services that upstream placed next to the thumbnail service, ported in the same batch because both are
+"derive something from a file the user opened".
+
+| Module | Contents |
+|---|---|
+| `screenbox-core/src/services/playlist_thumbnails.rs` | `PlaylistThumbnailService` (`read_thumbnail`, `build_and_cache_thumbnail`, `delete_thumbnail`), policy constants `COLLAGE_SIZE = 400`, `MAX_ARTWORK_COUNT = 4`, `MAX_SCAN_COUNT = 32`, `COLLAGE_JPEG_QUALITY = 85`, `COLLAGE_CACHE_FOLDER = "PlaylistThumbnails"` |
+| `screenbox-core/src/services/subtitles.rs` | `SubtitleService` (`find_subtitles_for_file`, `find_preferred_subtitle_index`), `SubtitleLanguage` (borrowed `language_tag` + `language`), `tokenize_file_name`, `subtitle_name_pattern`, `fallback_tokens`, `match_subtitle_file_names`, `match_subtitle_files`, `MAX_NEIGHBORING_FILES = 50` |
+| `screenbox-core/src/helpers/language.rs` | `ISO_639_2_TO_1` (183 entries from `LanguageCodes.resw`), `LANGUAGE_NAMES`, `try_convert_iso6392_to_iso6391`, `language_display_name`, `is_well_formed_tag`, `track_language`, `preferred_language`, `posix_locale_to_bcp47` |
+| `screenbox-core/src/models/misc.rs` | `PlaylistThumbnailItem { source: Arc<dyn MediaSource>, group_key: Option<String> }` with `dedupe_key()`; `PartialEq` is source identity (`Arc::ptr_eq`) + group key, matching C# record equality |
+| `screenbox-media/src/playlist_thumbnails.rs` | `FilePlaylistThumbnailService`, `CollageSlot`, `collage_layout`, `decode_slot`, `fit_to_slot` (UniformToFill), `composite_collage`, `encode_jpeg` |
+| `screenbox-media/src/subtitles/mod.rs` | `FileSubtitleService`, `subtitle_query`, `read_subtitle_folder` |
+| `crates/screenbox-media/tests/playlist_thumbnails.rs` | 9 tests: the 4 upstream collage tests (solid-colour pixel probes at each slot) + containment, cancellation, corrupt-rebuild, nested-cache and a real-fixture end-to-end case |
+| `crates/screenbox-media/tests/subtitles.rs` | 9 tests: the 5 upstream subtitle tests + real-folder discovery + name/file agreement + language-tag round trip |
+
+**Collage geometry** (verified line by line against `GetCollageLayout`; `half = 400/2`, `remainder = 400 - half`):
+
+| Artworks | Slots `(x, y, w, h)` |
+|---|---|
+| 1 | `(0,0,400,400)` full bleed |
+| 2 | `(0,0,200,400)`, `(200,0,200,400)` |
+| 3 | `(0,0,200,400)` + `(200,0,200,200)` + `(200,200,200,200)` |
+| 4 | `(0,0,200,200)`, `(200,0,200,200)`, `(0,200,200,200)`, `(200,200,200,200)` |
+
+Each cell is decoded and fitted with `scale = max(slot_w / w, slot_h / h)`, rounded, then centre-cropped — the
+`UniformToFill` + Fant combination upstream asks WIC for, reproduced with `image`'s `Triangle` filter. When a decoder
+fails partway the survivors are re-laid-out so no slot stays blank; when nothing survives the cache entry is deleted.
+
+**Collage selection rules.** Scan `min(items.len(), 32)` items; take up to 4; dedupe by group key (else
+`loc:<location>`), case-insensitively; **record a key only after its artwork opened**, so an unreadable first track
+does not block a later track of the same album; remember failed locations so a repeated unreadable file is probed
+once. An empty item list, no readable artwork, or a cancelled token deletes the cache and returns `None` — a playlist
+that lost its artwork must stop showing the old picture. Writes are temp + rename; the file name is the id's last path
+component, so a separator cannot escape the cache directory.
+
+**Subtitle name rule** (`MatchSubtitleCandidates`): split the video's stem on space and `. _ - [ ] ( ) { } , ; " '`;
+strict pass = every token in order (`^Iron.*Man.*2008.*$`); if that finds nothing and there is more than one token,
+the fallback drops the last token and keeps at most three (`^Iron.*Man.*$`). Only supported subtitle extensions
+(`.srt .vtt .ass .idx .sub`) are candidates, and both passes are case-insensitive. The port implements the pattern as
+a forward scan (`skeleton_matches`) rather than a regex — same semantics, no new dependency, no backtracking blowup.
+
+**Deviation (upstream bug, fixed in the port).** `FindSubtitlesForFileAsync` treats the neighbouring query as a fast
+path and returns its filtered result with **no fallback**, but the queue builds that query with
+`FilesHelpers.SupportedFormats`, which contains no subtitle extension. `MatchSubtitleCandidates` then rejects every
+candidate, so upstream never discovers external subtitles for a video opened from a folder — the common case.
+`FileSubtitleService` keeps the parameter, uses the query when it does yield subtitles, and otherwise falls through to
+its own subtitle-filtered query.
+
+**Deviation (locale).** `LanguageHelper.GetPreferredLanguage` reads Windows' ordered language list; the port reads
+`LC_ALL` → `LC_MESSAGES` → `LANG` in `setlocale` precedence and normalizes POSIX form to BCP-47 (`en_US.UTF-8` →
+`en-US`, `C`/`POSIX` → `en-US`). `Windows.Globalization.Language` is approximated by `is_well_formed_tag` +
+`LANGUAGE_NAMES`; a regional tag names its primary subtag (`en-US` → `English` rather than
+`English (United States)`), which nothing in the port displays yet.
+
+**Threading.** Both services block on file I/O and image work and are called from the blocking pool; neither holds
+mutable state, so one instance serves every playlist. `screenbox-media` still has no async runtime and no `unsafe`.
+
 
 
 `crates/screenbox-core/src/runtime/` turns the domain/state vocabulary into a runnable core:

@@ -8,6 +8,7 @@
 
 pub mod files;
 pub mod metadata;
+pub mod playlist_thumbnails;
 pub mod search;
 pub mod sources;
 pub mod subtitles;

@@ -18,8 +18,8 @@ Context (important facts from each batch) → `context/batch-log.md` + domain fi
 | P2-B1 | Media source contracts & implementations | P2 | P1-B1 | `screenbox-core::media_source`, `screenbox-media::sources` | DONE |
 | P2-B2 | FilesService & Linux filesystem integration | P2 | P1-B3, P2-B1 | `screenbox-media::files`, XDG dirs, pickers | DONE |
 | P2-B3 | Metadata probing & thumbnail extraction | P2 | P2-B2 | `screenbox-media::metadata`, `::thumbnails` | DONE |
-| P2-B4 | Playlist thumbnails & subtitle services | P2 | P2-B3 | `screenbox-media::playlist_thumbnails`, `::subtitles` | PENDING |
-| P2-B5 | Helpers, grouping & gesture math | P2 | P1-B1 | `screenbox-core::helpers` | PENDING |
+| P2-B4 | Playlist thumbnails & subtitle services | P2 | P2-B3 | `screenbox-media::playlist_thumbnails`, `::subtitles` | DONE |
+| P2-B5 | Helpers, grouping & gesture math | P2 | P1-B1 | `screenbox-core::helpers` | IN_PROGRESS |
 | P3-B1 | SQLite database layer & recovery | P3 | P1-B3 | `screenbox-db` schema/init/recovery | PENDING |
 | P3-B2 | DTOs & library cache queries | P3 | P3-B1 | `screenbox-core::dto`, `screenbox-db::cache` | PENDING |
 | P3-B3 | Settings storage & contexts | P3 | P1-B2, P3-B1 | `screenbox-core::settings`, settings store | PENDING |
@@ -62,5 +62,5 @@ Context (important facts from each batch) → `context/batch-log.md` + domain fi
 | P10-B1 | Release builds, packaging & distribution | P10 | P9 | release binaries, flatpak/AppImage/AUR/deb | PENDING |
 | P10-B2 | Documentation, migration notes & closeout | P10 | P10-B1 | final docs, parity sign-off | PENDING |
 
-**Currently active:** P2-B4 — Playlist thumbnails & subtitle services.
-**Next after that:** P2-B5 — Helpers, grouping & gesture math.
+**Currently active:** P2-B5 — Helpers, grouping & gesture math.
+**Next after that:** P3-B1 — (see plan/phase-03).

@@ -6,6 +6,7 @@
 
 mod cancellation;
 pub mod files;
+pub mod language;
 mod string_key;
 
 pub use cancellation::CancellationToken;

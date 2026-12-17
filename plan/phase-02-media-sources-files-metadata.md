@@ -13,8 +13,8 @@ Linux path/XDG behavior verified; helper test classes from upstream pass; no Win
 | P2-B1 | Media source contracts & implementations | P1-B1 | DONE |
 | P2-B2 | FilesService & Linux filesystem integration | P1-B3, P2-B1 | DONE |
 | P2-B3 | Metadata probing & thumbnail extraction | P2-B2 | DONE |
-| P2-B4 | Playlist thumbnails & subtitle services | P2-B3 | PENDING |
-| P2-B5 | Helpers, grouping & gesture math | P1-B1 | PENDING |
+| P2-B4 | Playlist thumbnails & subtitle services | P2-B3 | DONE |
+| P2-B5 | Helpers, grouping & gesture math | P1-B1 | IN_PROGRESS |
 
 ---
 
@@ -193,6 +193,15 @@ Linux path/XDG behavior verified; helper test classes from upstream pass; no Win
 
 ## P2-B4 — Playlist thumbnails & subtitle services
 
+- **Status:** DONE (2026-12-17)
+- **Completion notes:** `screenbox-core::services::{playlist_thumbnails,subtitles}`, `helpers::language`,
+  `screenbox-media::playlist_thumbnails::{FilePlaylistThumbnailService, collage_layout, decode_slot, fit_to_slot,
+  composite_collage, encode_jpeg}`, `screenbox-media::subtitles::{FileSubtitleService, subtitle_query,
+  read_subtitle_folder}`; 18 tests (all 9 upstream + 9 port-specific). Exact slot geometry verified against
+  `GetCollageLayout` (1 full bleed, 2 vertical halves, 3 = tall left + 2 right squares, 4 = quadrants). Two
+  deviations: no regex dependency (forward-scan token match); fixed upstream's bug where the neighbouring-query fast
+  path can never contain a subtitle. `PlaylistThumbnailItem` is now `Arc<dyn MediaSource>`. Full evidence in
+  `context/batch-log.md` P2-B4 and `context/persistence.md` §3.
 - **Depends on:** P2-B3
 - **Source map:** `Screenbox.Core/Services/{PlaylistThumbnailService.cs (519 lines), ISubtitleService.cs,
   SubtitleService.cs (191 lines), IPlaylistThumbnailService.cs}`, `Screenbox.Core/Models/PlaylistThumbnailItem.cs`,

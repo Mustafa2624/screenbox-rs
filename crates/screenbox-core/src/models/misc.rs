@@ -1,13 +1,13 @@
 //! Small models that do not belong to a larger family, ported from
 //! `Screenbox.Core/Models/{PositionChangedResult,Renderer,PlaylistThumbnailItem}.cs`.
 //!
-//! All three are value types in the domain sense: they carry data between layers and own no state. Two of them
-//! had to be de-platformed — `Renderer` wrapped a LibVLC `RendererItem`, and `PlaylistThumbnailItem` holds an
-//! `IMediaSource` — so both are generic over a handle the later batch supplies.
+//! All three are value types in the domain sense: they carry data between layers and own no state. `Renderer` had
+//! to be de-platformed (it wrapped a LibVLC `RendererItem`) and is now a plain description; `PlaylistThumbnailItem`
+//! holds the core [`MediaSource`] trait object, which is the port's `IMediaSource`.
 
 use std::sync::Arc;
 
-use crate::models::library::Located;
+use crate::media_source::MediaSource;
 use crate::time::TimeSpan;
 
 /// A width/height pair (`Windows.Foundation.Size`).
@@ -161,34 +161,33 @@ impl std::fmt::Display for Renderer {
 /// artwork the rest are skipped, so a playlist of one album does not produce four copies of the same cover.
 /// When it is `None` the source location is used instead.
 ///
-/// `S` is the media source handle (`IMediaSource` upstream, arriving with `screenbox-media` in P2). Only
-/// [`Located`] is needed here, because that is all the dedupe rule reads.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PlaylistThumbnailItem<S> {
+/// The source is held as `Arc<dyn MediaSource>`, exactly as upstream holds `IMediaSource`; the collage service in
+/// `screenbox-media` only needs [`MediaSource::location`], so a playlist of tracks and a playlist of files can
+/// share one item type.
+#[derive(Clone, Debug)]
+pub struct PlaylistThumbnailItem {
     /// The media source to extract artwork from.
-    pub source: Arc<S>,
+    pub source: Arc<dyn MediaSource>,
     /// Optional dedupe key; `None` means "use the source location".
     pub group_key: Option<String>,
 }
 
-impl<S> PlaylistThumbnailItem<S> {
+impl PlaylistThumbnailItem {
     /// Creates a candidate with an explicit group key.
     #[must_use]
-    pub fn new(source: Arc<S>, group_key: Option<String>) -> Self {
+    pub fn new(source: Arc<dyn MediaSource>, group_key: Option<String>) -> Self {
         Self { source, group_key }
     }
 
     /// Creates a candidate that dedupes by source location.
     #[must_use]
-    pub fn ungrouped(source: Arc<S>) -> Self {
+    pub fn ungrouped(source: Arc<dyn MediaSource>) -> Self {
         Self {
             source,
             group_key: None,
         }
     }
-}
 
-impl<S: Located> PlaylistThumbnailItem<S> {
     /// The key this item dedupes on (`GetArtworkDeduplicationKey`): the group key, else the source location.
     ///
     /// An empty location yields an empty key; upstream treats a blank location as "no artwork" separately.
@@ -201,25 +200,24 @@ impl<S: Located> PlaylistThumbnailItem<S> {
     }
 }
 
+impl PartialEq for PlaylistThumbnailItem {
+    /// Two candidates are equal when they point at the same source object and carry the same group key
+    /// (record equality upstream, where the source comparison is reference equality).
+    fn eq(&self, other: &Self) -> bool {
+        self.group_key == other.group_key && Arc::ptr_eq(&self.source, &other.source)
+    }
+}
+
+impl Eq for PlaylistThumbnailItem {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A stand-in for `IMediaSource` until P2 defines the real one.
-    struct TestSource {
-        location: String,
-    }
+    use crate::media_source::FileMediaSource;
 
-    impl Located for TestSource {
-        fn location(&self) -> &str {
-            &self.location
-        }
-    }
-
-    fn source(location: &str) -> Arc<TestSource> {
-        Arc::new(TestSource {
-            location: location.to_string(),
-        })
+    fn source(location: &str) -> Arc<dyn MediaSource> {
+        Arc::new(FileMediaSource::new(location))
     }
 
     #[test]

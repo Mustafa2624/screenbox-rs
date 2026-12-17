@@ -7,7 +7,7 @@ Plan: `../plan/phase-02-media-sources-files-metadata.md` · Active handoff: `CUR
 | P2-B1 | Media source contracts & implementations | DONE | 2026-12-17 |
 | P2-B2 | FilesService & Linux filesystem integration | DONE | 2026-12-17 |
 | P2-B3 | Metadata probing & thumbnail extraction | DONE | 2026-12-17 |
-| P2-B4 | Playlist thumbnails & subtitle services | PENDING | — |
+| P2-B4 | Playlist thumbnails & subtitle services | DONE | 2026-12-17 |
 | P2-B5 | Helpers, grouping & gesture math | PENDING | — |
 
 ---
@@ -75,19 +75,34 @@ playlist_thumbnails()` for the cache and the same atomic write pattern as `Thumb
 
 ## P2-B4 — Playlist thumbnails & subtitle services
 
-- **Status:** PENDING · **Plan:** ../plan/phase-02-media-sources-files-metadata.md#p2-b4---playlist-thumbnails--subtitle-services
+- **Status:** DONE (2026-12-17) · **Plan:** ../plan/phase-02-media-sources-files-metadata.md#p2-b4---playlist-thumbnails--subtitle-services
 
-### What is being done
-Port `PlaylistThumbnailService` collage generation (400×400, up to 4 artworks, scan ≤ 32, JPEG 0.85, atomic cache
-under `<cache>/PlaylistThumbnails/<id>.jpg`, self-heal) and `SubtitleService` preferred-language/+ sidecar discovery.
+### What was done
+Added `screenbox-core::services::{playlist_thumbnails,subtitles}` contracts and helpers,
+`screenbox-core::helpers::language` (the 183-entry ISO 639-2→1 table from `LanguageCodes.resw`, track-language
+normalization, POSIX locale → BCP-47), and the implementations `screenbox_media::playlist_thumbnails`
+(`FilePlaylistThumbnailService`: 400×400 collage, ≤4 artworks, scan ≤32, UniformToFill decode + centre crop, JPEG q85,
+atomic temp+rename cache under `<cache>/PlaylistThumbnails/<id>.jpg`, delete-on-empty) and `screenbox_media::subtitles`
+(`FileSubtitleService`: strict→fallback name matching, neighbouring-query fast path, preferred-language index). Ported
+all 9 upstream service tests plus 9 port-specific cases. Details in `context/batch-log.md` P2-B4 and
+`context/architecture.md` § "Playlist collages & subtitle discovery".
 
-### How it is being done
-Planned tasks T2.4.1–T2.4.3, using upstream source for exact `CollageSlot` geometry and subtitle extensions; ported
-tests with fixture images/media.
+### Deviations from the plan
+- No `regex` dependency for matching: the token skeleton is a forward scan (`skeleton_matches`) with identical
+  semantics and no new dependency; `QueryOptions` reuses the P2-B2 `*` glob.
+- `PlaylistThumbnailItem` changed from generic `Arc<S: Located>` to `Arc<dyn MediaSource>` (matching upstream
+  `IMediaSource`); `PartialEq` is `Arc::ptr_eq` + group key.
+- `SubtitleService::find_preferred_subtitle_index` takes `&[SubtitleLanguage<'_>]` (a borrowed tag/name pair) because
+  `screenbox-core::playback::SubtitleTrack` arrives in P4-B2.
+- **Upstream bug fixed:** a folder-opened video's queue query is over playable formats only, so upstream's
+  neighbouring-query fast path never finds a subtitle and has no fallback. The port falls through to its own
+  subtitle-filtered query on a miss.
+- `GetPreferredLanguage` maps to `LC_ALL`/`LC_MESSAGES`/`LANG` (POSIX → BCP-47) rather than Windows'
+  `GlobalizationPreferences`; `Windows.Globalization.Language` is approximated by a shape check + English name table.
 
 ### What should be done next
-After P2-B3: implement both services, golden/checksum collage tests, subtitle preference matrix, update
-`context/persistence.md` + batch log, promote P2-B5.
+None — promote P2-B5. P2-B5 should reuse `helpers::language` (it owns `LanguageHelper`) and must not duplicate the
+ISO 639 table.
 
 ---
 

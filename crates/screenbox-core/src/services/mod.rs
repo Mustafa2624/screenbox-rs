@@ -8,6 +8,8 @@
 mod database;
 pub mod files;
 pub mod metadata;
+pub mod playlist_thumbnails;
+pub mod subtitles;
 pub mod thumbnails;
 
 pub use database::DatabaseService;
@@ -17,5 +19,13 @@ pub use files::{
 pub use metadata::{
     MediaSummary, PlaybackMetadataItem, PlaybackMetadataService, SourceMetadataService,
     summary_from_media_info,
+};
+pub use playlist_thumbnails::{
+    COLLAGE_CACHE_FOLDER, COLLAGE_JPEG_QUALITY, COLLAGE_SIZE, MAX_ARTWORK_COUNT, MAX_SCAN_COUNT,
+    PlaylistThumbnailService, ThumbnailSource,
+};
+pub use subtitles::{
+    MAX_NEIGHBORING_FILES, SubtitleLanguage, SubtitleService, fallback_tokens, match_subtitle_file_names,
+    match_subtitle_files, subtitle_name_pattern, tokenize_file_name,
 };
 pub use thumbnails::{DEFAULT_THUMBNAIL_SIZE, MediaThumbnailService, Thumbnail, ThumbnailFormat};

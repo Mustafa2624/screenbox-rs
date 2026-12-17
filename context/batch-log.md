@@ -1154,3 +1154,142 @@ album "Test Album", composer "Test Composer", genre "Test", track 3, year 2026, 
   out of scope here, like P2-B2's `FilesService`).
 - P5-B1: the 10k-file library scan should reuse `probe_file` and measure end-to-end throughput against the 500 files/s
   budget; the probe itself is ~9.5× over it.
+
+---
+
+## P2-B4 — Playlist thumbnails & subtitle services
+
+- **Date:** 2026-12-17
+- **Status:** DONE
+- **Plan:** `plan/phase-02-media-sources-files-metadata.md#p2-b4---playlist-thumbnails--subtitle-services`
+- **Source map:** `Screenbox.Core/Services/{PlaylistThumbnailService.cs (519 lines), IPlaylistThumbnailService.cs,
+  SubtitleService.cs (191 lines), ISubtitleService.cs}`, `Screenbox.Core/Models/PlaylistThumbnailItem.cs`,
+  `Screenbox.Core/Helpers/{LanguageHelper.cs, LanguageCodes.resw}`,
+  `Screenbox.Core/Playback/{MediaTrack,SubtitleTrack}.cs`,
+  tests: `Screenbox.Core.Tests/Services/{PlaylistThumbnailServiceTests,SubtitleServiceTests}.cs`.
+
+### What was done
+
+```
+crates/screenbox-core/src/services/playlist_thumbnails.rs   PlaylistThumbnailService (read/build/delete),
+                                                            COLLAGE_SIZE, MAX_ARTWORK_COUNT, MAX_SCAN_COUNT,
+                                                            COLLAGE_JPEG_QUALITY, COLLAGE_CACHE_FOLDER, ThumbnailSource
+crates/screenbox-core/src/services/subtitles.rs             SubtitleService (find_subtitles_for_file,
+                                                            find_preferred_subtitle_index), SubtitleLanguage,
+                                                            tokenize_file_name, subtitle_name_pattern, fallback_tokens,
+                                                            match_subtitle_file_names, match_subtitle_files,
+                                                            MAX_NEIGHBORING_FILES
+crates/screenbox-core/src/helpers/language.rs               ISO_639_2_TO_1 (183), LANGUAGE_NAMES (183),
+                                                            try_convert_iso6392_to_iso6391, language_display_name,
+                                                            is_well_formed_tag, track_language, preferred_language,
+                                                            posix_locale_to_bcp47
+crates/screenbox-core/src/models/misc.rs                    PlaylistThumbnailItem is now non-generic and holds
+                                                            Arc<dyn MediaSource> (was Arc<S: Located>); PartialEq =
+                                                            Arc::ptr_eq + group_key
+crates/screenbox-core/src/services/mod.rs                   re-exports both contracts
+
+crates/screenbox-media/src/playlist_thumbnails.rs           FilePlaylistThumbnailService, CollageSlot, collage_layout,
+                                                            decode_slot, fit_to_slot, composite_collage, encode_jpeg
+crates/screenbox-media/src/subtitles/mod.rs                 FileSubtitleService, subtitle_query, read_subtitle_folder
+crates/screenbox-media/src/lib.rs                           module wiring
+
+crates/screenbox-media/tests/playlist_thumbnails.rs         9 tests (4 upstream + 5 port-specific)
+crates/screenbox-media/tests/subtitles.rs                   9 tests (5 upstream + 4 port-specific)
+```
+
+### Upstream facts verified against the source
+
+- **Exact slot geometry.** `GetCollageLayout` with `half = size/2` and `remainder = size - half`: 1 = full bleed;
+  2 = `(0,0,half,size)`,`(half,0,remainder,size)`; 3 = tall left half + two right squares; 4 = 2×2 quadrants. At 400
+  both halves are 200, but the remainder arithmetic is kept so an odd canvas still matches.
+- **`UniformToFill`.** `scale = max(slot_w/pw, slot_h/ph)`, scaled size `Math.Max(slot, Round(pixel*scale))`, crop
+  origin `(scaled - slot) / 2`, `BitmapInterpolationMode.Fant`, `Bgra8` + `BitmapAlphaMode.Ignore` +
+  `RespectExifOrientation`. The port reproduces the arithmetic and uses `image`'s `Triangle` filter.
+- **Dedupe ordering matters.** `selectedKeys` is updated only *after* `tryOpenArtworkAsync` succeeds, and failed
+  locations are remembered separately. A naive "add key before probing" implementation drops an entire album when its
+  first track has no art; the ported test asserts exactly three probes for `a1(fail), a1dup, a2, a3, v1, v1dup`.
+- **Scan window.** `scanLimit = min(items.Count, 32)`; the ported test puts the only artwork at index 32 of 35 and
+  asserts 32 probes and a `None` result.
+- **Atomic write.** `{safeFileName}.{Guid:N}.tmp` in the cache folder, then `File.Move(..., overwrite: true)`, temp
+  removed on failure. `GetThumbnailPath` uses `Path.GetFileName(playlistId)`, so an id with a separator is contained.
+- **Self-heal.** Empty items, zero artworks, zero decoded cells, a failed re-layout and cancellation-before-write all
+  delete the entry. A *corrupt cache file* is returned as bytes by the service and discarded by the view model, which
+  then deletes and regenerates (`PlaylistViewModel.TryApplyThumbnailBytesAsync` → `Failed`); the port keeps that split.
+- **`MaxScanCount` is read by `PlaylistViewModel`** (`ShouldRefreshThumbnail`, `AddItemsAsync`,
+  `AddItemsAtIndexAsync`, `GenerateThumbnailCoreAsync`), so the constant is public.
+- **Subtitle token separators.** Space `. _ - [ ] ( ) { } , ; " '`. `+ & #` are *not* separators, so
+  `Iron.Man.2008.Director's.Cut` → `Iron Man 2008 Directors Cut`.
+- **Two matching strategies.** Strict `^tok.*tok.*$` over subtitle-extension candidates; fallback only when strict
+  found nothing *and* `tokens.Length > 1`, using `Take(min(len-1, 3))`. Order preserved, `IgnoreCase`.
+- **`FindPreferredSubtitleIndex`.** `-1` for no tracks or empty prefs; `0` for exactly one track regardless of
+  language; otherwise the first track per comma-separated preference, tag compared exactly then name with
+  `CurrentCultureIgnoreCase`.
+- **`LanguageCodes.resw` holds 183 entries**, not 186: the file has three `<data>` rows inside the XML schema comment
+  block (`Name1`, `Bitmap1`, `Icon1`) that a naive `<data name=…>` scan picks up. Twenty of the entries are the
+  **bibliographic** ISO 639-2 codes (`fre`, `ger`, `chi`, `alb`, …), so the terminology forms (`fra`, `deu`, `zho`)
+  do **not** convert — reproduced verbatim, and asserted.
+- **`MediaTrack` converts a 3-letter language only when `Length == 3`** and `Language.IsWellFormed`; otherwise the raw
+  string is the display name and the tag is empty.
+- **Upstream bug: external subtitles are never discovered for a folder-opened video.** `FindSubtitlesForFileAsync`
+  returns the neighbouring query's filtered result with no fallback, but the queue's query is built over
+  `FilesHelpers.SupportedFormats`, which has no subtitle extension, so `MatchSubtitleCandidates` always rejects
+  everything. Verified in `QueueService.CreateSingleFileQueueAsync` → `GetNeighboringFilesQueryAsync(file)` (no
+  options) and `CompositeTrackPickerViewModel.Receive` (passes `message.NeighboringFilesQuery`). The port keeps the
+  parameter and falls through to its own subtitle query on a miss; two tests cover both branches.
+
+### Important verified facts / decisions
+
+- **`PlaylistThumbnailItem` is no longer generic.** P1-B1 made it generic over `S: Located` because
+  `IMediaSource` did not exist yet; P2-B1 introduced `MediaSource`, so the model now holds
+  `Arc<dyn MediaSource>` exactly as upstream holds `IMediaSource`. `PartialEq` is `Arc::ptr_eq` + group key to match
+  C# record equality (upstream's `FakeMediaThumbnailService` keys on source *identity*).
+- **No new dependency for matching.** `Regex` was avoided: `skeleton_matches` is a forward scan (each token starts
+  after the previous match), which is exactly `.*`-between-literals for an existence test and cannot backtrack
+  exponentially. `QueryOptions::name_pattern` (P2-B2) already implements the `*` glob for the filesystem path.
+- **`SubtitleTrack` placement.** `screenbox-core::playback` is still a placeholder until P4-B2, so
+  `find_preferred_subtitle_index` takes `&[SubtitleLanguage<'_>]` — a borrowed `(language_tag, language)` pair.
+  P4-B2's real `SubtitleTrack` maps onto it with two field borrows, and the decision logic stays testable now.
+- **Locale instead of `GlobalizationPreferences`.** `preferred_language` reads `LC_ALL` → `LC_MESSAGES` → `LANG`
+  (setlocale precedence), normalizes POSIX to BCP-47, and falls back to `en-US` for `C`/`POSIX`/unset. The function
+  takes an injected lookup so it is pure.
+- **`is_well_formed_tag` accepts a bare word.** `Forced` is a syntactically valid primary subtag, so it becomes the
+  tag (Windows does the same); only values with spaces/punctuation become name-only. The test uses
+  `Director commentary` for the name-only path.
+- **A 0-byte cache file is a miss** (`read_thumbnail` returns `None`), while a non-empty corrupt file is returned —
+  matching upstream's `File.Exists` + `ReadAllBytesAsync`, which never validates the image.
+- **Temp names use pid + atomic counter**, not a GUID: `uuid` is a `screenbox-core` dependency, not a
+  `screenbox-media` one, and a per-process counter is enough to keep two builds from colliding.
+- **A cache write failure does not fail the build.** The collage bytes are returned (the UI can still show them) and
+  a warning is logged; upstream lets the exception escape into the view model's catch, which logs it.
+- **`image`'s `Triangle` filter** is the closest kernel to WIC's Fant; the ported pixel probes use ±15 per channel,
+  the same tolerance as upstream's `AssertColorNearAsync`.
+
+### Evidence
+
+| Check | Result |
+|---|---|
+| `cargo test -p screenbox-core` | **295 tests** (221 lib + 32 collections + 9 json + 22 media sources + 14 runtime + 19 state/messaging), 0 failed |
+| `cargo test -p screenbox-media` | **194 tests** (118 lib + 39 files + 14 metadata + 9 playlist_thumbnails + 9 subtitles + 5 sources), 0 failed |
+| `cargo test --workspace` | **555 tests** (app 27, core 295, i18n 14, media 194, db/ui/vlc 0, 3 doc), 0 failures |
+| `cargo clippy --workspace --all-targets --all-features -- -D warnings` | clean |
+| `RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps` | clean |
+| `./scripts/check-deps.sh` | 7 workspace crates, 32 forbidden edges, 3 single-owner rules — OK |
+| `cargo deny check` | advisories/bans/licenses/sources ok (no new dependencies) |
+| `./scripts/ci.sh` | **CI PASSED** |
+
+Ported upstream tests, all green: the four `PlaylistThumbnailServiceTests` (1–4 artwork layouts probed at slot
+centres, unreadable-first-item dedupe, max-scan-count, cache read/write/overwrite/empty/delete with no `.tmp` leak)
+and the five `SubtitleServiceTests` (strict match, partial fallback, empty prefs/tracks, single track, multi-track
+priority).
+
+### Follow-ups
+
+- P4-B2: build `SubtitleTrack`/`MediaTrack` from `track_language` and pass `&[SubtitleLanguage]` into
+  `find_preferred_subtitle_index`; `GetFullLabel` (`"{label} ({language})"`) belongs there.
+- P4-B3: `VlcSubtitleTrackList` should call `FileSubtitleService::find_subtitles_for_file` with the session's query.
+- P5-B3: `PlaylistViewModel` reads `MAX_SCAN_COUNT` for its skip-window rule; the collage service is otherwise
+  complete.
+- P5-B1/later: `FilePlaylistThumbnailService` and `FileSubtitleService` are not registered in `AppServices` yet
+  (composition-root wiring deferred with `FilesService`/`FileThumbnailService`).
+- P7: the UI must treat a returned-but-undecodable collage as `Failed` → delete → regenerate, as upstream's view
+  model does.
