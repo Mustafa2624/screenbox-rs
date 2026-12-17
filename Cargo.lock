@@ -2566,6 +2566,9 @@ dependencies = [
 [[package]]
 name = "screenbox-media"
 version = "0.1.0"
+dependencies = [
+ "screenbox-core",
+]
 
 [[package]]
 name = "screenbox-ui"

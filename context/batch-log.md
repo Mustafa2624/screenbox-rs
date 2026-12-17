@@ -834,3 +834,90 @@ Follow-ups: P3-B1 implements `DatabaseService` in `screenbox-db`; P2-B2/P3 add `
 as their contracts land; P7-B1 wires real composition root/application contexts and the deferred UI contracts;
 add workspace path deps back (db/media/ui/vlc) when first used.
 
+## P2-B1 — Media source contracts & implementations
+
+- **Date:** 2026-12-17
+- **Status:** DONE
+- **Plan:** `plan/phase-02-media-sources-files-metadata.md#p2-b1---media-source-contracts--implementations`
+- **Source map:** `Screenbox.Core/MediaSources/{IMediaSource,IFileMediaSource,IUriMediaSource,IExpandableMediaSource,IMediaSourceFactory,FileMediaSource,UriMediaSource,M3uPlaylistMediaSource,ExpandedMediaItem,MediaSourceFactory}.cs`,
+  `Screenbox.Core.Tests/MediaSources/MediaSourceTests.cs` (13 tests), `Screenbox.Core/Helpers/FilesHelpers.cs`.
+
+### What was done
+
+```
+crates/screenbox-core/src/media_source/{mod,file,uri,m3u,factory,expanded,path}.rs  traits, source types, M3U parser,
+                                                                                   factory, path/URI helpers
+crates/screenbox-core/src/helpers/files.rs                                         FilesHelpers tables + classification
+crates/screenbox-core/src/testing/mod.rs                                           + MemoryPlaylistReader
+crates/screenbox-core/tests/media_sources.rs                                       22 tests (8 upstream ports + 14 edge cases)
+crates/screenbox-core/tests/fixtures/media/{playlist.m3u,hls.m3u8}                 tracked playlist fixtures
+crates/screenbox-media/src/sources/mod.rs                                          FsPlaylistReader (std::fs::read)
+crates/screenbox-media/tests/sources.rs                                            5 end-to-end filesystem tests
+Cargo.lock                                                                         screenbox-media -> screenbox-core edge
+```
+
+### Key facts & decisions
+
+- **Upstream test count is 13, not ~11:** 8 behavioural tests (`FileMediaSource_FromPath_PopulatesProperties`,
+  `VideoFormats_IncludingTsAndM2ts_ClassifiedAsVideo`, `M3uFiles_CreatedAsExpandableMediaSource`,
+  `UriMediaSource_FromNetworkUri_PopulatesProperties`, `FileUri_NormalizedToFileMediaSource`,
+  `FilesHelpers_ExtensionMethods_MatchCorrectly`, `M3uPlaylistMediaSource_ExpandAsync_ParsesExtInfAndResolvesRelativePaths`,
+  `M3uPlaylistMediaSource_ExpandAsync_HlsStreamManifest_ReturnsEmptyForDirectPlayback`) are ported; the remaining 5
+  (`FileMediaSource_FromStorageFile_StaysPinnedAcrossGC`, `FileMediaSource_ReleaseStorageFile_AllowsGarbageCollection`,
+  `FileMediaSource_FromPath_UpdateStorageFile_UsesWeakReference`,
+  `FileMediaSource_WithToken_UpdateStorageFile_AndRelease_StaysPinned`,
+  `FileMediaSource_SettingTokenPromotesWeakStorageFileToPinned`) test the WinRT `StorageFile` weak/pinned GC cache and
+  are intentionally omitted (no COM proxy on Linux; path is always available). `Token` stays as an opaque
+  `Option<String>` via `Mutex` (`token()`/`set_token()`); WinRT `TryGetStorageFile`/`UpdateStorageFile`/
+  `ReleaseStorageFile` and `Create(StorageFile)` are not ported.
+- **Synchronous expansion with injected `PlaylistReader`:** `ExpandableMediaSource::expand(&self, &CancellationToken)`
+  avoids async/ambient I/O in core; `DefaultMediaSourceFactory::new(Arc<dyn PlaylistReader>)` passes the reader to
+  playlist children (no factory reference cycle). Cancellation returns `MediaSourceError::Cancelled`; unreadable
+  playlists/HLS/skipped entries return empty. `screenbox-media::sources::FsPlaylistReader` is `std::fs::read(path).ok()`;
+  `testing::MemoryPlaylistReader` backs I/O-free tests.
+- **Traits/API:** `MediaSource: Debug + Display + Send + Sync` exposes `location()`/`name()`/`media_type()` plus
+  downcast accessors `as_file()`/`as_uri()`/`as_expandable()` (default `None`; m3u source answers `as_file()` for its
+  wrapped `FileMediaSource` and `as_expandable()` for itself). `ExpandedMediaItem` compares source by `Arc::ptr_eq`
+  and metadata by value (`PartialEq`/`Eq`); no value equality on source types. `MediaSourceError::{EmptyLocation,
+  InvalidUri, Cancelled}`.
+- **No `url` crate added:** scheme detection, percent-decoding, `file:` → local path (`/C:/...` → `C:\...`,
+  localhost local, other authority UNC, percent escapes decoded) and last-URI-segment name extraction are implemented
+  directly in `media_source/uri.rs`, avoiding ICU/idna transitive dependencies. `UriMediaSource.name()` matches
+  `Uri.Segments.Last()` including trailing `/` (`/` for root, empty for opaque URIs); `media_type` is `Unknown`.
+- **Cross-platform lexical path helpers** (`media_source/path.rs`): both `/` and `\` separators on every host;
+  `extension` matches .NET `Path.GetExtension` (`.bashrc` → `.bashrc`, `file.`/`noext` → empty, last dot);
+  drive paths (`C:`/`C|`) are file paths, not URIs; `file:///C:/Media/Track01.flac` normalizes to
+  `C:\Media\Track01.flac`; drive/POSIX paths resolve relative m3u entries in the playlist path's separator style
+  with `.`/`..` normalization, percent-decoding and query/fragment stripping; relative playlists skip relative
+  entries. The public path helpers are available to P2-B2.
+- **`FilesHelpers` table is now shared core code** (`helpers/files.rs`): exact upstream lists/order (27 video, 25
+  audio, 2 playlist, 5 subtitle; combined video++audio++playlist), case-insensitive `.ext`/`ext`; precedence
+  Video → Music → Playlist → Unknown; `media_type_for_file(extension, content_type)` adds the `image*` content-type
+  check between audio and playlist, matching `GetMediaTypeForFile` up to the WinRT file adapter (P2-B2 supplies the
+  extension/content type from the Linux file model).
+- **M3U rules verified from `M3uPlaylistMediaSource.cs`:** default UTF-8 (modern .NET `Encoding.Default` is UTF-8;
+  `.m3u8` explicit UTF-8) plus UTF-8/UTF-16/UTF-32 BOM detection; HLS markers `#EXT-X-TARGETDURATION`/
+  `#EXT-X-STREAM-INF` (case-insensitive) → empty; split `\n`, drop empty, trim, skip blank/`#` comments; `#EXTINF:`
+  case-insensitive with title trimmed after first comma, duration before first space parsed as invariant finite
+  `f64 >= 0` seconds (only `> 0` kept); pending title/duration reset after every non-comment entry (even failures),
+  comments do not reset; nested playlists reuse the reader; cancellation checked per raw line before trim.
+- **`screenbox-media` now depends on `screenbox-core`** (R4-compliant; Cargo.lock updated). No other workspace
+  dependency edges changed; core remains free of OS/VLC/workspace deps and `unsafe`.
+
+### Evidence
+
+| Check | Result |
+|---|---|
+| `cargo test -p screenbox-core` | **278 tests** (182 lib + 32 collections + 9 json_parity + 22 media_sources + 14 runtime + 19 state/messaging), 0 failed; doc tests: 3 ignored (`no_run`) |
+| `cargo test -p screenbox-media` | **6 tests** (1 lib + 5 `tests/sources.rs`), 0 failed |
+| `cargo test --workspace` | app 27, core 278, i18n 14, media 6; 0 failures |
+| `cargo clippy --workspace --all-targets --all-features -- -D warnings` | clean |
+| `RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps` | clean |
+| `./scripts/check-deps.sh` | 7 workspace crates, 32 forbidden edges, 3 single-owner rules — OK |
+| `cargo deny check` | advisories/bans/licenses/sources ok |
+| `./scripts/ci.sh` | **CI PASSED** (fmt, clippy, deps, workspace tests, release check, harness self-check + unit tests, generated artefacts, deny, docs, release build) |
+
+Follow-ups: P2-B2 ports `FilesService`/`IFilesService` using `helpers::files` and `media_source::path`, decides the
+Linux storage/path model and token→path mapping, and wires `DefaultMediaSourceFactory`/`FsPlaylistReader` into the
+files layer; P2-B5 reuses extension/classification helpers where needed.
+

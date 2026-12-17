@@ -418,6 +418,72 @@ no-op → empty reference (Bulk: `Clear`, else backward `RemoveAt`) → empty ta
 because `Arc<S>` compares by value while upstream's `IndexOf` compares references. `SyncObservableGroups` stays in
 P2-B5 with the grouping types.
 
+### Media sources & playlist expansion (P2-B1)
+
+`crates/screenbox-core/src/media_source/` ports `Screenbox.Core/MediaSources/*.cs` as engine-neutral traits and pure
+logic; `screenbox-media::sources` supplies the filesystem reader. No WinRT, libvlc or OS crate is used by the core.
+
+| Module | Contents |
+|---|---|
+| `media_source/mod.rs` | `MediaSource` trait (`Debug + Display + Send + Sync`: `location()`, `name()`, `media_type()`, plus `as_file()` / `as_uri()` / `as_expandable()` downcast accessors defaulting to `None`), `ExpandableMediaSource::expand(&self, &CancellationToken) -> Result<Vec<ExpandedMediaItem>, MediaSourceError>`, `PlaylistReader::read_playlist(&self, path) -> Option<Vec<u8>>`, `MediaSourceError` (`EmptyLocation`, `InvalidUri(String)`, `Cancelled`), `SharedMediaSource = Arc<dyn MediaSource>` |
+| `media_source/file.rs` | `FileMediaSource` (`path`, `file_type`, `name`, `media_type`, `token`); both `/` and `\` are separators on every host; `New`/`with_token`; `token()`/`set_token(Option<String>)` use interior mutability (`Mutex`) so the token is mutable through `&self` |
+| `media_source/uri.rs` | `UriMediaSource` (`uri()`, `location()` = original string, `name()` = percent-decoded last path segment or empty for opaque URIs, `media_type()` = `Unknown`), `is_non_file_uri` helper; manual scheme detection, percent-decoding and `file:` → local path conversion (no `url` crate / ICU dependency) |
+| `media_source/m3u.rs` | `M3uPlaylistMediaSource` wraps a `FileMediaSource` and `Arc<dyn PlaylistReader>`; `as_file()` returns the wrapped file source, `as_expandable()` returns itself |
+| `media_source/factory.rs` | `MediaSourceFactory` (`create(&str)`, `create_uri(&str)`) + `DefaultMediaSourceFactory::new(Arc<dyn PlaylistReader>)`; shared child-creation logic for expansion |
+| `media_source/expanded.rs` | `ExpandedMediaItem { source: Arc<dyn MediaSource>, title: Option<String>, duration: Option<TimeSpan> }`; `PartialEq`/`Eq` compare the source by `Arc::ptr_eq` (upstream reference equality) and metadata by value |
+| `media_source/path.rs` | public cross-platform lexical helpers: `file_name`, `extension` (`.NET` `Path.GetExtension`: `a.tar.gz` → `.gz`, `.bashrc` → `.bashrc`, `file.`/`noext` → `""`), `is_windows_drive_path` (`C:`, `C|`), `is_absolute_path`; private `absolute_base_directory` / `resolve_relative` |
+| `helpers/files.rs` | `FilesHelpers` tables and predicates: `SUPPORTED_VIDEO_FORMATS` (27), `SUPPORTED_AUDIO_FORMATS` (25), `SUPPORTED_PLAYLIST_FORMATS` (2), `SUPPORTED_SUBTITLE_FORMATS` (5), `SUPPORTED_FORMATS` (video ++ audio ++ playlist in upstream order); `is_supported_audio`/`video`/`playlist`/`subtitle`/`is_supported` accept `.ext` or `ext` case-insensitively; `media_type_for_extension` (Video → Music → Playlist → Unknown); `media_type_for_file(extension, content_type)` adds the upstream `image*` content-type check (Video → Music → Image → Playlist → Unknown) |
+| `testing/mod.rs` | `MemoryPlaylistReader` (map of path → bytes behind an `RwLock`) for I/O-free tests |
+| `screenbox-media/src/sources/mod.rs` | `FsPlaylistReader` implements `PlaylistReader` with `std::fs::read(path).ok()` (missing/unreadable → `None`) |
+
+**Path & URI normalization rules.**
+- Paths work identically on every host: both `/` and `\` are separators; lexical only (no filesystem access).
+  Windows drive paths (`C:\...`, `C:/...`, drive-relative `C:...`, legacy `C|/...`) and absolute `/...` paths are
+  file paths, not URIs. `file_type`/`name` preserve input casing while classification is case-insensitive.
+- A `file:` URI is converted to a local path: percent escapes are decoded; a leading `/C:/...` (or `/C|/...`)
+  becomes Windows form `C:\...` (matching upstream `Uri.LocalPath` assertions); `file://localhost/...` stays local;
+  another authority (`file://server/share/...`) becomes a UNC path `\\server\share\...`; POSIX paths keep `/`.
+  Query/fragment suffixes are dropped from local paths.
+- Any other absolute URI with a non-empty remainder (`https:`, `rtsp:`, `about:`) becomes `UriMediaSource`:
+  `location` preserves the original string, `name` is the last path segment including a trailing `/` for directory
+  URIs (root URI name is `/`), percent-decoded; opaque URIs have `name == ""`; `media_type` is always `Unknown`.
+- `MediaSourceFactory::create` rejects empty/whitespace-only input with `EmptyLocation`; `file:` URIs are converted
+  to paths, `.m3u`/`.m3u8` (case-insensitive extension) become `M3uPlaylistMediaSource`, everything else a
+  `FileMediaSource`. `create_uri` mirrors `Create(Uri)`: absolute `file:` URI → file/playlist source, other absolute
+  URIs → `UriMediaSource`, Windows drive paths accepted as file URIs, relative/bare-scheme strings → `InvalidUri`.
+- Reference equality in C# is `Arc::ptr_eq` on `Arc<dyn MediaSource>`; source types deliberately do not implement
+  value equality.
+
+**M3U/M3U8 expansion rules** (`M3uPlaylistMediaSource::expand`; synchronous, injected reader; errors only for
+cancellation):
+1. Read bytes through the injected `PlaylistReader`; unreadable/missing → empty list. Decode UTF-8 by default
+   (upstream uses UTF-8 for `.m3u8` and `Encoding.Default`, also UTF-8 on modern .NET, for `.m3u`) with BOM detection
+   for UTF-8, UTF-16 LE/BE and UTF-32 LE/BE; invalid sequences are replaced lossily like `StreamReader`.
+2. If the content contains `#EXT-X-TARGETDURATION` or `#EXT-X-STREAM-INF` (case-insensitive), return empty so HLS
+   manifests play directly.
+3. Split on `\n`, drop empty raw entries, trim each line; blank lines and `#` comment lines are ignored (comments do
+   not reset a pending `#EXTINF`). `#EXTINF:` (case-insensitive) parses the body up to the first comma: the title is
+   the trimmed text after the comma (empty → `None`); the duration is the first space-separated token before the
+   comma parsed as invariant `f64` seconds, finite and `>= 0` (negative/NaN/infinite/non-numeric/missing comma →
+   `TimeSpan::ZERO`), and only `> 0` is kept on the item.
+4. Each non-comment entry resets the pending title/duration after the line, whether or not it succeeds. An entry is
+   resolved as: drive/POSIX absolute path stays a path; a `file:` URI becomes a local path; another absolute URI is
+   kept; otherwise it resolves relative to the playlist's absolute directory (`.`/`..` normalized, clamped at root,
+   query/fragment dropped, percent-decoded) using the playlist path's separator style. Playlists with a relative path
+   skip relative entries (upstream cannot build an absolute base URI) but keep absolute entries.
+5. Children are created with the same factory rules and the same reader (so nested playlists expand); an entry that
+   cannot resolve or create is skipped.
+6. `CancellationToken` is checked before every raw line; cancelled expansion returns `Err(MediaSourceError::Cancelled)`
+   (upstream's `ThrowIfCancellationRequested` propagates). Everything else (unreadable bytes, HLS, skipped entries)
+   follows upstream's empty/skip behaviour.
+
+**Intentionally dropped WinRT surface.** `IFileMediaSource`'s `StorageFile` cache (`TryGetStorageFile`,
+`UpdateStorageFile`, `ReleaseStorageFile`) and the `Create(StorageFile)` factory overload exist only to optimise the
+WinRT COM proxy. On Linux `FileMediaSource::path` is always synchronously available, so those methods and the five
+upstream GC-pinning tests in `MediaSourceTests.cs` are not ported; `Token` remains the opaque `Option<String>`
+persistence field (`token()`/`set_token()`), and path-based resolution arrives with `FilesService` in P2-B2. P2-B2
+reuses `helpers::files` and `media_source::path` rather than duplicating extension/path rules.
+
 ### Runtime — service registry, lifecycle & diagnostics (P1-B3)
 
 `crates/screenbox-core/src/runtime/` turns the domain/state vocabulary into a runnable core:

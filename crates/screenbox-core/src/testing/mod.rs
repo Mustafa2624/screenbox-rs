@@ -10,6 +10,7 @@
 //! | [`QueueDispatcher`](crate::dispatch::QueueDispatcher) / `ThreadDispatcher` | [`TestDispatcher`] | ordering and nesting: nothing runs until the test drains |
 //! | JSON settings store (P3-B3) | [`MemorySettingsStorage`] | settings round-trips without touching disk |
 //! | SQLite database (P3-B1) | [`MemoryDatabase`] | startup/shutdown and registry wiring without SQLite |
+//! | Filesystem playlist reader (`screenbox-media`) | [`MemoryPlaylistReader`] | playlist expansion without disk I/O |
 //!
 //! The doubles are deliberately in the library rather than behind `#[cfg(test)]`: integration tests in other crates
 //! (and the app's own headless tests) need them, and `cfg(test)` would hide them.
@@ -21,6 +22,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use crate::dispatch::Dispatcher;
 use crate::enums::MediaPlaybackType;
+use crate::media_source::PlaylistReader;
 use crate::models::{
     MediaPlaybackProgress, MusicCacheRecordDto, PlaylistRecordDto, RawCacheLoadResultDto, RawMediaRecordDto,
     RecentEntryDto, VideoCacheRecordDto,
@@ -580,6 +582,70 @@ fn raw_from_video(record: &VideoCacheRecordDto) -> RawMediaRecordDto {
         height: record.height,
         video_bitrate: record.video_bitrate,
         ..RawMediaRecordDto::default()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// MemoryPlaylistReader
+// ---------------------------------------------------------------------------
+
+/// An in-memory [`PlaylistReader`] keyed by exact path string.
+///
+/// Playlist expansion in `screenbox-core` is I/O-free; tests (and P2-B2's filesystem layer tests before the real
+/// reader is wired) point a [`DefaultMediaSourceFactory`](crate::media_source::DefaultMediaSourceFactory) at this
+/// double. Paths are compared verbatim, so a test must register the same path string the playlist source carries
+/// (for example `/tmp/playlists/test.m3u`), or a resolved absolute entry path.
+#[derive(Clone, Debug, Default)]
+pub struct MemoryPlaylistReader {
+    files: Arc<RwLock<HashMap<String, Vec<u8>>>>,
+}
+
+impl MemoryPlaylistReader {
+    /// Creates an empty reader; every playlist reads as missing.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Builder form of [`Self::insert`].
+    #[must_use]
+    pub fn with_file(self, path: impl Into<String>, content: impl Into<Vec<u8>>) -> Self {
+        self.insert(path, content);
+        self
+    }
+
+    /// Registers (or replaces) the bytes returned for `path`.
+    pub fn insert(&self, path: impl Into<String>, content: impl Into<Vec<u8>>) {
+        write(&self.files).insert(path.into(), content.into());
+    }
+
+    /// Removes `path`, returning the bytes it held.
+    pub fn remove(&self, path: &str) -> Option<Vec<u8>> {
+        write(&self.files).remove(path)
+    }
+
+    /// Whether `path` has registered bytes.
+    #[must_use]
+    pub fn contains(&self, path: &str) -> bool {
+        read(&self.files).contains_key(path)
+    }
+
+    /// Number of registered playlists.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        read(&self.files).len()
+    }
+
+    /// True when no playlist is registered.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+impl PlaylistReader for MemoryPlaylistReader {
+    fn read_playlist(&self, path: &str) -> Option<Vec<u8>> {
+        read(&self.files).get(path).cloned()
     }
 }
 

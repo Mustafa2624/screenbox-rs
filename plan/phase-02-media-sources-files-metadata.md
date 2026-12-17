@@ -10,8 +10,8 @@ Linux path/XDG behavior verified; helper test classes from upstream pass; no Win
 
 | Batch | Name | Depends on | Status |
 |---|---|---|---|
-| P2-B1 | Media source contracts & implementations | P1-B1 | IN_PROGRESS |
-| P2-B2 | FilesService & Linux filesystem integration | P1-B3, P2-B1 | PENDING |
+| P2-B1 | Media source contracts & implementations | P1-B1 | DONE |
+| P2-B2 | FilesService & Linux filesystem integration | P1-B3, P2-B1 | IN_PROGRESS |
 | P2-B3 | Metadata probing & thumbnail extraction | P2-B2 | PENDING |
 | P2-B4 | Playlist thumbnails & subtitle services | P2-B3 | PENDING |
 | P2-B5 | Helpers, grouping & gesture math | P1-B1 | PENDING |
@@ -20,7 +20,7 @@ Linux path/XDG behavior verified; helper test classes from upstream pass; no Win
 
 ## P2-B1 — Media source contracts & implementations
 
-- **Status:** IN_PROGRESS (started 2026-12-17)
+- **Status:** DONE (2026-12-17)
 - **Depends on:** P1-B1
 - **Source map:** `Screenbox.Core/MediaSources/*.cs` (10 files: `IMediaSource.cs`, `IFileMediaSource.cs`,
   `IUriMediaSource.cs`, `IExpandableMediaSource.cs`, `IMediaSourceFactory.cs`, `FileMediaSource.cs`,
@@ -59,6 +59,7 @@ Linux path/XDG behavior verified; helper test classes from upstream pass; no Win
 
 ## P2-B2 — FilesService & Linux filesystem integration
 
+- **Status:** IN_PROGRESS (started 2026-12-17)
 - **Depends on:** P1-B3, P2-B1
 - **Source map:** `Screenbox.Core/Services/{IFilesService,FilesService}.cs` (365 lines),
   `Screenbox.Core/Helpers/FilesHelpers.cs`, `Screenbox.Core/Services/ISettingsStorage.cs`,
