@@ -10,8 +10,8 @@ playlists/recent/progress services tests green; search tests + benchmark green.
 
 | Batch | Name | Depends on | Status |
 |---|---|---|---|
-| P3-B1 | SQLite database layer & recovery | P1-B3 | IN_PROGRESS |
-| P3-B2 | DTOs & library cache queries | P3-B1 | PENDING |
+| P3-B1 | SQLite database layer & recovery | P1-B3 | DONE |
+| P3-B2 | DTOs & library cache queries | P3-B1 | IN_PROGRESS |
 | P3-B3 | Settings storage & contexts | P1-B2, P3-B1 | PENDING |
 | P3-B4 | Playlists, recent & playback progress services | P3-B2 | PENDING |
 | P3-B5 | Search service & index | P2-B5, P3-B2 | PENDING |

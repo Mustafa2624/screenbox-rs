@@ -1425,3 +1425,101 @@ ported and green, with the `VlcArgumentHelper` round-trip corpus and touchpad ti
   `AlbumSortOrder`/`SongSortOrder` comparers live in those view models, not in `MediaGroupingHelpers`.
 - P6-B3: accelerator/gesture handling may reuse `helpers::touchpad`.
 - Later: if ICU collation is added, replace `character_group_labels`/`character_group_label`.
+
+## P3-B1 — SQLite database layer & recovery
+
+- **Date:** 2026-12-17
+- **Status:** DONE
+- **Plan:** `plan/phase-03-persistence-settings-search.md#p3-b1---sqlite-database-layer--recovery`
+- **Source map:** `Screenbox.Core/Services/{DatabaseService.cs, DatabaseService.Schema.cs, DatabaseService.LibraryCache.cs,
+  DatabaseService.PlaybackProgress.cs, DatabaseService.Playlists.cs, DatabaseService.Recent.cs, IDatabaseService.cs}`,
+  tests `Screenbox.Core.Tests/Database/{DatabaseServiceTests.cs, LegacyMigrationTests.cs}`.
+
+### What was done
+
+```
+Cargo.toml                                  rusqlite 0.41 (bundled), workspace-pinned
+crates/screenbox-db/Cargo.toml              screenbox-core, rusqlite, serde_json, tracing
+crates/screenbox-db/src/lib.rs              SqliteDatabase + DatabaseService impl (15 methods)
+crates/screenbox-db/src/schema.rs           6 CREATE TABLE constants, REPLACEABLE_TABLES,
+                                            ensure_replaceable_table, ensure_durable_schema, create_all_tables
+crates/screenbox-db/src/init.rs             connect (5 s busy timeout, foreign_keys=ON), single-flight retryable
+                                            initialize, ensure_schema, legacy artifact cleanup
+crates/screenbox-db/src/recovery.rs         try_salvage_playlists, quarantine_corrupt_database, create_and_restore,
+                                            restore_playlists
+crates/screenbox-db/src/migrate_legacy.rs   import_legacy_playlists (Playlists/*.json) + 1 unit test
+crates/screenbox-db/src/cache.rs            load_library_cache, save_music_cache, save_video_cache, row readers
+crates/screenbox-db/src/playlists.rs        save/load/list/delete playlist (+ item JOIN reader)
+crates/screenbox-db/src/progress.rs         replace_playback_progress, load_playback_progress
+crates/screenbox-db/src/recent.rs           load/upsert/delete/clear recent entries (prune)
+crates/screenbox-db/src/error.rs            corruption code classification + DatabaseError mapping
+crates/screenbox-db/tests/database.rs       24 tests: 17 ported upstream + 7 Linux/extra cases
+```
+
+25 new tests (1 unit + 24 integration): all 16 `DatabaseServiceTests` and 2 `LegacyMigrationTests`, plus a schema
+golden diff against the six SQL constants, WAL mode + `wal_checkpoint(TRUNCATE)`, a mid-transaction rollback via an
+`ABORT` trigger, 8-thread concurrent initialization, and the `System.Text.Json` legacy fixture contract.
+
+### Upstream facts verified against the source
+
+- **Connection:** `Data Source=<db>;Mode=ReadWriteCreate;DefaultTimeout=5`; `foreign_keys=ON` on every connection.
+  Port opens one connection per operation (`OpenFlags::SQLITE_OPEN_READ_WRITE | CREATE | NO_MUTEX`), 5 s busy
+  timeout, `PRAGMA foreign_keys=ON`.
+- **Initialization:** single-flight latch is cleared on failure so the next call retries (`EnsureInitializedAsync`);
+  every trait method initializes first. Schema pass: `journal_mode=WAL` → `foreign_keys=OFF` → one `IMMEDIATE`
+  transaction: 4 cache tables → durable tables + `user_version` → legacy import → commit → `foreign_keys=ON` →
+  cleanup legacy artifacts if the import completed.
+- **Schema:** exactly six tables, no indexes or triggers. `sqlite_master.sql` drops `IF NOT EXISTS` and the trailing
+  `;`, which the golden test normalises before a verbatim comparison. `user_version < 1` → 1; `> 1` → warn only.
+- **Drift:** `PRAGMA table_info` lowercased column **set** comparison; empty set → create; mismatch → `DROP TABLE IF
+  EXISTS` + create. Durable tables are only `CREATE TABLE IF NOT EXISTS` — an extra column on `playlists` survives
+  for both `user_version` 0 and 2.
+- **Corruption:** only `SQLITE_CORRUPT` (11) / `SQLITE_NOTADB` (26) enter recovery, checked around the whole schema
+  pass. Salvage is read-only and per-row defensive (NULL/non-text/blank/duplicate ids skipped, blank name → id,
+  out-of-range `last_updated` → now, `sort_order`/row id default `i64::MAX`, partial reads kept). Quarantine:
+  `screenbox.db.corrupt` (overwrite) then `screenbox.db.corrupt.<UtcTicks>` (no overwrite); if both fail the
+  original stays and the error propagates. Then `-wal`/`-shm` removed (errors logged only).
+- **Legacy import:** skipped (`Ok(true)`) when `playlists` has rows or `Playlists/` is missing/empty; files matched
+  case-insensitively on `.json` and sorted for determinism; bad JSON / blank id sets `hasImportFailure`; blank
+  display name → id; `LastUpdated == default` → now; blank item paths skipped keeping the original index as
+  `sort_order`. Cleanup deletes `songs.bin`, `videos.bin`, `Playlists/` recursively.
+- **Query semantics:** as recorded in `context/persistence.md` §1 (music writes 13 columns / video 12 with the other
+  half NULL; recent JOIN only for `SingleMedia`; `max_entries == 0` disables pruning; playlist items fall back to
+  the file name). Date units: `date_added` and all persisted instants store `UtcTicks` (offset dropped, instant kept).
+
+### Decisions and deviations
+
+- **`rusqlite 0.41` not `0.39`:** `cargo deny` flagged RUSTSEC-2026-0459 (bundled SQLite < 3.54.0); `0.41`/`libsqlite3-sys
+  0.39.1` bundles SQLite 3.54.x and has no index/statement-cache default needed here (`default-features = false`).
+- **No connection pool:** rusqlite has none without another dependency; every operation opens its own connection
+  like upstream opens a pooled one. `SQLITE_OPEN_NO_MUTEX` is sound because each connection is used by one thread.
+- **Two Linux test adaptations (user-approved):** the transient-lock test holds `BEGIN EXCLUSIVE` from another
+  connection instead of a Windows sharing violation (`flock` is advisory and SQLite does not wait on it); the
+  read-only-backup test places a directory at `screenbox.db.corrupt` instead of a read-only file (POSIX `rename`
+  replaces read-only files). The quarantine-failure test clears the folder's write permission and skips itself when
+  running as root.
+- **Legacy skip still cleans up:** the upstream `TryImportLegacyPlaylistsAsync` returns `true` when `playlists`
+  already has rows, so `Playlists/` is deleted even though nothing was imported — recorded in the ported test.
+- **Non-snake-case test names** keep the upstream C# names (auditable coverage), each with a scoped
+  `#[allow(non_snake_case, reason = ...)]`.
+
+### Evidence
+
+| Check | Result |
+|---|---|
+| `cargo test -p screenbox-db` | 1 unit + 24 integration, 0 failed |
+| `cargo test --workspace` | **650 tests**, 0 failed (was 625) |
+| `cargo clippy --workspace --all-targets --all-features -- -D warnings` | clean |
+| `RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps` | clean |
+| `./scripts/check-deps.sh` | OK (7 workspace crates; `screenbox-db` → `screenbox-core` only) |
+| `cargo deny check` | advisories/bans/licenses/sources ok after the `0.41` bump |
+| `./scripts/ci.sh` | **CI PASSED** (release build with bundled SQLite also green) |
+
+### Follow-ups
+
+- `screenbox-app` still constructs `MemoryDatabase` in `services.rs`; wiring `SqliteDatabase` at
+  `$XDG_DATA_HOME/screenbox/screenbox.db` (`paths::XdgDirs::database()`) plus the services that call
+  `DatabaseService` is **P3-B4/P5-B1** work (P3-B2 only adds conversions).
+- P3-B2: `RawCacheLoadResultDto` fresh/stale semantics and JSON golden fixtures on top of `cache.rs`.
+- Any future schema migration must be sequential inside `schema::ensure_durable_schema` using `ALTER TABLE` or a
+  temp-table copy-and-rename, never `DROP TABLE` on the durable pair.

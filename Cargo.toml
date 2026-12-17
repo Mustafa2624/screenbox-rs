@@ -53,6 +53,11 @@ quick-xml = { version = "0.41", default-features = false }
 # own chooser and needs no GTK headers at build time. `wayland` is off because it only attaches a parent surface and
 # the app has no window handle to pass until P7-B1; disabling it drops the `wayland-*` tree.
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
+# SQLite for the persistence layer (P3-B1). `bundled` compiles SQLite into the binary, so the on-disk format and
+# every SQL behaviour (WAL, `PRAGMA user_version`, error codes) are fixed by us instead of by the host's
+# `libsqlite3`. Default features are off: the statement cache only pays off on a long-lived connection, and this
+# layer opens one connection per operation, like upstream's pooled `Microsoft.Data.Sqlite`.
+rusqlite = { version = "0.41", default-features = false, features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

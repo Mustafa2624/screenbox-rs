@@ -10,3 +10,9 @@ authors.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+screenbox-core.workspace = true
+rusqlite.workspace = true
+serde_json.workspace = true
+tracing.workspace = true

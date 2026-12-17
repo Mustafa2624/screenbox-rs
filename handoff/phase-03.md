@@ -4,8 +4,8 @@ Plan: `../plan/phase-03-persistence-settings-search.md` · Active handoff: `CURR
 
 | Batch | Name | Status | Completed |
 |---|---|---|---|
-| P3-B1 | SQLite database layer & recovery | IN_PROGRESS | — |
-| P3-B2 | DTOs & library cache queries | PENDING | — |
+| P3-B1 | SQLite database layer & recovery | DONE | 2026-12-17 |
+| P3-B2 | DTOs & library cache queries | IN_PROGRESS | — |
 | P3-B3 | Settings storage & contexts | PENDING | — |
 | P3-B4 | Playlists, recent & playback progress services | PENDING | — |
 | P3-B5 | Search service & index | PENDING | — |
@@ -14,19 +14,27 @@ Plan: `../plan/phase-03-persistence-settings-search.md` · Active handoff: `CURR
 
 ## P3-B1 — SQLite database layer & recovery
 
-- **Status:** PENDING · **Plan:** ../plan/phase-03-persistence-settings-search.md#p3-b1---sqlite-database-layer--recovery
+- **Status:** DONE (2026-12-17) · **Plan:** ../plan/phase-03-persistence-settings-search.md#p3-b1---sqlite-database-layer--recovery
 
-### What is being done
-Implement `screenbox-db`: rusqlite bundled SQLite, WAL, exact 6-table schema + indexes/triggers, replaceable cache
-table drift handling, `user_version=1`, corruption detection/salvage/quarantine, legacy JSON playlist migration.
+### What was done
+Implemented `screenbox-db` on `rusqlite 0.41` (bundled SQLite, `default-features = false`) with the exact six-table
+schema, WAL + `user_version = 1`, replaceable-cache drift handling, single-flight retryable initialization,
+corruption detection/salvage/quarantine, legacy `Playlists/*.json` import/cleanup, and `SqliteDatabase` implementing
+all 15 `DatabaseService` methods (`lib`, `schema`, `init`, `recovery`, `migrate_legacy`, `cache`, `playlists`,
+`progress`, `recent`, `error`). Ported all 16 `DatabaseServiceTests` + 2 `LegacyMigrationTests` and added 6 extras
+(schema golden, WAL checkpoint, rollback, concurrent init, legacy JSON contract) — 24 integration + 1 unit test.
+Details and evidence are in `context/batch-log.md` P3-B1 and `context/persistence.md` §1.
 
-### How it is being done
-Planned tasks T3.1.1–T3.1.5 using `DatabaseService*.cs` (Schema.cs primary) and porting `DatabaseServiceTests` +
-`LegacyMigrationTests`, plus corruption/WAL/rollback tests and schema golden snapshot.
+### Deviations from the plan
+- `rusqlite 0.41` (not `0.39`) because `cargo deny` flagged RUSTSEC-2026-0459 in bundled SQLite < 3.54.0.
+- Two Linux test adaptations (user-approved): `BEGIN EXCLUSIVE` for the transient lock and a directory at
+  `screenbox.db.corrupt` for the read-only-backup fallback.
+- No connection pool (one connection per operation); sqlite_master drops `IF NOT EXISTS`/`;`, normalised in the
+  golden diff.
 
 ### What should be done next
-After P1-B3: implement init/schema/recovery/migration, verify schema diff empty, run tests (incl. corrupt DB
-salvage), record schema facts in `context/persistence.md`, promote P3-B2.
+None — promote P3-B2 (active in `CURRENT.md`). P3-B2 builds fresh/stale DTO mapping and JSON fixtures on top of
+`cache.rs`; `screenbox-app` still uses `MemoryDatabase` until P3-B4/P5-B1 wires `SqliteDatabase`.
 
 ---
 

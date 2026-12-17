@@ -1,40 +1,117 @@
 # Context — Persistence, Settings, Playlists, Recent & Progress
 
-## 1. SQLite database (verified from `Screenbox.Core/Services/DatabaseService.Schema.cs`)
+## 1. SQLite database — implemented in P3-B1 (`crates/screenbox-db`)
 
-- File: `screenbox.db` (folder injectable for tests; target dev path `$XDG_DATA_HOME/screenbox/screenbox.db`;
-  Windows upstream default `ApplicationData.Current.LocalFolder.Path` — `DatabaseService.cs:21`).
-- Pragma/setup: `PRAGMA journal_mode=WAL` (`Schema.cs:76,107`), `PRAGMA foreign_keys=OFF` during migration then `ON`
-  (`:77,92,108,132`), busy `DefaultTimeout = 5` s (`:55`), `PRAGMA user_version = 1` (`CurrentDurableSchemaVersion`,
-  `:15,118,171`). If `user_version > CURRENT` → warn and leave durable tables untouched (`:173–178`); `< CURRENT` →
-  durable migration path.
-- **ADR-0001 boundaries:** cache tables are rebuildable (schema drift → drop/recreate that table); durable tables are
-  only `CREATE TABLE IF NOT EXISTS` and must never be dropped by cache maintenance.
-- Schema (exact columns, `Schema.cs:630–700`):
-  - `library_folders` (cache): `id INTEGER PRIMARY KEY AUTOINCREMENT`, `path TEXT UNIQUE NOT NULL`,
-    `media_type INTEGER NOT NULL`.
-  - `media_records` (cache): `path TEXT PRIMARY KEY`, `title TEXT`, `media_type INTEGER`, `date_added INTEGER`,
-    `duration_ticks INTEGER`, `year INTEGER`, `artist TEXT`, `album TEXT`, `album_artist TEXT`, `composers TEXT`,
-    `genre TEXT`, `track_number INTEGER`, `bitrate INTEGER`, `subtitle TEXT`, `producers TEXT`, `writers TEXT`,
-    `width INTEGER`, `height INTEGER`, `video_bitrate INTEGER`. (Multi-value fields are TEXT — exact encoding TBD
-    P3-B2 from `LibraryCache.cs`.)
-  - `playback_progress` (cache): `location TEXT PRIMARY KEY`, `position_ticks INTEGER NOT NULL`.
-  - `recent_entries` (cache): `id TEXT PRIMARY KEY`, `kind INTEGER NOT NULL`, `source_id TEXT NOT NULL`,
-    `title TEXT NOT NULL`, `subtitle TEXT`, `token TEXT`, `last_played INTEGER NOT NULL`. (Window/iterable table —
-    rebuildable cache per ADR-0001; no durable guarantee required.)
-  - `playlists` (durable): `id TEXT PRIMARY KEY`, `display_name TEXT NOT NULL`, `last_updated INTEGER NOT NULL`.
-  - `playlist_items` (durable): `id INTEGER PRIMARY KEY AUTOINCREMENT`, `playlist_id TEXT NOT NULL REFERENCES
-    playlists(id) ON DELETE CASCADE`, `path TEXT NOT NULL`, `sort_order INTEGER NOT NULL`.
-  - No `CREATE INDEX`/trigger statements were found in `Schema.cs` at P0-B1 (only the UNIQUE constraint); re-confirm
-    in P3-B1 when diffing `sqlite_master`.
-- **Corruption recovery:** detect SQLite error codes 11 (`SQLITE_CORRUPT`) / 26 (`SQLITE_NOTADB`)
-  (`Schema.cs:64` log message); change? salvage durable playlist rows from corrupt DB (`Schema.cs:251,300,320`), move
-  DB to `screenbox.db.corrupt` (`:18,601–609`, timestamped `.corrupt.<utc ticks>` fallback if move/overwrite fails),
-  recreate schema, restore salvaged playlists; else import legacy JSON `Playlists/*.json` (`:479`
-  `PlaylistRecordDto` deserialization), then cleanup legacy artifacts. Transient lock/IO errors must never wipe DB.
-  Exact salvage query/eligibility rules **TBD P3-B1** (read `Schema.cs` lines 180–625).
-- **Replaceable-table drift:** `EnsureReplaceableTable` compares actual columns vs expected list and drops/recreates on
-  mismatch — reproduce column order exactly (**TBD P3-B1** exact implementation).
+**Files:** `crates/screenbox-db/src/{lib,schema,init,recovery,migrate_legacy,cache,playlists,progress,recent,error}.rs`,
+tests in `crates/screenbox-db/tests/database.rs` (24 tests). Driver: `rusqlite 0.41` with `bundled` SQLite
+(`libsqlite3-sys 0.39.1` → SQLite 3.54.1). `bundled` is deliberate: the on-disk format, `PRAGMA` behaviour and the
+corruption error codes are then fixed by the crate instead of by whatever `libsqlite3` the host ships. `0.41` is the
+minimum version because earlier `libsqlite3-sys` releases bundle SQLite affected by RUSTSEC-2026-0459.
+
+### Connection & initialization
+
+- File: `screenbox.db` in the database folder (upstream `DbFolderPath`; target
+  `$XDG_DATA_HOME/screenbox/screenbox.db`). The folder is injectable (`SqliteDatabase::new(folder)`) and created on
+  first initialize; every path is an opaque string to this layer, so the ported tests keep the upstream `C:\...`
+  paths.
+- One connection per operation, opened with `SQLITE_OPEN_READ_WRITE | CREATE`, `busy_timeout = 5 s` (upstream's
+  connection-string `DefaultTimeout = 5`) and `PRAGMA foreign_keys=ON` (`connect` in `init.rs`). No pooling: the
+  layer has no long-lived handle to invalidate, and the SQLite statement cache is off (`default-features = false`).
+- `initialize` is **single-flight and retryable**: a `Mutex` guard runs the schema pass once; on success the latch is
+  set, on failure it is left clear so the next call retries (upstream clears `_initializationTask` for the same
+  reason — the transient-lock test depends on the retry succeeding). Every other method calls `initialize` first.
+- Schema pass (`ensure_schema`): `PRAGMA journal_mode=WAL` → `PRAGMA foreign_keys=OFF` → one `IMMEDIATE` transaction
+  containing the four cache tables, the durable tables + `user_version`, and the legacy import → commit →
+  `PRAGMA foreign_keys=ON` → delete legacy artifacts when the import completed.
+- `checkpoint()` = `PRAGMA wal_checkpoint(TRUNCATE)`, called by `Lifecycle::suspend` after the save tasks. The test
+  asserts the `-wal` file is 0 bytes afterwards.
+
+### Schema (verbatim in `schema.rs`; golden-diffed by the test)
+
+| Table | Class | Columns |
+|---|---|---|
+| `library_folders` | cache | `id INTEGER PRIMARY KEY AUTOINCREMENT`, `path TEXT UNIQUE NOT NULL`, `media_type INTEGER NOT NULL` |
+| `media_records` | cache | `path TEXT PRIMARY KEY`, `title TEXT`, `media_type INTEGER`, `date_added INTEGER`, `duration_ticks INTEGER`, `year INTEGER`, `artist TEXT`, `album TEXT`, `album_artist TEXT`, `composers TEXT`, `genre TEXT`, `track_number INTEGER`, `bitrate INTEGER`, `subtitle TEXT`, `producers TEXT`, `writers TEXT`, `width INTEGER`, `height INTEGER`, `video_bitrate INTEGER` |
+| `playback_progress` | cache | `location TEXT PRIMARY KEY`, `position_ticks INTEGER NOT NULL` |
+| `recent_entries` | cache | `id TEXT PRIMARY KEY`, `kind INTEGER NOT NULL`, `source_id TEXT NOT NULL`, `title TEXT NOT NULL`, `subtitle TEXT`, `token TEXT`, `last_played INTEGER NOT NULL` |
+| `playlists` | durable | `id TEXT PRIMARY KEY`, `display_name TEXT NOT NULL`, `last_updated INTEGER NOT NULL` |
+| `playlist_items` | durable | `id INTEGER PRIMARY KEY AUTOINCREMENT`, `playlist_id TEXT NOT NULL REFERENCES playlists(id) ON DELETE CASCADE`, `path TEXT NOT NULL`, `sort_order INTEGER NOT NULL` |
+
+- **No indexes and no triggers** exist in the upstream schema; the golden test asserts `sqlite_master` holds exactly
+  six tables and no non-implicit index/trigger. Adding an index is therefore a schema change to justify, not a free
+  optimisation.
+- `sqlite_master.sql` stores the statement as written except that SQLite drops `IF NOT EXISTS` and the trailing `;`.
+  The golden test normalises those two things and then compares verbatim, so a column/type/constraint edit fails it.
+- `PRAGMA user_version = 1` (`CURRENT_DURABLE_SCHEMA_VERSION`). `< 1` → set to 1; `> 1` → warn and leave durable
+  tables alone (a newer build owns them). Future durable migrations go sequentially in `ensure_durable_schema` with
+  `ALTER TABLE` / temp-table copy-and-rename — never `DROP`.
+
+### Cache drift (`EnsureReplaceableTable`)
+
+`PRAGMA table_info(table)` → set of lowercased column names. Empty set (missing table) → create. Set ≠ expected set
+→ `DROP TABLE IF EXISTS` then create. It is a **set** comparison, so reordering is not drift but adding, removing or
+renaming a column is. Durable tables only ever get `CREATE TABLE IF NOT EXISTS`, so an extra column on `playlists`
+(e.g. `ALTER TABLE playlists ADD COLUMN notes TEXT`) is preserved — asserted for both `user_version` 0 and 2.
+
+### Corruption recovery (`recovery.rs`)
+
+- Triggered **only** by `ErrorCode::DatabaseCorrupt` (11) or `ErrorCode::NotADatabase` (26), and the check wraps the
+  whole schema pass, not just the open: a truncated header can open fine and fail on the first `CREATE`. Every other
+  failure (busy, read-only, disk full) propagates and leaves the file untouched — `SchemaError` separates
+  `Corrupt` from `Other` for exactly this reason.
+- **Salvage** (`try_salvage_playlists`): read-only connection, no busy timeout. Playlists: skip NULL/non-text/blank
+  ids, keep the first duplicate, blank `display_name` → id, `last_updated` read as UTC ticks with out-of-range or
+  wrong-typed values replaced by "now". Only if ≥ 1 playlist survived are `playlist_items` read: skip NULL/blank/
+  unknown `playlist_id`, `sort_order`/row id default `i64::MAX`, sorted by `sort_order` then row id. A failed query
+  keeps the rows read so far (the C# `while (reader.Read())` with the catch outside). One damaged row never aborts
+  the salvage.
+- **Quarantine**: `screenbox.db` → `screenbox.db.corrupt` (overwrite); if that rename fails,
+  `screenbox.db.corrupt.<utc ticks>` without overwrite. If **both** fail the original file is left in place and the
+  error propagates — the corrupt bytes are never deleted. `-wal`/`-shm` are then removed; a failure there is logged
+  only.
+- **Rebuild**: a brand-new file with all six tables created directly (no drift drop), `user_version = 1`, then the
+  salvaged playlists restored (`INSERT OR REPLACE` + items with `sort_order = index`) or the legacy JSON imported
+  when nothing was salvageable. Legacy artifacts are deleted only when the *import* path completed.
+- Platform note: the Windows tests use `FileShare.None` for the transient-lock case and `FileAttributes.ReadOnly`
+  for the backup-fallback case. On Linux an advisory `flock` is not what SQLite waits on and POSIX `rename` replaces
+  a read-only file, so the port holds an `BEGIN EXCLUSIVE` transaction from another connection and blocks the backup
+  path with a directory (or a read-only parent folder) respectively. Both adaptations are documented on the tests.
+
+### Legacy JSON import (`migrate_legacy.rs`)
+
+- Skipped (`Ok(true)`, i.e. cleanup may run) when `playlists` has any row — including one restored from salvage — or
+  when `Playlists/` is missing or holds no `*.json`. This means a database that already has playlists still deletes
+  the legacy folder, matching upstream.
+- Files are matched case-insensitively on `.json` and sorted by name for deterministic order (upstream's
+  `Directory.GetFiles` order is unspecified).
+- Per file: read + `serde_json` deserialize into `PlaylistRecordDto` (PascalCase, enums as name or integer);
+  a read/parse failure or blank `id` sets `has_import_failure` and skips that file. Display name blank → id;
+  `LastUpdated == DateTimeOffset::MIN` → now; blank item paths are skipped but `sort_order` stays the original index
+  (a gap, like upstream's `continue` in an indexed loop).
+- Cleanup deletes `songs.bin`, `videos.bin` and `Playlists/` recursively; missing entries are fine, other errors are
+  logged and swallowed.
+
+### Query semantics (verified against the C#)
+
+- **Cache writes** are whole-snapshot replacements per media type: DELETE that type's `library_folders` rows →
+  `INSERT OR IGNORE` the new ones → DELETE that type's `media_records` → `INSERT OR REPLACE` each record, all in one
+  transaction. Music writes 13 columns (the 7 video columns become NULL), video writes 12 (the music columns become
+  NULL). Two records with the same path in one snapshot: last wins.
+- **Time units:** `date_added` stores `DateAdded.UtcDateTime.Ticks` = `DateTimeOffset::utc_ticks` (offset dropped,
+  instant kept); `last_played` and `last_updated` store `UtcTicks`; `duration_ticks`/`position_ticks` store
+  `TimeSpan::ticks`.
+- **`load_library_cache`** reads the fixed 19-column order, not `SELECT *`. Nullable text → `""`, integers → `0`,
+  `media_type` → `Unknown` for NULL/unknown, `date_added` → `MIN`, duration → `ZERO`. An out-of-range tick count
+  degrades to the default rather than failing the load (the cache is rebuildable).
+- **Playlist load** LEFT JOINs `media_records` on path and orders by `sort_order, id`. A missing record falls back
+  to `Path.GetFileName` (splitting on `/` **and** `\`), or the whole path when the file name is blank. This JOIN's
+  column order differs from the cache read: `bitrate` is after the video text tags.
+- **Recent load** LEFT JOINs only for `SingleMedia` (`re.kind = @singleKind AND mr.path = re.source_id`), orders
+  `last_played DESC`, `LIMIT @max`. A joined record whose title is NULL falls back to the *entry's* title. Upsert
+  deletes `replace_entry_id` only when it is non-empty and differs from the new id, then prunes beyond
+  `max_entries` when that is `> 0` (0 means "do not prune", not "keep none").
+- **Playlist delete** relies on the `ON DELETE CASCADE`, so `PRAGMA foreign_keys=ON` must be set on the connection
+  doing the delete (it is, in `connect`); the test asserts no orphan `playlist_items` remain.
 
 ## 2. Settings contexts & keys (verified from `Screenbox.Core/Contexts/Settings/*.cs`)
 
