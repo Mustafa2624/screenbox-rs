@@ -797,6 +797,63 @@ critical dialogs; `CriticalError` maps Linux conditions to existing upstream key
 text and no new resource keys (the mirrored `.resw` tables are unchanged). `IContentFrame`, `IDialog`,
 `IPropertiesDialog` and `NavigationMetadata` are UI contracts and wait for P7; `StringKey` is in `helpers`.
 
+### Helpers, grouping & gesture math (P2-B5)
+
+The remaining pure helpers from `Screenbox.Core/Helpers/` and `Common/Humanizer.cs`, plus the grouping types that
+P5-B3's page view models build on. Everything here is platform-free and lives in `screenbox-core`:
+
+| Module | Contents |
+|---|---|
+| `helpers/humanizer.rs` | `to_duration(TimeSpan)` / `to_duration_millis(f64)` — `m:ss` under an hour, `h:mm:ss` from one hour, truncated sub-seconds |
+| `helpers/chapter.rs` | `ChapterDescription` (raw libvlc chapter), `ChapterCue` (sanitized), `MAX_SUPPORTED_MILLISECONDS`, `from_vlc_descriptions`, `sanitize`, `sanitize_cues` |
+| `helpers/genre.rs` | `GENRE_DELIMITERS`, `split_genres(Option<&str>)`, `matches_genre(Option<&str>, target)` |
+| `helpers/media_info_ext.rs` | `merge_selective(&target, &source)` (also `MediaInfo::merge_selective`) |
+| `helpers/args.rs` | `tokenize_keep_quotes`, `parse_arguments`, `sanitize_arguments`, `format_arguments` |
+| `helpers/touchpad.rs` | `WHEEL_DELTA = 120`, `GESTURE_TIMEOUT_MS = 300`, `is_touchpad_delta`, `is_touchpad_delta_f64`, `is_touchpad_delta_at`, `reset` |
+| `helpers/grouping.rs` | `ListGrouping<K, V>`, `ObservableGroup<K, V>` (identity equality), `sync_observable_groups` |
+| `helpers/media_grouping.rs` | `OTHER_GROUP_SYMBOL = "…"`, `DIGIT_GROUP_LABEL = "0-9"`, `character_group_labels`, `max_group_label_length`, `character_group_label` |
+| `helpers/system_info.rs` | `DEVICE_FAMILY = "Linux"`, `is_desktop`, `is_xbox`, three Windows API-contract probes (all `false`) |
+
+**Chapter sanitize rules.** Drop chapters with `start < 0` or `start >= natural` (when `natural > 0`); stable-sort
+by start; for each chapter `max_allowed` is the gap to the next chapter, else `natural - start` when `natural > 0`,
+else `None`; a non-positive duration becomes `max_allowed` (or zero), a larger duration is clamped to it; a missing
+title becomes `""`. `from_vlc_descriptions` first drops offsets outside `0..=MAX_SUPPORTED_MILLISECONDS` and treats a
+non-positive/oversized duration as zero. This is upstream's issue-#992 fix, ported case for case.
+
+**Argument grammar** (`helpers/args.rs`, used for `SetOptions` and the global-arguments setting; see also
+`context/playback.md`): `"` toggles quote mode and counts as a token start; whitespace outside quotes splits;
+`keep_quotes` keeps the quote characters (so `sanitize_arguments` output can be parsed again), `parse_arguments`
+drops them; no escape character; unterminated quote runs to end of input. `sanitize_arguments` keeps tokens starting
+with `-` except bare `--`, joins with one space, returns `""` for whitespace-only input. `format_arguments` wraps
+an argument containing whitespace in `"` (an argument containing a literal `"` cannot round-trip — same as
+upstream).
+
+**Touchpad heuristic.** A non-zero delta is granular (touchpad) when `|delta| < 120` or `delta % 120 != 0`; a wheel
+notch is touchpad only when it arrives `< 300 ms` after the last granular delta. State is per-thread. Deviation:
+the clock is injectable (`is_touchpad_delta_at`) so the timeout is testable, and "no previous delta" is `None`
+rather than `0` (upstream's `now - 0 < 300` is true during the first 300 ms of process uptime).
+
+**Grouping.** `ListGrouping<K, V>` is a key + `Vec<V>` (snapshot from `GroupBy`, including empty buckets for the
+alphabet index). `ObservableGroup<K, V>` is a key + `Rc<RefCell<BulkObservableCollection<V>>>`: `Clone` aliases the
+collection and `PartialEq` is `Rc::ptr_eq`, reproducing C# class reference equality so `sync_observable_groups`
+emits the minimal group-list events. `sync_observable_groups` reuses every existing group whose key is in the
+reference, creates fresh groups for new keys, syncs the unified list by identity, then syncs each reused group's
+items. Deviation: duplicate target keys collapse to the first group instead of throwing (`ToDictionary` upstream).
+Upstream's generic `groupFactory` overload is unnecessary because one `ObservableGroup<K, V>` covers the
+`ObservableAlbumGroup`/`ObservableArtistGroup`/`ObservableMediaGroup` types that P5-B3 aliases.
+
+**Alphabet labels (deviation).** Upstream asks WinRT `CharacterGroupings` (CLDR collation, locale-dependent).
+Without ICU the port hard-codes the en-US label set (`0-9`, `A`–`Z`, `…`) and folds ASCII plus a covered subset of
+Latin-1/Latin Extended-A letters to their ASCII base; other scripts and symbols fall into `…`. Replace
+`character_group_labels`/`character_group_label` if ICU collation is ever added.
+
+**Other deviations.** `Humanizer::to_duration` emits a negative sign once (upstream's `TimeSpan.ToString` format
+prepends a second `-`, producing `"--1:30"`). `GenreHelpers.MatchesGenre` compares with Unicode lowercase folding
+rather than `CurrentCultureIgnoreCase` (identical for English tags). `DefaultLogging` is not ported:
+`runtime::diagnostics::init_logging` (P1-B3) already owns logging. `DisplayRequestTracker` is P8 (ScreenSaver
+inhibit), `VlcMediaExtensions` is P4-B3, `RendererWatcher` is P8, and the `Observable*Group` view-model types are
+P5-B3 aliases.
+
 ## 3. Files and tools for this area
 
 - Source graph: `graphify query "<symbol/question>"`, `graphify explain "<symbol>"`, `graphify path "A" "B"` in

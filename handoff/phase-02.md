@@ -8,7 +8,9 @@ Plan: `../plan/phase-02-media-sources-files-metadata.md` · Active handoff: `CUR
 | P2-B2 | FilesService & Linux filesystem integration | DONE | 2026-12-17 |
 | P2-B3 | Metadata probing & thumbnail extraction | DONE | 2026-12-17 |
 | P2-B4 | Playlist thumbnails & subtitle services | DONE | 2026-12-17 |
-| P2-B5 | Helpers, grouping & gesture math | PENDING | — |
+| P2-B5 | Helpers, grouping & gesture math | DONE | 2026-12-17 |
+
+**Phase 2 complete** (2026-12-17): all five batches DONE → Phase 3 promoted.
 
 ---
 
@@ -108,16 +110,31 @@ ISO 639 table.
 
 ## P2-B5 — Helpers, grouping & gesture math
 
-- **Status:** PENDING · **Plan:** ../plan/phase-02-media-sources-files-metadata.md#p2-b5---helpers-grouping--gesture-math
+- **Status:** DONE (2026-12-17) · **Plan:** ../plan/phase-02-media-sources-files-metadata.md#p2-b5---helpers-grouping--gesture-math
 
-### What is being done
-Port pure helpers (`Humanizer` via i18n keys, `ChapterHelper`, `GenreHelpers`, `MediaInfoExtensions`, `LanguageHelper`,
-`VlcArgumentHelper`, `TouchpadHelper`, `SystemInformation`, grouping/sort structures).
+### What was done
+Ported the remaining pure helpers into `screenbox-core::helpers`: `humanizer` (duration formatting), `chapter`
+(`ChapterCue`/`ChapterDescription`, `from_vlc_descriptions`, `sanitize`), `genre` (`split_genres`,
+`matches_genre`), `media_info_ext` (`merge_selective`, also on `MediaInfo`), `args` (`VlcArgumentHelper` tokenizer),
+`touchpad` (wheel-vs-precision-touchpad heuristic with an injectable clock), `grouping` (`ListGrouping`,
+`ObservableGroup`, `sync_observable_groups`), `media_grouping` (alphabet jump-list labels) and `system_info`
+(device family + Windows contract probes). 70 new tests covering all 11 `ChapterHelperTests`, 5 `GenreHelpersTests`,
+2 `MediaInfoExtensionsTests`, 6 `TouchpadHelperTests`, 5 `VlcArgumentHelperTests` and the upstream
+`SyncObservableGroups` event-shape case. Details in `context/batch-log.md` P2-B5,
+`context/architecture.md` § "Helpers, grouping & gesture math (P2-B5)" and `context/playback.md` §1b.
 
-### How it is being done
-Planned tasks T2.5.1–T2.5.3, porting six helper test classes and `VlcArgumentHelper` round-trip fuzz; exact sort
-comparers audited from `MediaGroupingHelpers`/VMs.
+### Deviations from the plan
+- `Humanizer` does not go through `screenbox-i18n` plural strings: upstream's format is a fixed `m:ss`/`h:mm:ss`
+  formatter, not localized text, so it is a pure function. A negative duration gets one `-` (upstream doubles it).
+- `MediaGroupingHelpers` approximates WinRT `CharacterGroupings` (CLDR) with a hard-coded en-US label set plus a
+  hand-written Latin fold; no ICU dependency.
+- `TouchpadHelper` takes an injectable clock so the 300 ms timeout is testable; "no previous delta" is `None`.
+- `GenreHelpers` folds case with Unicode lowercase rather than `CurrentCultureIgnoreCase`.
+- `DefaultLogging` is not ported (P1-B3 `runtime::diagnostics::init_logging` owns logging); `DisplayRequestTracker`
+  and `RendererWatcher` are P8, `VlcMediaExtensions` is P4-B3, `Observable*Group` view-model types are P5-B3 aliases.
+- `sync_observable_groups` collapses duplicate target keys instead of throwing (`ToDictionary` upstream); the
+  generic `groupFactory` overload is unnecessary with one `ObservableGroup<K, V>`.
 
 ### What should be done next
-After P1-B1 (grouping may also need P1-B2): port helpers + tests, verify argument round-trip fuzz and touchpad vectors;
-Phase 2 complete → promote P3-B1.
+Phase 2 is complete → P3-B1 (SQLite database layer) is active. P5-B3 reuses `helpers::grouping` and
+`helpers::media_grouping`; P4-B3/B4 reuse `helpers::chapter` and `helpers::args`; P4-B5/P7 reuse `helpers::touchpad`.

@@ -4,7 +4,7 @@ Plan: `../plan/phase-03-persistence-settings-search.md` · Active handoff: `CURR
 
 | Batch | Name | Status | Completed |
 |---|---|---|---|
-| P3-B1 | SQLite database layer & recovery | PENDING | — |
+| P3-B1 | SQLite database layer & recovery | IN_PROGRESS | — |
 | P3-B2 | DTOs & library cache queries | PENDING | — |
 | P3-B3 | Settings storage & contexts | PENDING | — |
 | P3-B4 | Playlists, recent & playback progress services | PENDING | — |

@@ -36,7 +36,8 @@
 //! resulting event count and indices because a virtualised list re-renders from them; a "simpler" implementation
 //! that cleared and re-added would be correct but would defeat the point.
 //!
-//! `SyncObservableGroups` depends on the grouping types that arrive in P2-B5 and is deliberately absent.
+//! `SyncObservableGroups` lives with the grouping types it synchronises, in
+//! [`crate::helpers::grouping::sync_observable_groups`].
 
 use std::ops::{Deref, DerefMut};
 

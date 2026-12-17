@@ -14,7 +14,7 @@ Linux path/XDG behavior verified; helper test classes from upstream pass; no Win
 | P2-B2 | FilesService & Linux filesystem integration | P1-B3, P2-B1 | DONE |
 | P2-B3 | Metadata probing & thumbnail extraction | P2-B2 | DONE |
 | P2-B4 | Playlist thumbnails & subtitle services | P2-B3 | DONE |
-| P2-B5 | Helpers, grouping & gesture math | P1-B1 | IN_PROGRESS |
+| P2-B5 | Helpers, grouping & gesture math | P1-B1 | DONE |
 
 ---
 
@@ -241,6 +241,14 @@ Linux path/XDG behavior verified; helper test classes from upstream pass; no Win
 
 ## P2-B5 — Helpers, grouping & gesture math
 
+- **Status:** DONE (2026-12-17)
+- **Completion notes:** `screenbox-core::helpers::{humanizer,chapter,genre,media_info_ext,args,touchpad,grouping,
+  media_grouping,system_info}`; new models `ChapterCue`/`ChapterDescription` and `MediaInfo::merge_selective`. 70 new
+  tests port all 11 `ChapterHelperTests`, 5 `GenreHelpersTests`, 2 `MediaInfoExtensionsTests`, 6 `TouchpadHelperTests`,
+  5 `VlcArgumentHelperTests` and the `SyncObservableGroups` event-shape case, plus a 500-case argument round-trip
+  corpus and touchpad timeout expiry. Deviations: Humanizer emits one sign; alphabet groups approximate CLDR with a
+  hard-coded en-US set (no ICU); touchpad clock injectable; `DefaultLogging` not ported (P1-B3 owns logging). Full
+  evidence in `context/batch-log.md` P2-B5 and `context/architecture.md` § "Helpers, grouping & gesture math (P2-B5)".
 - **Depends on:** P1-B1 (collection grouping structures may also need P1-B2)
 - **Source map:** `Screenbox.Core/Helpers/*` remaining files: `AlbumMediaGroup.cs`, `ChapterHelper.cs`,
   `CollectionExtensions.cs`, `DefaultLogging.cs`, `DisplayRequestTracker.cs`, `GenreHelpers.cs`, `Humanizer.cs`,

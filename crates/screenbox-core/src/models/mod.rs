@@ -17,7 +17,7 @@
 //!
 //! | Module | Types |
 //! |---|---|
-//! | [`media`] | [`MediaInfo`], [`MusicInfo`], [`VideoInfo`], [`MediaMetadata`], [`ChapterInfo`], [`LanguageInfo`] |
+//! | [`media`] | [`MediaInfo`], [`MusicInfo`], [`VideoInfo`], [`MediaMetadata`], [`ChapterInfo`], [`ChapterCue`], [`ChapterDescription`], [`LanguageInfo`] |
 //! | [`library`] | [`MusicLibrary`], [`VideosLibrary`], [`Located`] |
 //! | [`queue`] | [`QueueOrigin`], [`QueueSession`], [`MediaSlot`], [`QueueSlot`], [`ShuffleBackup`], [`PlaybackNavigationResult`], [`SessionId`], [`normalize_location`] |
 //! | [`dto`] | [`RawMediaRecordDto`], [`PlaylistRecordDto`], [`RecentEntryDto`], cache records, [`MediaPlaybackProgress`], [`SqlParameter`] |
@@ -37,7 +37,10 @@ pub use dto::{
     RawMediaRecordDto, RecentEntryDto, SqlParameter, SqlValue, VideoCacheRecordDto,
 };
 pub use library::{Located, MusicLibrary, VideosLibrary};
-pub use media::{ChapterInfo, LanguageInfo, MediaInfo, MediaMetadata, MediaProperties, MusicInfo, VideoInfo};
+pub use media::{
+    ChapterCue, ChapterDescription, ChapterInfo, LanguageInfo, MediaInfo, MediaMetadata, MediaProperties,
+    MusicInfo, VideoInfo,
+};
 pub use misc::{PlaylistThumbnailItem, PositionChangedResult, Renderer, Size};
 pub use queue::{
     MediaSlot, NeighboringFilesQuery, PlaybackNavigationResult, QueueOrigin, QueueSession, QueueSlot,

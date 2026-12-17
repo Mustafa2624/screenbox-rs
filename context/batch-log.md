@@ -1293,3 +1293,135 @@ priority).
   (composition-root wiring deferred with `FilesService`/`FileThumbnailService`).
 - P7: the UI must treat a returned-but-undecodable collage as `Failed` → delete → regenerate, as upstream's view
   model does.
+
+---
+
+## P2-B5 — Helpers, grouping & gesture math
+
+- **Date:** 2026-12-17
+- **Status:** DONE
+- **Plan:** `plan/phase-02-media-sources-files-metadata.md#p2-b5---helpers-grouping--gesture-math`
+- **Source map:** `Screenbox.Core/Common/Humanizer.cs`, `Screenbox.Core/Helpers/{ChapterHelper.cs, GenreHelpers.cs,
+  MediaInfoExtensions.cs, VlcArgumentHelper.cs, TouchpadHelper.cs, ListGrouping.cs, AlbumMediaGroup.cs,
+  ObservableAlbumGroup.cs, ObservableArtistGroup.cs, ObservableMediaGroup.cs, MediaGroupingHelpers.cs,
+  SystemInformation.cs, DefaultLogging.cs}`, tests `Screenbox.Core.Tests/Helpers/{ChapterHelperTests,
+  GenreHelpersTests, MediaInfoExtensionsTests, TouchpadHelperTests, VlcArgumentHelperTests, CollectionExtensionsTests}.cs`.
+  `LanguageHelper` was already done in P2-B4 (`helpers::language`); `DisplayRequestTracker` is P8,
+  `VlcMediaExtensions` is P4-B3, `RendererWatcher` is P8, and `Observable*Group` view-model types are P5-B3 aliases.
+
+### What was done
+
+```
+crates/screenbox-core/src/helpers/humanizer.rs      to_duration(TimeSpan), to_duration_millis(f64)
+crates/screenbox-core/src/helpers/chapter.rs        MAX_SUPPORTED_MILLISECONDS, from_vlc_descriptions,
+                                                    sanitize, sanitize_cues
+crates/screenbox-core/src/helpers/genre.rs          GENRE_DELIMITERS, split_genres, matches_genre
+crates/screenbox-core/src/helpers/media_info_ext.rs merge_selective (plus MediaInfo::merge_selective)
+crates/screenbox-core/src/helpers/args.rs           tokenize_keep_quotes, parse_arguments, sanitize_arguments,
+                                                    format_arguments
+crates/screenbox-core/src/helpers/touchpad.rs       WHEEL_DELTA, GESTURE_TIMEOUT_MS, is_touchpad_delta,
+                                                    is_touchpad_delta_f64, is_touchpad_delta_at, reset
+crates/screenbox-core/src/helpers/grouping.rs       ListGrouping<K,V>, ObservableGroup<K,V>,
+                                                    sync_observable_groups
+crates/screenbox-core/src/helpers/media_grouping.rs OTHER_GROUP_SYMBOL, DIGIT_GROUP_LABEL,
+                                                    character_group_labels, max_group_label_length,
+                                                    character_group_label
+crates/screenbox-core/src/helpers/system_info.rs    DEVICE_FAMILY, is_desktop, is_xbox, three contract probes
+crates/screenbox-core/src/models/media.rs           ChapterCue, ChapterDescription (+ merge_selective)
+```
+
+70 new tests (core lib 221 → 291): 7 Humanizer, 14 ChapterHelper (all 11 upstream cases + VLC conversion, cue
+overload, missing title), 6 GenreHelpers (5 upstream + non-ASCII), 10 VlcArgumentHelper (5 upstream + empty quotes,
+unterminated quote, lone dash, sanitize→parse, 500-case generated round-trip), 8 TouchpadHelper (6 upstream vectors
++ timeout expiry + production clock), 3 MediaInfoExtensions (2 upstream + idempotence), 13 grouping (upstream
+`SyncObservableGroups` event shape + identity, reorder, empty groups, duplicates, `StringKey`, `ObservableCollection`
+target), 7 MediaGroupingHelpers, 3 SystemInformation.
+
+### Upstream facts verified against the source
+
+- **Humanizer format:** `hours != 0 ? "{h}:{mm}:{ss}" : "{m}:{ss}"` with `Math.Abs((long)TotalHours)` and a `-`
+  prefix for negatives; minutes are unpadded under an hour and padded from one hour. Sub-second ticks truncate.
+  Upstream lives in `Screenbox.Core/Common/`, namespace `Screenbox.Core`, not `Helpers/`.
+- **ChapterHelper rules:** filter `StartTime >= 0 && (natural <= 0 || StartTime < natural)`; `OrderBy` is stable;
+  `maxAllowed` = next start − start, else `natural − start` when `natural > 0`, else none; a duration `<= 0` becomes
+  `maxAllowed ?? 0`, a larger one is clamped; `Title ?? ""`. `MaxSupportedMilliseconds = long.MaxValue /
+  TimeSpan.TicksPerMillisecond` (= `i64::MAX / 10_000`); `FromVlcDescriptions` drops offsets outside
+  `0..=MaxSupportedMilliseconds` and maps a non-positive/oversized duration to zero. Issue #992 case: a chapter at
+  01:54:39 in a 56:28 video is filtered out.
+- **GenreHelpers:** delimiters are `,` and `;` only; `SplitGenres` trims and drops empty entries; `MatchesGenre`
+  compares the whole trimmed value when there is no delimiter, otherwise any part; comparison is
+  `CurrentCultureIgnoreCase` (target is not trimmed). Null/whitespace → empty/false.
+- **MediaInfoExtensions.MergeSelective:** target wins per field when populated; "populated" = `MediaType != Unknown`,
+  `Size > 0`, `DateModified != default`, `ArtworkUri != null`, non-empty string, numeric `> 0`, `Duration >
+  TimeSpan.Zero`. Both tag sets merge regardless of the resulting type.
+- **VlcArgumentHelper:** `Tokenize` toggles on `"`, counts a quote as a token start, keeps or drops the quote
+  characters, no escape; `SanitizeArguments` keeps `StartsWith('-') && s != "--"` (a lone `-` survives, contrary to
+  the doc comment); `FormatArguments` quotes any argument with whitespace.
+- **TouchpadHelper:** `WheelDelta = 120`, `GestureTimeoutMs = 300`, `[ThreadStatic]` last timestamp;
+  granular = `|delta| < 120 || delta % 120 != 0`; a multiple of 120 is touchpad only within 300 ms of the last
+  granular delta, and refreshes the timestamp when it is; `double` overload rounds (`Math.Round`).
+- **CollectionExtensions.SyncObservableGroups:** `refDict = reference.ToDictionary(key → items)`,
+  `targetDict = target.ToDictionary(key → group)`, `keysToSync = target keys in refDict`; unified list reuses the
+  target group when the key matches, else `groupFactory(key, items)`; `SyncItems(unified)` on the group list; then
+  `targetDict[key].SyncItems(refDict[key])` for each surviving key. Upstream's `SyncItems` equality is reference
+  equality for these classes.
+- **MediaGroupingHelpers:** `OtherGroupSymbol = "\u2026"`; `CharacterGroupLabels` maps empty CLDR labels to the
+  ellipsis and distincts; `MaxGroupLabelLength` is the longest label; `GetCharacterGroupLabel` returns the ellipsis
+  when the lookup is empty or not in the label set.
+- **SystemInformation:** `DeviceFamily` is `Windows.Desktop` or `Windows.Xbox`; the three capability guards probe
+  `UniversalApiContract` v10/v11 and `StorageLibraryChangeReader.GetLastChangeId`. `DefaultLogging` is a
+  `Microsoft.Extensions.Logging` debug provider initialiser.
+
+### Important verified facts / decisions
+
+- **Humanizer deviation:** a negative duration carries one `-`; upstream's `TimeSpan.ToString` custom format adds a
+  second one (`"--1:30"`). Positive values are identical.
+- **Touchpad deviation:** the clock is injectable (`is_touchpad_delta_at`) so the timeout is testable without
+  sleeping; "no previous delta" is `Option::None` instead of `0`, because upstream's `now - 0 < 300` misclassifies
+  the first wheel notch as touchpad during the first 300 ms of process uptime. `double` uses `round_ties_even`.
+- **Grouping identity:** `ObservableGroup` holds its `BulkObservableCollection` in `Rc<RefCell<…>>`; `Clone` aliases
+  and `PartialEq` is `Rc::ptr_eq`, reproducing C# class reference equality. `sync_observable_groups` takes
+  `&[ListGrouping<K, V>]` (no `IGrouping` trait needed); duplicate target keys collapse to the first group instead
+  of throwing; the upstream `groupFactory` overload is unnecessary — P5-B3 aliases
+  `ObservableGroup<String, AlbumViewModel>` etc.
+- **Alphabet groups deviation:** WinRT `CharacterGroupings` (CLDR, locale-dependent) is approximated by a hard-coded
+  en-US set (`0-9`, `A`–`Z`, `…`) with a hand-written fold for ASCII, Latin-1 Supplement and Latin Extended-A.
+  Other scripts and symbols land in `…`. No ICU dependency was added.
+- **Genre case folding deviation:** Unicode lowercase folding instead of `CurrentCultureIgnoreCase` (identical for
+  English tags; Turkish `i` differs).
+- **`DefaultLogging` not ported:** `runtime::diagnostics::init_logging` (P1-B3) already initialises logging; there is
+  no second initialiser.
+- **`SystemInformation` Linux answers:** `DEVICE_FAMILY = "Linux"`, `is_desktop() = true`, `is_xbox() = false`, all
+  three Windows API-contract probes `false` (callers take their existing fallback path).
+- **`MediaInfo::merge_selective`** is a method on `MediaInfo` delegating to `helpers::media_info_ext::merge_selective`.
+
+### Evidence
+
+| Check | Result |
+|---|---|
+| `cargo test --workspace` | **625 tests** (app 27, core 387: 291 lib + 32 collections + 9 json + 22 media sources + 14 runtime + 19 state/messaging; i18n 14, media 194, doc 3), 0 failures |
+| `cargo test -p screenbox-core` | 291 lib + 96 integration = 387, 0 failed |
+| `cargo clippy --workspace --all-targets --all-features -- -D warnings` | clean |
+| `RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps` | clean |
+| `./scripts/check-deps.sh` | OK (no new dependencies) |
+| `cargo deny check` | advisories/bans/licenses/sources ok |
+| `./scripts/ci.sh` | **CI PASSED** |
+
+All 11 `ChapterHelperTests`, 5 `GenreHelpersTests`, 2 `MediaInfoExtensionsTests`, 6 `TouchpadHelperTests`, 5
+`VlcArgumentHelperTests` and the `SyncObservableGroups_WhenGroupAndItemRemoved_ShouldEmitMinimalEvents` case are
+ported and green, with the `VlcArgumentHelper` round-trip corpus and touchpad timeout expiry added.
+
+### Follow-ups
+
+- P4-B3: `VlcChapterList`/`VlcPlaybackItem` build `ChapterDescription`s from libvlc and call
+  `helpers::chapter::from_vlc_descriptions`; `VlcPlaybackItem` calls `helpers::args::parse_arguments` for per-media
+  options.
+- P4-B4: `PlayerService` calls `helpers::args::sanitize_arguments` on `Values/GlobalArguments` and
+  `parse_arguments` on the result.
+- P4-B5/P7: the player's pointer-wheel handler uses `helpers::touchpad::is_touchpad_delta` to pick the touchpad step.
+- P5-B3: `ObservableAlbumGroup`/`ObservableArtistGroup`/`ObservableMediaGroup` are type aliases over
+  `ObservableGroup<String, _>`; `AlbumsPageViewModel`/`ArtistsPageViewModel`/`SongsPageViewModel` use
+  `character_group_labels`/`character_group_label`/`OTHER_GROUP_SYMBOL` and `sync_observable_groups`; the
+  `AlbumSortOrder`/`SongSortOrder` comparers live in those view models, not in `MediaGroupingHelpers`.
+- P6-B3: accelerator/gesture handling may reuse `helpers::touchpad`.
+- Later: if ICU collation is added, replace `character_group_labels`/`character_group_label`.

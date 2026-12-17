@@ -44,6 +44,28 @@
 **TBD in P4-B1/3/4/6:** exact event attach list; volume/delay/rate unit math; chapter/track id semantics; instance
 args; metadata fields; queue window indices; origin/session semantics; transport-control mapping.
 
+## 1b. Argument parsing rules (P2-B5, verified)
+
+Two free-text settings reach libvlc as a `char**`: the global instance arguments (`Values/GlobalArguments`) and
+per-media options (`SetOptions`). `screenbox-core::helpers::args` is the single tokenizer for both; libvlc itself
+never sees the raw string.
+
+- **Grammar** (upstream `VlcArgumentHelper.Tokenize`): `"` toggles quote mode and counts as the start of a token, so
+  `--opt=""` yields `--opt=` (parse) / `--opt=""` (keep-quotes). Whitespace outside quote mode ends a token;
+  whitespace inside is literal. There is no escape character, and an unterminated quote runs to the end of the
+  input. A literal `"` inside an argument therefore cannot be represented.
+- **`parse_arguments(raw)`** drops the quote characters — this is what is handed to libvlc.
+- **`sanitize_arguments(raw)`** tokenizes with quotes kept, keeps only tokens that start with `-` and are not bare
+  `--` (a lone `-` *is* kept — upstream's code does, despite its doc comment), and joins with one space. It is the
+  settings-field cleaner: pasting a whole command line leaves only the options.
+- **`format_arguments(args)`** wraps any argument containing whitespace in `"`; `parse_arguments(format_arguments(x))
+  == x` for every argument without `"` and without an empty string. An empty argument formats to nothing and
+  disappears on parse.
+- **Touchpad vs mouse wheel** (`helpers::touchpad`, used by the player's pointer-wheel handler in P4-B5/P7): a
+  non-zero delta is granular (touchpad) when `|delta| < 120` or `delta % 120 != 0`; a multiple of 120 is treated as
+  touchpad only if it arrives within 300 ms of the last granular delta on the same thread. `reset()` forgets the
+  gesture. Tests inject the clock through `is_touchpad_delta_at`.
+
 ## 2. Local libvlc runtimes (verified 2026-12-16)
 
 **Two runtimes, two incompatible ABIs.** This is the central playback risk; see ADR-R2 in `context/architecture.md` for the

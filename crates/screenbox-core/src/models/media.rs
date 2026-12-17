@@ -253,6 +253,15 @@ impl MediaInfo {
         }
     }
 
+    /// Merges another metadata value's populated fields into this one, keeping every field this value already has
+    /// (`MediaInfoExtensions.MergeSelective`).
+    ///
+    /// Returns a new value; neither side is modified. See [`crate::helpers::media_info_ext`] for the per-field rule.
+    #[must_use]
+    pub fn merge_selective(&self, source: &Self) -> Self {
+        crate::helpers::media_info_ext::merge_selective(self, source)
+    }
+
     /// The length to show: the music duration when it is positive, else the video duration.
     ///
     /// This is `MediaViewModel.Duration`, which prefers music tags because a file can be indexed as
@@ -308,6 +317,61 @@ impl ChapterInfo {
             start_time,
             duration,
             title,
+        }
+    }
+}
+
+/// A sanitized chapter cue (`Windows.Media.Core.ChapterCue`).
+///
+/// Upstream's type is a WinRT platform class the seek bar and chapter progress bar bind to. The port needs the same
+/// three values and nothing else, so it is a plain struct here; `ChapterHelper` is what produces it, and the UI
+/// (P7) formats `title` and seeks to `start_time`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct ChapterCue {
+    /// Chapter title; empty when the container gave none.
+    pub title: String,
+    /// Offset of the chapter from the start of the media.
+    pub start_time: TimeSpan,
+    /// Chapter length, already clamped to the next chapter or the media's end.
+    pub duration: TimeSpan,
+}
+
+impl ChapterCue {
+    /// Creates a cue.
+    #[must_use]
+    pub fn new(title: impl Into<String>, start_time: TimeSpan, duration: TimeSpan) -> Self {
+        Self {
+            title: title.into(),
+            start_time,
+            duration,
+        }
+    }
+}
+
+/// A raw chapter as libvlc reports it (`LibVLCSharp.Shared.Structures.ChapterDescription`).
+///
+/// `LibVLCSharp`'s struct is engine-specific, so the port keeps the three values it carries and lets
+/// `screenbox-vlc` (P4-B3) fill them in. `ChapterHelper::from_vlc_descriptions` turns these into [`ChapterCue`]s.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct ChapterDescription {
+    /// Chapter offset in milliseconds as libvlc reports it.
+    pub time_offset_ms: i64,
+    /// Chapter length in milliseconds, or `0`/`-1` when the container does not state one.
+    pub duration_ms: i64,
+    /// Chapter name, when the container has one.
+    pub name: Option<String>,
+}
+
+impl ChapterDescription {
+    /// Creates a description.
+    #[must_use]
+    pub fn new(time_offset_ms: i64, duration_ms: i64, name: Option<String>) -> Self {
+        Self {
+            time_offset_ms,
+            duration_ms,
+            name,
         }
     }
 }
