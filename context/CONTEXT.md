@@ -6,10 +6,13 @@ line references, measured numbers, pitfalls). Update it in the same change that 
 
 ## How to use
 
-1. Read this index + `batch-log.md` latest entries + the domain file(s) relevant to the active batch.
+1. Read `current_batch.md` (the active batch's scratchpad: facts, per-file notes, design, read counters), then this
+   index + `batch-log.md` latest entries + the domain file(s) relevant to the active batch.
 2. Facts are cited as `source path:line` (upstream root `/home/zain/Projects/screenbox`) or workspace path.
 3. When a fact changes (e.g., a decision finalized from provisional → final), update the domain file and note the batch
    in `batch-log.md`.
+4. Working facts for the *current* batch belong in `current_batch.md`, not here — this directory holds only facts that
+   outlive their batch. `current_batch.md` is cleared at batch completion.
 
 ## Domain files
 

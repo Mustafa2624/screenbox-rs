@@ -197,9 +197,10 @@ leave RSS flat (numbers in `context/batch-log.md`).
 - **Async is folded into plain values.** `wait_for_parsed(timeout, token) -> bool` and
   `expand_sub_items(timeout, token) -> Vec<ExpandedMediaItem>` are synchronous (the core has no runtime); timeout and
   cancellation return `false`/empty, which lands in the callers' existing "parsing failed" path.
-- **Units are upstream's:** `TimeSpan` for times, `0.0..=1.0` for `volume`/`buffering_progress`, `double` seconds for
-  `audio_delay`/`subtitle_delay`, multiplier for `playback_rate`. libvlc's percent and µs conversions stay in
-  `screenbox-vlc` (P4-B3).
+- **Units are upstream's, except the two delays:** `TimeSpan` for times, `0.0..=1.0` for `volume`/`buffering_progress`,
+  multiplier for `playback_rate`. `audio_delay`/`subtitle_delay` are **milliseconds**, not upstream's seconds —
+  milliseconds are the resolution libvlc stores, so a set/get round trip cannot drift (§2c). libvlc's percent and µs
+  conversions stay in `screenbox-vlc`.
 - **`audio_device()` returns `None`, always.** `VlcMediaPlayer.cs:203` is `get => null; // TODO: Implement AudioDevice
   getter`; the port keeps the behaviour instead of inventing a value. The setter follows
   `value?.Id ?? OutputDevice`, returns early when both are missing, then `SetOutputDevice(id)`.
@@ -270,6 +271,84 @@ unless the token was cancelled; `Cancelled` → nothing; (3) reply in hand but t
 `TryDismiss`'s `try/catch` disappears: Rust callbacks return `()`, so the dismiss callback is called directly.
 `DisplayProgress`/`UpdateProgress` are intentional no-ops upstream and are not ported. `Attach(LibVLC)` is P4-B3.
 
+### 2c. libvlc implementation of the contracts (P4-B3, verified 2026-12-18)
+
+`screenbox-vlc::player` is the engine side. Every engine-neutral trait from §2b now has a libvlc implementation, and
+`handle.rs` gained the wrappers they need (chapter/title descriptions, media and player track lists, audio output
+devices, dialog callbacks). No libvlc type leaves the crate.
+
+| Module | Content |
+|---|---|
+| `player::vlc_player` | `VlcMediaPlayer` (`MediaPlayer`), the `PlayerEvent` → `MediaPlayerEvent` bridge, item handlers |
+| `player::item` | `VlcPlaybackItem` (`PlaybackItem`), `from_any`, `refresh_tracks`, `expand_sub_items` |
+| `player::tracks` | `audio_tracks`/`video_tracks`/`subtitle_tracks` mappers, `VlcSubtitleTrackList` |
+| `player::chapters` | `ChapterList`, `load_into`, ms/µs normalisation |
+| `player::dialogs` | `DialogRequest`, `DialogResponder`, `DialogSink`, `DialogRegistration` |
+| `player::vlc_media` | `file_mrl`, `is_parsed`, parse/poll helpers |
+
+**Event mapping (`PlayerEvent` → `MediaPlayerEvent`).** State transitions are collapsed: libvlc's `Stopped` and
+`EndReached` both become `MediaPlaybackState::None` (the five-member enum has no `Stopped`), `Opening` maps straight
+across, `Buffering` is the 0–1 progress the handle already normalises, and `EncounteredError` raises `MediaFailed`.
+`TimeChanged` drives `PositionChanged`, `LengthChanged` drives `NaturalDurationChanged`, `SeekableChanged`/`PausableChanged`
+drive `CanSeekChanged`, `ChapterChanged` re-reads the chapter cue from the loaded list, and `EsAdded`/`EsSelected` are
+consumed by the item (subtitle id rewrite, selection) rather than re-emitted. `MediaEnded` is raised once per natural
+end and the replay path spawns a thread instead of calling `stop`/`play` from the callback (ADR-0003).
+
+**Track ids are strings.** 3.x ids are `int`; 4.x ids are opaque (`"video/1"`, `"audio/2"`, `"spu/4"`). Everything that
+carries an id — `PlayerEvent::{EsAdded,EsDeleted,EsSelected}.id`, `SubtitleTrackList::notify_track_added`,
+`VlcSubtitleTrackList::{select_vlc_spu,delay_spu}`, `handle::MediaPlayer::{set_audio_track,set_video_track,set_spu}` —
+takes `&str`/`String`, and `parse_v3_track_id` converts to `i32` on the 3.x path only (`-1` for "off"/unparseable).
+
+**4.x callback table.** 4.x has no event manager: `MediaPlayerCbsV4` is installed at construction and must cover
+everything the shared event table exposes. Beyond the 3.x-shaped callbacks, the bridge wires
+`on_capabilities_changed` (bitmask: `seek 0x01`, `pause 0x02`, `change_rate 0x04`, `rewind 0x08`; re-emitted as
+`SeekableChanged`/`PausableChanged` so both backends look alike), `on_track_list_changed` (`added 0`/`removed 1`/
+`updated 2`; `updated` ignored), `on_track_selection_changed` (NULL selection → `"-1"`) and
+`on_chapter_selection_changed`. Omitting them leaves 4.x silently event-blind — no `ChapterChanged`, no `ESAdded` for
+an external subtitle.
+
+**Teardown must wait for 4.x's asynchronous stop.** `libvlc_media_player_stop_async` only schedules the stop; libvlc's
+header says to wait for the `libvlc_Stopped` state before assuming the input and decoder threads are gone. Releasing
+the player earlier tears libvlc's own decoder threads down underneath themselves — an intermittent `SIGSEGV` in
+`vlc_mutex_lock` inside `libfaad`/`libsoxr`, after the caller's work had already finished. `handle::MediaPlayer::wait_for_stopped`
+polls for up to 5 s (no-op on 3.x, whose stop is synchronous) and `close`/`set_playback_item(None)` call it.
+
+**Never echo an engine selection back.** `EsSelected` updates a track list, whose selection listener calls back into
+libvlc — on libvlc's own callback thread. `VlcMediaPlayer` records the index libvlc just reported (`Mutex<Option<i32>>`,
+cleared by an RAII guard) and the subtitle listener skips exactly that index. Storing the index rather than a flag means
+a user selection racing the callback still reaches libvlc.
+
+**Delay units are milliseconds.** `µs/1000.0` out, `ms * 1000.0` in, `EPSILON = 0.0001` so a no-op set raises nothing.
+Upstream's `double` properties are seconds; milliseconds are the resolution libvlc stores, so a round trip cannot drift.
+
+**Chapters.** `ChapterList` keeps a `Mutex<&'static [ChapterCue]>` and each load leaks one `Box<[ChapterCue]>` before
+swapping the pointer, because the committed core trait returns `&[ChapterCue]` and a slice cannot come out of a lock.
+The leak is bounded (a handful of loads per item) and documented at the site. Times are normalised to milliseconds via
+`Backend::time_unit()` (3.x descriptions are ms, 4.x µs) and converted with `helpers::chapter::from_vlc_descriptions`.
+
+**Dialogs are non-blocking by construction.** The C callback builds an owned, `Send` `DialogRequest` and hands it to a
+`DialogSink`, then returns; the sink's thread runs the core `handle_login_async`/`handle_question_async` (§2b) and
+replies through `DialogResponder`, which posts `post_login`/`post_action`/`dismiss` and is idempotent via `AtomicBool`.
+`DialogRegistration` owns the callback struct and unregisters on drop. `DisplayProgress`/`UpdateProgress` stay no-ops.
+The app's sink (a UI-thread marshal) is P7; the tests use an inline sink.
+
+**Runtime differences recorded so they are not mistaken for port bugs** (both runtimes verified 2026-12-18):
+
+| Behaviour | 3.0.24 | 4.0.0-dev |
+|---|---|---|
+| matroska demuxer | absent (plays via `libavformat`) | present |
+| chapter names | `psz_name` is `None` | `" Chapter One"` (leading space kept) |
+| `next_chapter` on the mkv | seeks then drops to `Stopped` | works |
+| `--aout=dummy` | volume stays 0; `set_volume`/`set_muted` swallowed | volume `-1` |
+| `SeekableChanged` | never delivered for the fixture | capability bit, not the event |
+| external subtitle via `add_subtitle` | `ESAdded` arrives, id rewritten from `"-1"` | no `ESAdded`; stays pending |
+| audio labels | `["eng (English)", "fra"]` | `["English stereo (English)", "French stereo (fra)"]` |
+| video track id | `"0"` | `"video/1"` |
+| subtitle selection after load | `-1` | `0` |
+
+The core language table maps `fre`→French and `spa`→"Spanish; Castilian" but **not** `fra`, matching the .NET culture
+table upstream uses, so a `fra` track keeps the raw tag in its label.
+
 ### Output bridge candidates (decision benchmark in P4-B5, ADR-R2b)
 
 - (a) `libvlc_video_set_callbacks` + `set_format_callbacks` (`vmem`) writing into a reusable 3-slot GPU-upload ring
@@ -311,8 +390,9 @@ unless the token was cancelled; `Cancelled` → nothing; (3) reply in hand but t
 - [x] P4-B1: exact 3.x symbol list vs 4.x availability; loader diagnostics. — **done**: §2a, 127/115 symbols, typed
   `LoadError`, `libvlccore` preload, `VLC_PLUGIN_PATH` output, event bridge with µs normalisation and 0–1 buffering.
 - [x] P4-B2: trait shape, event delivery, buffer window rule, dialog decision table. — **done**: §2b.
-- [ ] P4-B3: event mapping table (`PlayerEvent` → `MediaPlayerEvent`), volume (0–200%), delay/rate units,
-  track/chapter IDs, dialog protocol attach half.
+- [x] P4-B3: event mapping table (`PlayerEvent` → `MediaPlayerEvent`), volume (0–200%), delay/rate units,
+  track/chapter IDs, dialog protocol attach half. — **done**: §2c (delays are **milliseconds**; track ids are
+  strings; 4.x needs capabilities/track/chapter callbacks; teardown waits for the async stop).
 - [ ] P4-B4: LibVLC instance args; audio device API behavior on PipeWire/Pulse; renderer discoverer modules list; the
   libvlc log callback deferred from P4-B1.
 - [ ] P4-B5: chosen output bridge + measured numbers; inhibitor API details.

@@ -216,6 +216,12 @@ Player · `mpv` · GTK4 4.24, SDL2 2.32, Qt6 present. Missing: `xdotool`, `ydoto
 
 ## 8. Handoff & context protocol (schemas in `handoff/PROTOCOL.md`)
 
+- **Batch scratchpad** — `current_batch.md` (repo root) is the live working file for the active batch, with four
+  fixed sections: **i. Total Information**, **ii. Information about specific file**, **iii. Design/Approach**,
+  **iv. Read counter**. Facts and decisions are written there as they are learned; every file read increments its
+  counter, and a counter of **2 or more forbids re-reading** the file (use the notes; ask the user for permission if a
+  third read is truly needed). The file is cleared at batch completion. This exists because long batches compress
+  their own context and the agent otherwise re-reads the same files and re-derives the same design instead of coding.
 - **Handoff files** answer **what is being done, how it is being done, what should be done next**.
   `handoff/CURRENT.md` is the single live handoff for the active batch; each `handoff/phase-XX.md` keeps the
   per-phase ledger and completed-batch summary. Overwrite `CURRENT.md` at every handoff; never leave it stale.
@@ -244,12 +250,17 @@ Player · `mpv` · GTK4 4.24, SDL2 2.32, Qt6 present. Missing: `xdotool`, `ydoto
 
 ## 10. Execution protocol (per batch)
 
-1. Read `handoff/CURRENT.md`, `context/CONTEXT.md`, and the batch in `plan/phase-XX-*.md`.
-2. Mark batch `IN_PROGRESS` in `BATCH_INDEX.md`; update `handoff/CURRENT.md`.
-3. Implement in dependency order given by the batch Tasks; reference upstream files with graphify when unsure.
-4. Run the batch **Verification Gate** exactly (automated tests + injected-input manual scenarios + measurements).
-5. Append facts to `context/batch-log.md`, promote durable facts to domain context files.
-6. Update `handoff/phase-XX.md`, promote the next batch into `handoff/CURRENT.md`, flip statuses.
-7. Commit with Conventional Commits; never batch-commit across gates.
+1. Read `current_batch.md`, `handoff/CURRENT.md`, `context/CONTEXT.md`, and the batch in `plan/phase-XX-*.md`.
+2. Mark batch `IN_PROGRESS` in `BATCH_INDEX.md`; update `handoff/CURRENT.md`; reset `current_batch.md` to its four
+   empty headings.
+3. **Reconnaissance is one pass, written down as it happens**: every fact goes into `current_batch.md` § i/ii, every
+   design decision into § iii, and every file read increments § iv. Do not re-read a file whose counter is `>= 2`
+   (ask the user for permission if it is unavoidable).
+4. Implement in dependency order given by the batch Tasks; reference upstream files with graphify when unsure.
+5. Run the batch **Verification Gate** exactly (automated tests + injected-input manual scenarios + measurements).
+6. Append facts to `context/batch-log.md`, promote durable facts to domain context files.
+7. Update `handoff/phase-XX.md`, promote the next batch into `handoff/CURRENT.md`, flip statuses, and clear
+   `current_batch.md` back to its headings.
+8. Commit with Conventional Commits; never batch-commit across gates.
 
 A batch may be split into smaller PRs if needed, but its gate is required before any dependent batch starts.

@@ -445,11 +445,13 @@ pub trait SubtitleTrackList: Send + Sync + 'static {
     /// `select` is true.
     fn add_external_subtitle(&self, file: &MediaFile, select: bool);
 
-    /// Records that libvlc assigned `track_id` to the selected pending track (`NotifyTrackAdded`).
+    /// Records that the engine assigned `track_id` to the selected pending track (`NotifyTrackAdded`).
     ///
     /// Upstream calls this when libvlc reports the SPU id for a subtitle the app added: the selected track still
     /// has the placeholder `"-1"` id, so it is rewritten in place.
-    fn notify_track_added(&self, track_id: i32);
+    ///
+    /// The id is text because libvlc 4.x ids are opaque strings (`"spu/4"`); 3.x's are decimal.
+    fn notify_track_added(&self, track_id: &str);
 
     /// The pending external subtitles, in the order they were added.
     fn pending(&self) -> Vec<PendingSubtitle>;
@@ -518,7 +520,7 @@ impl SubtitleTrackList for DefaultSubtitleTrackList {
         }
     }
 
-    fn notify_track_added(&self, track_id: i32) {
+    fn notify_track_added(&self, track_id: &str) {
         let selected = self.tracks.selected_index();
         let Some(index) = usize::try_from(selected).ok() else {
             return;
@@ -532,7 +534,7 @@ impl SubtitleTrackList for DefaultSubtitleTrackList {
         }
         let mut tracks = self.tracks.to_vec();
         if let Some(track) = tracks.get_mut(index) {
-            track.track.id = track_id.to_string();
+            track.track.id = track_id.to_owned();
             self.tracks.replace_tracks(tracks);
         }
     }
@@ -664,7 +666,7 @@ mod tests {
         list.add_external_subtitle(&MediaFile::new("/media/a.srt"), false);
         list.add_external_subtitle(&MediaFile::new("/media/b.srt"), true);
 
-        list.notify_track_added(7);
+        list.notify_track_added("7");
         assert_eq!(list.tracks().get(1).unwrap().track.id, "7");
         assert_eq!(
             list.tracks().get(0).unwrap().track.id,
@@ -673,7 +675,7 @@ mod tests {
         );
 
         // A second notification does not rewrite an id that is already real.
-        list.notify_track_added(9);
+        list.notify_track_added("9");
         assert_eq!(list.tracks().get(1).unwrap().track.id, "7");
     }
 

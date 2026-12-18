@@ -96,6 +96,18 @@ impl TimeUnit {
             Some(self.to_micros(value))
         }
     }
+
+    /// Convert a raw libvlc time into milliseconds, rounding towards zero.
+    ///
+    /// The port keeps chapter and title descriptions in milliseconds (upstream's
+    /// `ChapterDescription.TimeOffset`/`Duration` unit), so 4.x microseconds are divided here once.
+    #[must_use]
+    pub const fn to_millis(self, value: i64) -> i64 {
+        match self {
+            Self::Milliseconds => value,
+            Self::Microseconds => value / 1_000,
+        }
+    }
 }
 
 /// Errors produced while resolving a libvlc runtime or one of its symbol tables.

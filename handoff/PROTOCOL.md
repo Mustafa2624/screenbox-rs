@@ -8,6 +8,7 @@ DONE until its handoff and context updates are written.
 
 | File | Role |
 |---|---|
+| `current_batch.md` | **Live scratchpad for the active batch** (repo root). Four sections — Total Information / Information about specific file / Design-Approach / Read counter. Written *before and during* the work, cleared on batch completion. See "current_batch.md rule" below. |
 | `handoff/CURRENT.md` | **Single live handoff for the active batch.** Overwritten every time a batch completes or is blocked. |
 | `handoff/phase-00.md` … `handoff/phase-10.md` | Per-phase ledger: status of each batch in that phase, key decisions/evidence, and condensed handoff entries for completed batches. |
 | `handoff/PROTOCOL.md` | This schema and update procedure. |
@@ -47,26 +48,63 @@ Every `CURRENT.md` and every batch section in a phase ledger MUST answer these t
 <next batch + first actions, or if active: immediate next steps>
 ```
 
+## current_batch.md rule (mandatory working file)
+
+`current_batch.md` at the repo root is the batch's external memory. It exists because a long batch compresses its own
+context: facts and decisions that were already established get forgotten, and the agent re-reads the same files and
+re-derives the same design instead of writing code.
+
+Four fixed sections:
+
+| Section | Contents |
+|---|---|
+| **i. Total Information** | Verified batch-level facts: contracts, units, invariants, environment paths, gate commands, with `path:line` refs. |
+| **ii. Information about specific file** | Per-file facts already extracted (keyed by path, with line refs) — the substitute for re-opening the file. |
+| **iii. Design/Approach** | Every approach/decision designed for this batch, written *before* coding, updated when a decision changes. |
+| **iv. Read counter** | One line per file read: `path — count`. |
+
+Rules, applied mechanically:
+
+1. **Every valid fact** collected that will be used in the batch goes into i or ii immediately.
+2. **Every approach/design decision** goes into iii immediately (not kept in memory).
+3. **Every file read** increments its counter in iv.
+4. **Before reading any file, check iv.** If the counter is **>= 2**, do not read it again — use i–iii. If a third
+   read is genuinely unavoidable, **ask the user for permission** and say what is missing from i–iii.
+5. Important/specific information goes into its respective section, with source refs, not into the conversation.
+6. **On batch completion the file is cleared**: all four sections emptied, headings kept, ready for the next batch.
+   (The durable record lives in `context/batch-log.md` and the domain context files, as below.)
+
+Consequences for how work proceeds: the plan section + `handoff/CURRENT.md` + `current_batch.md` are the complete
+spec. Reconnaissance is one pass, written down as it happens; after that, the compiler and tests are the source of
+truth, and any remaining question is resolved as an explicit decision in iii and in the module doc comment that owns
+it.
+
 ## Anti-thought-loop rule
 
-Reading is not progress. If the same file, symbol or doc has been consulted twice for the same question, or the
-current batch has spent more than two tool calls on reconnaissance without writing code, stop:
+Reading is not progress. If the same file, symbol or doc has been consulted twice for the same question (see the read
+counter in `current_batch.md`), or the current batch has spent more than two tool calls on reconnaissance without
+writing code, stop:
 
-1. **Stop reading.** Treat `handoff/CURRENT.md` plus the batch's plan section as the complete spec. If they disagree
-   with the source, the handoff wins for scope and the source wins for behaviour — pick one, note it in the batch log.
-2. **Resolve open questions with an explicit decision**, written into the module doc comment that owns it (e.g. "the
-   trait stays dyn-compatible; thread affinity is documented, not encoded in `Send + Sync`"), rather than re-reading
-   to look for an answer that is not there.
+1. **Stop reading.** Treat `handoff/CURRENT.md` plus the batch's plan section plus `current_batch.md` as the complete
+   spec. If they disagree with the source, the handoff wins for scope and the source wins for behaviour — pick one,
+   note it in the batch log.
+2. **Resolve open questions with an explicit decision**, written into `current_batch.md` § iii and into the module doc
+   comment that owns it (e.g. "the trait stays dyn-compatible; thread affinity is documented, not encoded in
+   `Send + Sync`"), rather than re-reading to look for an answer that is not there.
 3. **Write code in dependency order** (leaf types → traits → services → doubles → tests), compiling as you go.
 4. **Use the compiler and tests as the source of truth** from the first error onward. Do not return to the C# tree
    until a test fails for a behavioural reason, and then read only the file that test covers.
+5. **Never restart the design.** If a design exists in `current_batch.md` § iii, implement it. Revising it requires a
+   stated reason (a compile/test failure, or new information) written next to the old decision.
 
 ## Update rules
 
 1. **Start of batch** — set batch `IN_PROGRESS` in `BATCH_INDEX.md` and the phase ledger; rewrite
-   `handoff/CURRENT.md` using the template above for that batch.
+   `handoff/CURRENT.md` using the template above for that batch; **clear `current_batch.md` to its four empty
+   headings** and start filling i/iii as reconnaissance happens.
 2. **During a batch** — keep `CURRENT.md` truthful if work pauses mid-batch (record which tasks/steps are done and
-   the immediate next step). Never leave a stale "next" instruction.
+   the immediate next step). Never leave a stale "next" instruction. Keep `current_batch.md` current: facts in i/ii,
+   decisions in iii, read counters in iv, written as they are learned rather than after the fact.
 3. **End of batch** — only after the batch Verification Gate passes:
    - append a structured entry to `context/batch-log.md` (ID, date, plan link, facts with source refs, evidence
      commands/results, artifacts, follow-ups);
@@ -76,6 +114,8 @@ current batch has spent more than two tool calls on reconnaissance without writi
    - write the completed batch's What/How/Next summary into `handoff/phase-XX.md`;
    - overwrite `handoff/CURRENT.md` with the next batch's handoff (What/How/Next), including a reminder of the
      next batch's dependencies and gate;
+   - **clear `current_batch.md`** (sections i–iv emptied, headings kept) so the next batch starts from a clean
+     scratchpad;
    - flip statuses in `BATCH_INDEX.md` and the phase plan header table.
 4. **Blocked** — mark `BLOCKED` in index + ledger + `CURRENT.md`; state the exact blocker, evidence of attempts,
    what was tried, and what unblocks it (decision needed, missing tool, external dependency). Do not silently
@@ -94,9 +134,13 @@ current batch has spent more than two tool calls on reconnaissance without writi
 
 ```
 cd ~/Projects/screenbox-rs
+cat current_batch.md               # batch scratchpad: facts, per-file notes, design, read counters
 cat handoff/CURRENT.md
 cat context/CONTEXT.md
 cat plan/phase-<current>.md        # active batch section
 # optional: query source graph
 cd ~/Projects/screenbox && graphify query "<question>"
 ```
+
+Before opening any upstream or workspace file, check its counter in `current_batch.md` § iv. Counter `>= 2` means the
+information is already recorded — read the notes instead of the file.

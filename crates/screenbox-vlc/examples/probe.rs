@@ -254,7 +254,7 @@ fn log_event(event: &PlayerEvent, started: Instant) {
         PlayerEvent::EsAdded { kind, id }
         | PlayerEvent::EsDeleted { kind, id }
         | PlayerEvent::EsSelected { kind, id } => {
-            println!("  {offset:>6.2}s  {event:?}  kind={kind} id={id}");
+            println!("  {offset:>6.2}s  {event:?}  kind={kind} id={id:?}");
         }
         other => println!("  {offset:>6.2}s  {other:?}"),
     }

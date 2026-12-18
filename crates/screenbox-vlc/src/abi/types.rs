@@ -808,6 +808,32 @@ impl MediaPlayerCbsV4 {
 // Enumerations (as plain `c_int` constants — never as Rust enums)
 // ---------------------------------------------------------------------------------------------------------------
 
+/// `libvlc_capability_t` — 4.x's replacement for 3.x's `seekable`/`pausable`/rate events.
+pub mod capability {
+    use core::ffi::c_int;
+
+    /// The player can seek.
+    pub const SEEK: c_int = 0x01;
+    /// The player can pause.
+    pub const PAUSE: c_int = 0x02;
+    /// The player can change its rate.
+    pub const CHANGE_RATE: c_int = 0x04;
+    /// The player can seek backwards.
+    pub const REWIND: c_int = 0x08;
+}
+
+/// `libvlc_list_action_t` — the change a 4.x track/program list callback reports.
+pub mod list_action {
+    use core::ffi::c_int;
+
+    /// An entry was added.
+    pub const ADDED: c_int = 0;
+    /// An entry was removed.
+    pub const REMOVED: c_int = 1;
+    /// An entry was updated in place.
+    pub const UPDATED: c_int = 2;
+}
+
 /// `libvlc_track_type_t` — identical in 3.x and 4.x.
 pub mod track_type {
     use core::ffi::c_int;

@@ -44,7 +44,9 @@ use crate::enums::MediaPlaybackState;
 ///
 /// Units are upstream's: [`position`](Self::position)/[`natural_duration`](Self::natural_duration) are [`TimeSpan`],
 /// [`volume`](Self::volume) and [`buffering_progress`](Self::buffering_progress) are `0.0..=1.0`,
-/// [`playback_rate`](Self::playback_rate) is a multiplier, and the two delays are **seconds** (`double` upstream).
+/// [`playback_rate`](Self::playback_rate) is a multiplier, and the two delays are **milliseconds** — upstream's
+/// `double` properties are in seconds, but a millisecond is the resolution libvlc actually stores, so the port keeps
+/// whole milliseconds and a round trip cannot drift.
 /// The libvlc conversions (percent for volume, microseconds for delays and times) belong to `screenbox-vlc`.
 pub trait MediaPlayer {
     /// Whether playback can be paused right now (`CanPause`).
@@ -107,16 +109,16 @@ pub trait MediaPlayer {
     /// Sets the playback rate (`PlaybackRate = value`).
     fn set_playback_rate(&self, rate: f64);
 
-    /// The audio delay in seconds (`AudioDelay`).
+    /// The audio delay in milliseconds (`AudioDelay`, which is in seconds upstream).
     fn audio_delay(&self) -> f64;
 
-    /// Sets the audio delay in seconds (`AudioDelay = value`).
+    /// Sets the audio delay in milliseconds (`AudioDelay = value`).
     fn set_audio_delay(&self, delay: f64);
 
-    /// The subtitle delay in seconds (`SubtitleDelay`).
+    /// The subtitle delay in milliseconds (`SubtitleDelay`, which is in seconds upstream).
     fn subtitle_delay(&self) -> f64;
 
-    /// Sets the subtitle delay in seconds (`SubtitleDelay = value`).
+    /// Sets the subtitle delay in milliseconds (`SubtitleDelay = value`).
     fn set_subtitle_delay(&self, delay: f64);
 
     /// The normalized crop rectangle (`NormalizedSourceRect`); [`Rect::FULL`] means no crop.

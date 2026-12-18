@@ -32,7 +32,8 @@
 //! # Units
 //!
 //! Times are [`TimeSpan`](crate::time::TimeSpan); volume and buffering progress are `0.0..=1.0`; playback rate is a
-//! multiplier; audio and subtitle delays are **seconds** (`double`), unlike libvlc's microseconds.
+//! multiplier; audio and subtitle delays are **milliseconds** (upstream's `double` properties are in seconds), and
+//! libvlc's microseconds never escape `screenbox-vlc`.
 
 pub mod buffer;
 pub mod dialog;

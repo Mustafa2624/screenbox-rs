@@ -93,9 +93,9 @@ pub enum MediaPlayerEvent {
     PlaybackStateChanged(MediaPlaybackState),
     /// The playback rate changed (`PlaybackRateChanged`), in multiples of normal speed.
     PlaybackRateChanged(f64),
-    /// The audio delay changed (`AudioDelayChanged`), in seconds.
+    /// The audio delay changed (`AudioDelayChanged`), in milliseconds.
     AudioDelayChanged(f64),
-    /// The subtitle delay changed (`SubtitleDelayChanged`), in seconds.
+    /// The subtitle delay changed (`SubtitleDelayChanged`), in milliseconds.
     SubtitleDelayChanged(f64),
 }
 

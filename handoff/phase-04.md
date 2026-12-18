@@ -6,7 +6,7 @@ Plan: `../plan/phase-04-playback-engine.md` · Active handoff: `CURRENT.md`
 |---|---|---|---|
 | P4-B1 | libvlc FFI & safe bindings | DONE | 2026-12-18 |
 | P4-B2 | Engine-neutral contracts & buffer manager | DONE | 2026-12-18 |
-| P4-B3 | VlcMediaPlayer, items, tracks & dialogs | IN_PROGRESS | — |
+| P4-B3 | VlcMediaPlayer, items, tracks & dialogs | DONE | 2026-12-18 |
 | P4-B4 | PlayerService, metadata, renderer discovery & controls | PENDING | — |
 | P4-B5 | Video/audio output bridge & display integration | PENDING | — |
 | P4-B6 | PlayQueueCoordinator, QueueService & PlayQueueContext | PENDING | — |
@@ -71,21 +71,30 @@ the raw `PlayerEvent` stream onto `MediaPlayerEvent`, and calls the dialog helpe
 
 ## P4-B3 — VlcMediaPlayer, items, tracks & dialogs
 
-- **Status:** PENDING · **Plan:** ../plan/phase-04-playback-engine.md#p4-b3---vlcmediaplayer-items-tracks--dialogs
+- **Status:** DONE (2026-12-18) · **Plan:** ../plan/phase-04-playback-engine.md#p4-b3---vlcmediaplayer-items-tracks--dialogs
 
 ### What is being done
 Port `VlcMediaPlayer` (events, state transitions, position/duration, seek/rate/volume/mute/delay clamping, snapshot,
 subtitles, frame stepping, chapters, source rect, audio device), `VlcPlaybackItem`, track lists, chapter list, and
 `VlcDialogHandler` login/question/progress bridge.
 
-### How it is being done
-Planned tasks T4.3.1–T4.3.4. Must encode the no-sync-libvlc-call-from-callback rule (test debug guard) and exact
-volume/delay unit conversions from source. Integration tests with real libvlc on fixtures; stress 1000 seeks / 500
-EndReached replays / 200 queue swaps.
+### How it was done
+Tasks T4.3.1–T4.3.4: `player/{vlc_player,item,tracks,chapters,dialogs,vlc_media}.rs` over `handle.rs`, which gained
+chapter/title descriptions, media and player track lists, audio output devices, dialog callbacks and four missing 4.x
+callbacks (`on_capabilities_changed`, `on_track_list_changed`, `on_track_selection_changed`,
+`on_chapter_selection_changed`). Track ids became strings end to end (3.x numeric, 4.x `"spu/4"`), delays are
+**milliseconds**, and 4.x's asynchronous `stop_async` is awaited in teardown.
+
+### Outcome
+`VlcMediaPlayer` implements `MediaPlayer`, `VlcPlaybackItem` implements `PlaybackItem`, and both VLC 3.0.24 and
+4.0.0-dev pass the gated suite: **21/21 on each** (`--test-threads=1`, 14.9 s / 24.5 s). 31 lib unit tests. Teardown
+crash (1 in 8 runs, a `SIGSEGV` inside `libfaad`/`libsoxr` after an async 4.x stop) is gone: 0/30. `clippy -D warnings`,
+`rustdoc -D warnings`, `check-deps`, `cargo deny` and `./scripts/ci.sh` all pass. Details and the 3.x vs 4.x behaviour
+table are in `context/playback.md` §2c and `context/batch-log.md#p4-b3`.
 
 ### What should be done next
-After P4-B2: implement event mapping + items/tracks/dialogs + real VLC integration tests incl. deadlock guard and leak/
-RSS checks; document mapping tables in `context/playback.md`, promote P4-B4.
+P4-B4: `PlayerService::initialize` (instance arguments incl. `--verbose`), the libvlc log callback deferred from
+P4-B1, `PlaybackMetadataService`, `PlaybackControlService`, and the renderer discoverer.
 
 ---
 
