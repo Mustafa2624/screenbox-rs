@@ -17,7 +17,7 @@ scenarios pass via injected input when shell exists (P4-B6 headless + later E2E)
 
 | Batch | Name | Depends on | Status |
 |---|---|---|---|
-| P4-B1 | libvlc FFI & safe bindings | P0-B2, P0-B4 | PENDING |
+| P4-B1 | libvlc FFI & safe bindings | P0-B2, P0-B4 | IN_PROGRESS |
 | P4-B2 | Engine-neutral contracts & buffer manager | P1-B1, P4-B1 | PENDING |
 | P4-B3 | VlcMediaPlayer, items, tracks & dialogs | P4-B2 | PENDING |
 | P4-B4 | PlayerService, metadata, renderer discovery & controls | P4-B3 | PENDING |

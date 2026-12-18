@@ -18,7 +18,7 @@
 //! | Module | Types |
 //! |---|---|
 //! | [`media`] | [`MediaInfo`], [`MusicInfo`], [`VideoInfo`], [`MediaMetadata`], [`ChapterInfo`], [`ChapterCue`], [`ChapterDescription`], [`LanguageInfo`] |
-//! | [`library`] | [`MusicLibrary`], [`VideosLibrary`], [`Located`] |
+//! | [`library`] | [`MusicLibrary`], [`VideosLibrary`], [`Located`], [`Named`] |
 //! | [`queue`] | [`QueueOrigin`], [`QueueSession`], [`MediaSlot`], [`QueueSlot`], [`ShuffleBackup`], [`PlaybackNavigationResult`], [`SessionId`], [`normalize_location`] |
 //! | [`dto`] | [`RawMediaRecordDto`], [`PlaylistRecordDto`], [`RecentEntryDto`], cache records, [`MediaPlaybackProgress`], [`SqlParameter`] |
 //! | [`search`] | [`SearchResult`], [`SearchSuggestion`], [`SearchSuggestionData`] |
@@ -36,7 +36,7 @@ pub use dto::{
     MediaPlaybackProgress, MediaRecordSource, MusicCacheRecordDto, PlaylistRecordDto, RawCacheLoadResultDto,
     RawMediaRecordDto, RecentEntryDto, SqlParameter, SqlValue, VideoCacheRecordDto,
 };
-pub use library::{Located, MusicLibrary, VideosLibrary};
+pub use library::{Located, MusicLibrary, Named, VideosLibrary};
 pub use media::{
     ChapterCue, ChapterDescription, ChapterInfo, LanguageInfo, MediaInfo, MediaMetadata, MediaProperties,
     MusicInfo, VideoInfo,

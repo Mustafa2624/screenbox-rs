@@ -882,6 +882,37 @@ the import without a seam in this service.
 (what `new Uri(path).AbsoluteUri` yields); everything else is written verbatim. Byte-for-byte UTF-8, no BOM, `\n`
 terminators.
 
+### Local-library search (P3-B5) — phase 3 complete
+
+`SearchService` is stateless: it reads the current `LibraryContext`/`PlaylistsContext` snapshots on every call, so
+there is nothing to subscribe to and no cache to invalidate. The port keeps that shape and puts the algorithm in
+`screenbox-media` (the crate `CORE_REGISTRATIONS` assigns to `ISearchService`) as pure functions, because generic
+entity types cannot be `dyn` and nothing needs a trait object.
+
+| Module | Contents |
+|---|---|
+| `screenbox-core/src/models/library.rs` | `Named` trait (`fn name(&self) -> &str`) next to `Located`; the concrete view models implement it in P5-B3 |
+| `crates/screenbox-media/src/search/mod.rs` | `search_local_library`, `search_library` (snapshot form), `get_suggestions`, `suggestions_for_library`, `Query` (prepared query), `find_ignore_case`, `get_ranking`, `rank_with_query`, `MAX_SUGGESTIONS_PER_CATEGORY = 6`, `MAX_TOTAL_SUGGESTIONS = 10`, `INDEX_WEIGHT_FACTOR = 0.1` |
+| `crates/screenbox-media/tests/search.rs` | 30 tests: matching, char-index ranking, stable ties, all five categories, empty query, no cap, the 6/10 suggestion caps, `None` fallback, space-in-query branch, word-rank formula, category-order tie-break, non-ASCII folding and `Query` reuse |
+| `crates/screenbox-media/examples/search_bench.rs` | 50k-song throughput benchmark (ASCII and non-ASCII), numbers in `context/performance.md` |
+
+**Matching is name-only.** All five categories compare the query against `Name` (`MediaViewModel.Name`,
+`AlbumViewModel.Name`, …) with a case-insensitive substring test, rank by match index and keep library order on
+ties. Tags, paths and composers are not searched. `SearchResult` has **no cap** and no empty-query guard; the
+callers trim first. `GetSuggestions` caps at 6 per category and 10 total, and returns one `None` row carrying the
+trimmed query when nothing matches.
+
+**Two documented deviations.** Case-insensitivity is Unicode lowercase folding, not .NET's culture-aware
+comparison (Turkish dotless `ı`, `ß`/`SS` differ; English is identical) — the same deviation already recorded for
+`LocationIndex` and `helpers::genre`. Album/artist tie order follows `BTreeMap` key order rather than
+`Dictionary.Values` insertion order, which only affects *equal-rank* entries because the sort is stable.
+
+**No index.** A single linear scan meets the 16 ms / 50k-song budget (p95 7.8 ms ASCII, 10.0 ms non-ASCII), so the
+port builds no prebuilt lowercase index. `Query` folds the query once and prefilters non-ASCII names on their first
+character before collecting chars.
+
+**Phase 3 is complete.** P3-B1 through P3-B5 are done; the next batch is P4-B1 (libvlc FFI and safe bindings).
+
 ## 3. Files and tools for this area
 
 - Source graph: `graphify query "<symbol/question>"`, `graphify explain "<symbol>"`, `graphify path "A" "B"` in

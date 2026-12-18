@@ -18,6 +18,17 @@ pub trait Located {
     fn location(&self) -> &str;
 }
 
+/// An entity that has a display name, used by search.
+///
+/// The same inversion as [`Located`]: the concrete view models (`MediaViewModel`, `AlbumViewModel`,
+/// `ArtistViewModel`, `PlaylistViewModel`) implement it in P5-B3, so the search algorithm can live in
+/// `screenbox-media` without depending on the UI types. Search matches only this string — never artist,
+/// album or genre tags and never a path (`SearchService.cs` uses `Name` for all five categories).
+pub trait Named {
+    /// The display name (`MediaViewModel.Name`, `AlbumViewModel.Name`, …).
+    fn name(&self) -> &str;
+}
+
 /// A case-insensitive location index built on first use.
 ///
 /// Upstream builds this lazily under a lock (`Volatile.Read` + `Interlocked.CompareExchange`) and
@@ -377,5 +388,23 @@ mod tests {
         ));
         assert!(library.find_video_by_location("C:\\Videos\\other.mp4").is_none());
         assert!(VideosLibrary::<TestSong>::empty().is_empty());
+    }
+
+    /// A search entity: the `Named` inversion the search service uses (P3-B5).
+    struct NamedItem(&'static str);
+
+    impl Named for NamedItem {
+        fn name(&self) -> &str {
+            self.0
+        }
+    }
+
+    #[test]
+    fn named_is_exported_from_models_and_reads_the_display_name() {
+        // `screenbox-media::search` is generic over this trait, so the re-export is part of the public contract.
+        let item: &dyn Named = &NamedItem("Midnight City");
+        assert_eq!(item.name(), "Midnight City");
+        let reexported: &dyn crate::models::Named = item;
+        assert_eq!(reexported.name(), "Midnight City");
     }
 }

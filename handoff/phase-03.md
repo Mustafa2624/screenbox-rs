@@ -8,7 +8,7 @@ Plan: `../plan/phase-03-persistence-settings-search.md` · Active handoff: `CURR
 | P3-B2 | DTOs & library cache queries | DONE | 2026-12-17 |
 | P3-B3 | Settings storage & contexts | DONE | 2026-12-18 |
 | P3-B4 | Playlists, recent & playback progress services | DONE | 2026-12-18 |
-| P3-B5 | Search service & index | IN_PROGRESS | — |
+| P3-B5 | Search service & index | DONE | 2026-12-18 |
 
 ---
 
@@ -146,15 +146,53 @@ on `MediaViewModel`; P7-B1 constructs the service and registers the suspend hand
 
 ## P3-B5 — Search service & index
 
-- **Status:** IN_PROGRESS · **Plan:** ../plan/phase-03-persistence-settings-search.md#p3-b5---search-service--index
+- **Status:** DONE (2026-12-18) · **Plan:** ../plan/phase-03-persistence-settings-search.md#p3-b5---search-service--index
+- **Phase 3 is complete.**
 
-### What is being done
-Port `SearchService` matching/suggestion semantics over library snapshots + playlists; build optional prebuilt index
-only if needed for 50k-song ≤ 16 ms budget.
+### What was done
+- `screenbox-core/src/models/library.rs`: added the `Named` trait (`fn name(&self) -> &str`) next to `Located` and
+  re-exported it from `models`.
+- `crates/screenbox-media/src/search/mod.rs`: pure functions over borrowed snapshots — `search_local_library`
+  (explicit slices/maps), `search_library` (`MusicLibrary`/`VideosLibrary` shape), `get_suggestions`,
+  `suggestions_for_library`, `find_ignore_case`, `get_ranking`, `rank_with_query`, `Query` (prepared query), and
+  `MAX_SUGGESTIONS_PER_CATEGORY = 6`, `MAX_TOTAL_SUGGESTIONS = 10`, `INDEX_WEIGHT_FACTOR = 0.1`.
+- `crates/screenbox-media/tests/search.rs`: 30 tests. `crates/screenbox-media/examples/search_bench.rs`: 50k-song
+  benchmark. `context/performance.md` new "P3-B5 search" subsection; `context/architecture.md` new
+  "Local-library search (P3-B5) — phase 3 complete" section.
 
-### How it is being done
-Planned tasks T3.5.1–T3.5.3: read `SearchService.cs` fully for normalization/comparison rules, implement, tests for
-unicode/matching/caps/suggestions, 50k synthetic benchmark.
+### Matching semantics (verified against `SearchService.cs`)
+- Only `Name` is searched for all five categories; not artist/album/genre tags and not paths.
+- `search_local_library(query)`: match index (char index) with a stable sort by index, so equal ranks keep library
+  order. **No result cap, no empty-query guard** (`""` matches everything at index 0).
+- `get_suggestions(query)`: blank → `[]`; trim; 6 candidates per category in category order (songs, videos,
+  artists, albums, playlists); rank by `get_ranking`, stable ascending, take 10; no match → one `None` row with the
+  trimmed query and no data.
+- `get_ranking(text, query)`: blank text or query → `-1`; query contains a space or absent → index as `f64`;
+  otherwise `index * 0.1 + average(word index)` over the space-separated words of `text` that contain the query.
+
+### Deviations from the plan
+- **No prebuilt index.** A linear scan meets the budget (p95 7.8 ms ASCII, 10.0 ms non-ASCII at 50k songs).
+- **No trait / no `DefaultSearchService`.** The functions are stateless and generic; `CORE_REGISTRATIONS` is a
+  data-only checklist. `SearchResult<S, A, B, P>` is unchanged; songs and videos share `S`.
+- **`CurrentCultureIgnoreCase` → Unicode lowercase folding** (`ı`, `ß`/`SS` differ; English identical) — the same
+  deviation as `LocationIndex`/`helpers::genre`.
+- **Char index ranking**, not UTF-16 code-unit or byte index: keeps "same starting character ties" true.
+- **Album/artist tie order** is `BTreeMap` key order, not `Dictionary.Values` insertion order; only equal-rank
+  entries can reorder because the sort is stable.
+- **`get_ranking` returns `-1` for an absent query** (upstream's negative `IndexOf`); unreachable from
+  `get_suggestions`.
+- The first non-ASCII implementation folded every name and measured 20.5 ms p50 (over budget); `Query` now folds
+  once and prefilters names on the query's first character → 6.7 ms p50 / 10.0 ms p95.
 
 ### What should be done next
-After P2-B5 + P3-B2: implement + test + bench, record matching semantics in batch log; Phase 3 complete → promote P4-B1.
+None — **phase 3 complete; promote P4-B1** (active in `CURRENT.md`). Follow-ups: P5-B3 implements `Named` on the
+view models and calls the search functions; P7-B6 builds the `AutoSuggestBox` + results page; P7-B1 wires
+`ISearchService` (nothing to construct).
+
+---
+
+## Phase 3 — COMPLETE (2026-12-18)
+
+P3-B1 (SQLite layer & recovery), P3-B2 (DTOs & library cache), P3-B3 (settings storage & contexts), P3-B4
+(playlists/recent/progress services) and P3-B5 (search) are all DONE. Next phase: Phase 4 — playback engine
+(`handoff/phase-04.md`), starting at P4-B1.

@@ -4,7 +4,7 @@ Plan: `../plan/phase-04-playback-engine.md` · Active handoff: `CURRENT.md`
 
 | Batch | Name | Status | Completed |
 |---|---|---|---|
-| P4-B1 | libvlc FFI & safe bindings | PENDING | — |
+| P4-B1 | libvlc FFI & safe bindings | IN_PROGRESS | — |
 | P4-B2 | Engine-neutral contracts & buffer manager | PENDING | — |
 | P4-B3 | VlcMediaPlayer, items, tracks & dialogs | PENDING | — |
 | P4-B4 | PlayerService, metadata, renderer discovery & controls | PENDING | — |

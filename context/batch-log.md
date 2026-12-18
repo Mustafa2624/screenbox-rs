@@ -1812,3 +1812,95 @@ golden diff against the six SQL constants, WAL mode + `wal_checkpoint(TRUNCATE)`
   `M3uPlaylistMediaSource::expand` directly).
 - **P4/P7** owns the position-validity policy in `SeekBarViewModel`: throttle (3 s), minimum duration (1 min),
   near-end removal (> 5 s → `remove_position` unless `> 30 s` and `+10 s < duration`), and both settings gates.
+
+---
+
+## P3-B5 — Search service & index
+
+- **Date:** 2026-12-18
+- **Status:** DONE — **phase 3 complete**
+- **Plan:** `plan/phase-03-persistence-settings-search.md#p3-b5---search-service--index`
+- **Source map:** `Screenbox.Core/Services/{ISearchService.cs, SearchService.cs}`,
+  `Models/{SearchResult.cs, SearchSuggestion.cs}`, `Enums/SearchSuggestionType.cs`,
+  `ViewModels/{MainPageViewModel.cs:177–245, SearchResultPageViewModel.cs:52+}`,
+  `Models/{MusicLibrary.cs, VideosLibrary.cs}`. There is **no** `SearchServiceTests.cs` upstream.
+
+### What was done
+
+- **`screenbox-core/src/models/library.rs`** — added the `Named` trait (`fn name(&self) -> &str`) next to `Located`
+  and re-exported it from `models`. It is the same inversion: the concrete view models implement it in P5-B3, so the
+  algorithm can live outside `screenbox-core` without depending on UI types.
+- **`crates/screenbox-media/src/search/mod.rs`** — the algorithm as pure functions over borrowed snapshots:
+  `search_local_library` (explicit slices/maps), `search_library` (the `MusicLibrary`/`VideosLibrary` shape),
+  `get_suggestions`, `suggestions_for_library`, `find_ignore_case`, `get_ranking`, `rank_with_query`, and the
+  prepared-query type `Query`. Constants `MAX_SUGGESTIONS_PER_CATEGORY = 6`, `MAX_TOTAL_SUGGESTIONS = 10`,
+  `INDEX_WEIGHT_FACTOR = 0.1`.
+- **`crates/screenbox-media/tests/search.rs`** — 30 tests derived from the branches (no upstream names exist).
+- **`crates/screenbox-media/examples/search_bench.rs`** — 50k-song benchmark, ASCII and non-ASCII paths.
+- **Docs:** `context/performance.md` new "P3-B5 search" subsection; `context/architecture.md` new
+  "Local-library search (P3-B5) — phase 3 complete" section.
+
+### Facts established
+
+- **Only `Name` is searched**, for all five categories — not artist/album/genre tags and not paths.
+- **`SearchLocalLibrary` has no result cap and no empty-query guard.** `search_local_library("")` matches every item
+  at index 0; `MainPageViewModel.SubmitSearch` trims and checks length, and the results page does `Take(5)` per
+  section itself.
+- **`GetSuggestions` caps at 6 per category and 10 total**, in category order songs → videos → artists → albums →
+  playlists, ranked by `index * 0.1 + average(word index)`, with a stable sort so equal ranks keep that order. No
+  match produces one `None` row carrying the trimmed query; a blank query produces an empty list.
+- **`GetRanking`'s `index < 0` branch returns `-1`.** Upstream returns `IndexOf`'s `-1`, `-2`, …; the port has no
+  index for absence and returns `-1`. The branch is unreachable from `get_suggestions` because every candidate
+  already matched, so the difference is unobservable.
+- **The query-contains-space branch is exact:** when the query has a space the word-rank average is skipped and the
+  plain match index is the rank.
+- **`SearchSuggestionType` has no `History` member**; `Composer` and `Genre` exist but are never produced by
+  `GetSuggestions`. Already pinned by a P1-B1 test.
+
+### Decisions and deviations
+
+- **No trait, no `DefaultSearchService`.** The functions are stateless and generic; nothing needs `dyn
+  SearchService`, and `CORE_REGISTRATIONS` is a data-only checklist (`validate_core_registrations` checks names and
+  categories, never that a trait exists). Adding a trait would force a non-generic signature and a wrapper.
+- **`SearchResult<S, A, B, P>` kept unchanged.** Songs and videos share `S`, matching upstream's single
+  `MediaViewModel`; `search_library`/`suggestions_for_library` take `MusicLibrary<S, …>` and `VideosLibrary<S>`, so
+  P5-B3 passes both libraries once the entity type is one. A fifth type parameter would have touched a model P1-B1
+  settled.
+- **No prebuilt index.** A linear scan meets the budget (p95 7.8 ms ASCII, 10.0 ms non-ASCII at 50k songs), so
+  there is no `OnceLock` index to build, invalidate on a library refresh or count against RSS. The plan allowed an
+  index only with a measured before/after; the measurement says it is unnecessary.
+- **`Query` folds once and prefilters.** The first implementation folded every name on a non-ASCII query and
+  measured **20.5 ms p50** — over the 16 ms budget. The fix: reject all-ASCII names outright (a non-ASCII query has
+  a non-ASCII char), then require the query's first character in either case spelling to occur in the name before
+  collecting chars. Result: **6.7 ms p50 / 10.0 ms p95**.
+- **ASCII query vs non-ASCII name still uses the byte path.** Sound because a non-ASCII byte cannot equal an ASCII
+  byte, so a match can only start on a char boundary; only the byte offset is converted to a char index.
+- **Case folding is Unicode lowercase, not `CurrentCultureIgnoreCase`.** Turkish dotless `ı` and `ß`/`SS` differ
+  from .NET; English is identical. Same deviation as `LocationIndex` and `helpers::genre`.
+- **Rank index is a char index, not a byte index.** .NET's is a UTF-16 code-unit index; both are monotone over the
+  same prefix, so the *ordering* agrees, and a char index keeps "same starting character ties" true for non-ASCII
+  names, which a byte index would break.
+- **Album/artist tie order is `BTreeMap` key order**, not `Dictionary.Values` insertion order. Stable sort means
+  only equal-rank entries can move. Documented, not "fixed" by switching to `HashMap` to imitate an unspecified
+  order.
+
+### Evidence
+
+| Check | Result |
+|---|---|
+| `cargo test -p screenbox-media --test search` | **30 passed**, 0 failed |
+| `cargo test --workspace` | **784 tests**, 0 failed (was 753) |
+| `cargo clippy --workspace --all-targets --all-features -- -D warnings` | clean |
+| `RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps` | clean |
+| `./scripts/check-deps.sh` | OK (7 crates; media still depends only on core) |
+| `cargo deny check` | advisories/bans/licenses/sources ok |
+| `./scripts/ci.sh` | **CI PASSED** |
+| `cargo run --release -p screenbox-media --example search_bench` | ASCII p50 5.4 ms / p95 7.8 ms; non-ASCII p50 6.7 ms / p95 10.0 ms; peak RSS 12.9 MB |
+
+### Follow-ups
+
+- **P5-B3** implements `Named` on `MediaViewModel`, `AlbumViewModel`, `ArtistViewModel`, `PlaylistViewModel`, and
+  calls `search_library`/`suggestions_for_library` with the context snapshots.
+- **P7-B6** builds the `AutoSuggestBox` + results page: trim/empty check before `search_local_library`, `Take(5)` and
+  `HasMore*` per section, and the `SearchSuggestionData` type switch that replaces upstream's `object?` downcast.
+- **P7-B1** wires `ISearchService` — nothing to construct, since the functions are free.

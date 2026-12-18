@@ -14,7 +14,7 @@ playlists/recent/progress services tests green; search tests + benchmark green.
 | P3-B2 | DTOs & library cache queries | P3-B1 | DONE |
 | P3-B3 | Settings storage & contexts | P1-B2, P3-B1 | DONE |
 | P3-B4 | Playlists, recent & playback progress services | P3-B2 | DONE |
-| P3-B5 | Search service & index | P2-B5, P3-B2 | IN_PROGRESS |
+| P3-B5 | Search service & index | P2-B5, P3-B2 | DONE |
 
 ---
 

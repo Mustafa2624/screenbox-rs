@@ -151,6 +151,36 @@ Interpretation and caveats:
 
 
 
+### P3-B5 search (measured 2026-12-18)
+
+Command: `cargo run --release -p screenbox-media --example search_bench`. The example builds a synthetic 50,000-song
+library plus 2,000 videos, 1,000 artists, 3,000 albums and 500 playlists in memory, with names assembled from a word
+pool and an index suffix so matches scatter across the corpus, then times `search_local_library` and
+`get_suggestions` over nine queries × 200 iterations after a warm-up pass. Times are per query, whole library.
+
+| Path | p50 | p95 | max |
+|---|---|---|---|
+| `search_local_library`, ASCII queries | **5.4–5.6 ms** | **7.5–7.8 ms** | 12.7 ms |
+| `get_suggestions`, ASCII queries | **5.4–5.6 ms** | **7.5–7.8 ms** | 12.2 ms |
+| `search_local_library`, non-ASCII queries over 50k non-ASCII names | **6.7 ms** | **10.0 ms** | 14.4 ms |
+
+Interpretation:
+
+- **Inside the 16 ms budget with no prebuilt index.** The budget is met by a single linear scan, so there is no
+  `OnceLock` index to build, invalidate on a library refresh, or account for in RSS. Peak RSS for the whole
+  benchmark process (corpus included) is **12.9 MB**.
+- **ASCII queries never allocate per name.** `Query` is prepared once per call; the scan compares the query's bytes
+  against each name with `eq_ignore_ascii_case`. A non-ASCII name still uses the byte path for an ASCII query —
+  sound because a non-ASCII byte cannot equal an ASCII byte — and only the resulting byte offset is converted to a
+  char index, which is what the rank needs.
+- **Non-ASCII queries allocate one buffer per *candidate* name, not per name.** The query folds once; all-ASCII
+  names are rejected outright, and the rest are filtered on the first character before a `char` buffer is built.
+  The first version folded every name and measured 20.5 ms p50 — over budget — which is why the prefilter exists.
+- The corpus is a synthetic worst case for the ASCII path: 50k names, all in one list, with no early exit. Real
+  libraries are smaller and the query usually matches fewer names.
+- The em dash and non-ASCII corpus also exercise the documented `CurrentCultureIgnoreCase` → Unicode lowercase
+  deviation; the numbers above are not affected by which pairs fold.
+
 ### P3-B2 library cache load (measured 2026-12-17)
 
 Command: `cargo build --release -p screenbox-db --example cache_bench`, then
