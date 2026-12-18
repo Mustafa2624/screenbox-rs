@@ -5,8 +5,8 @@ Plan: `../plan/phase-04-playback-engine.md` · Active handoff: `CURRENT.md`
 | Batch | Name | Status | Completed |
 |---|---|---|---|
 | P4-B1 | libvlc FFI & safe bindings | DONE | 2026-12-18 |
-| P4-B2 | Engine-neutral contracts & buffer manager | IN_PROGRESS | — |
-| P4-B3 | VlcMediaPlayer, items, tracks & dialogs | PENDING | — |
+| P4-B2 | Engine-neutral contracts & buffer manager | DONE | 2026-12-18 |
+| P4-B3 | VlcMediaPlayer, items, tracks & dialogs | IN_PROGRESS | — |
 | P4-B4 | PlayerService, metadata, renderer discovery & controls | PENDING | — |
 | P4-B5 | Video/audio output bridge & display integration | PENDING | — |
 | P4-B6 | PlayQueueCoordinator, QueueService & PlayQueueContext | PENDING | — |
@@ -44,19 +44,28 @@ from. The libvlc log callback and renderer discoverer are carried to P4-B4.
 
 ## P4-B2 — Engine-neutral contracts & buffer manager
 
-- **Status:** PENDING · **Plan:** ../plan/phase-04-playback-engine.md#p4-b2---engine-neutral-contracts--buffer-manager
+- **Status:** DONE (2026-12-18) · **Plan:** ../plan/phase-04-playback-engine.md#p4-b2---engine-neutral-contracts--buffer-manager
 
 ### What is being done
 Port `IMediaPlayer`/`IPlaybackItem`/track/chapter contracts, `MediaPlaybackState`, and `PlayQueueBufferManager`
 (slot-keyed sliding window) with `TestMediaPlayer`/`TestPlayerService` doubles.
 
 ### How it is being done
-Planned tasks T4.2.1–T4.2.4; port `PlayQueueBufferManagerTests` + `VlcDialogHandlerTests`; buffer window depends on
-`QueueService.GetMediaBufferIndices` semantics (P4-B6).
+Tasks T4.2.1–T4.2.4: `playback::{traits,events,tracks,state,buffer,dialog}`, the five-member `MediaPlaybackState`,
+the pure `media_buffer_indices` window function, and the public test doubles in `testing::player`. No libvlc type
+entered the crate (`check-deps.sh` still passes).
+
+### Outcome
+`screenbox-core::playback` is the complete engine-neutral playback surface: `MediaPlayer` (all `&self`, deliberately
+`!Send`/`!Sync`), `PlaybackItem` (`Send + Sync`, idempotent `dispose`), `PlayerService`, 18-event
+`MediaPlayerEvent` + `EventListenerStore`, the track models and `Mutex`-backed `SingleSelectTrackList<T>`,
+`PlayQueueBufferManager<S>` keyed by slot identity, and the dialog helpers (`handle_error`,
+`handle_login_async`, `handle_question_async`) with an explicit `DialogReply<T>`. Verified with 19 integration tests
+plus 26 unit tests; the buffer window rule and dialog decision table are written down in `context/playback.md` §2b.
 
 ### What should be done next
-After P1-B1 + P4-B1: define traits/events/tracks, implement buffer manager + fakes, port tests, verify check-deps
-(core has no libvlc), update `context/playback.md`, promote P4-B3.
+P4-B3 implements these traits in `screenbox-vlc` (`VlcMediaPlayer`, `VlcPlaybackItem`, track/chapter lists) mapping
+the raw `PlayerEvent` stream onto `MediaPlayerEvent`, and calls the dialog helpers from its libvlc callbacks.
 
 ---
 

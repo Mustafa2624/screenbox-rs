@@ -47,6 +47,20 @@ Every `CURRENT.md` and every batch section in a phase ledger MUST answer these t
 <next batch + first actions, or if active: immediate next steps>
 ```
 
+## Anti-thought-loop rule
+
+Reading is not progress. If the same file, symbol or doc has been consulted twice for the same question, or the
+current batch has spent more than two tool calls on reconnaissance without writing code, stop:
+
+1. **Stop reading.** Treat `handoff/CURRENT.md` plus the batch's plan section as the complete spec. If they disagree
+   with the source, the handoff wins for scope and the source wins for behaviour — pick one, note it in the batch log.
+2. **Resolve open questions with an explicit decision**, written into the module doc comment that owns it (e.g. "the
+   trait stays dyn-compatible; thread affinity is documented, not encoded in `Send + Sync`"), rather than re-reading
+   to look for an answer that is not there.
+3. **Write code in dependency order** (leaf types → traits → services → doubles → tests), compiling as you go.
+4. **Use the compiler and tests as the source of truth** from the first error onward. Do not return to the C# tree
+   until a test fails for a behavioural reason, and then read only the file that test covers.
+
 ## Update rules
 
 1. **Start of batch** — set batch `IN_PROGRESS` in `BATCH_INDEX.md` and the phase ledger; rewrite

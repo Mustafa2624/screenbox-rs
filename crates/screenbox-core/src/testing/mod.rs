@@ -33,6 +33,10 @@ use crate::state::SettingsStorage;
 use crate::state::timer::{Clock, TimerQueue};
 use crate::time::TimeSpan;
 
+pub mod player;
+
+pub use player::{TestMedia, TestMediaPlayer, TestPlaybackItem, TestPlayerService};
+
 // ---------------------------------------------------------------------------
 // TestClock
 // ---------------------------------------------------------------------------

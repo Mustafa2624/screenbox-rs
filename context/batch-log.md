@@ -2020,3 +2020,108 @@ caches settling, not per-cycle growth.
   chapter ids, dialog protocol, and the deadlock-safe replay path (never call `stop`/`play` from a callback).
 - **P4-B4** adds the libvlc log callback (needs `vsnprintf`), the instance argument table, and the renderer
   discoverer + `RendererItem` owner whose symbols are already loaded.
+
+## P4-B2 — Engine-neutral contracts & buffer manager
+
+**Completed:** 2026-12-18 · **Plan:** `plan/phase-04-playback-engine.md#p4-b2---engine-neutral-contracts--buffer-manager`
+**Commit:** this batch's commit (see `git log`).
+
+### What was done
+
+Ported everything above `VlcMediaPlayer` into `screenbox-core::playback`, engine-free
+(`scripts/check-deps.sh` still reports "dependency boundaries respected"; no libvlc type in the crate):
+
+| File | Content |
+|---|---|
+| `crates/screenbox-core/src/playback/traits.rs` | `MediaPlayer` (`IMediaPlayer`), `PlaybackItem` (`IPlaybackItem`), `PlayerService` (`IPlayerService`), `PlaybackItemError` |
+| `crates/screenbox-core/src/playback/events.rs` | `MediaPlayerEvent` (18 upstream events), `EventListenerStore`, `MediaPlayerSubscription`, `PlayerEventHandler` |
+| `crates/screenbox-core/src/playback/tracks.rs` | `MediaTrackKind`, `MediaTrack`, `AudioTrack`, `VideoTrack`, `SubtitleTrack`, `full_label` (`GetFullLabel`), `SingleSelectTrackList<T>` (`SingleSelectTrackList`), `SubtitleTrackList` (`ISubtitleTrackList`), `DefaultSubtitleTrackList`, `PendingSubtitle` |
+| `crates/screenbox-core/src/playback/state.rs` | `Rect` (`Windows.Foundation.Rect`, default `(0,0,1,1)`), `AudioDevice` (id/name for `DeviceInformation`) |
+| `crates/screenbox-core/src/playback/buffer.rs` | `PlayQueueBufferManager<S>`, `QueueMedia`, `BufferQueueSlot`, `media_buffer_indices` (`GetMediaBufferIndices`), `DEFAULT_BUFFER_SIZE = 5` |
+| `crates/screenbox-core/src/playback/dialog.rs` | `handle_error`, `handle_login_async`, `handle_question_async`, `send_dialog_request`, `DialogReply<T>`, `LoginPrompt`, `QuestionPrompt` |
+| `crates/screenbox-core/src/playback/mod.rs` | module docs + re-exports (replaced the placeholder) |
+| `crates/screenbox-core/src/enums/playback.rs` | `MediaPlaybackState` (5 members, `keeps_display_awake`, `is_playing_or_opening`) + re-export in `enums/mod.rs` |
+| `crates/screenbox-core/src/testing/player.rs` | `TestMediaPlayer`, `TestPlaybackItem`, `TestPlayerService`, `TestMedia`, exported from `testing` |
+| `crates/screenbox-core/tests/playback.rs` | 19 integration tests (see Evidence) |
+| `handoff/PROTOCOL.md` | added the anti-thought-loop rule |
+
+### Facts (with source refs)
+
+- `IMediaPlayer.cs` declares **18** events (the handoff had said 16; the count was re-read verbatim). Every event is
+  a `MediaPlayerEvent` variant; `PlaybackItemChanged` carries both handles, the other `ValueChangedEventArgs<T>` keep
+  only the new value because no handler upstream reads the old one (`VlcMediaPlayer.cs:250` is the one reader).
+- `IMediaPlayer.AudioDevice` getter is `get => null; // TODO` (`VlcMediaPlayer.cs:203`). Kept as `None`; setter
+  `value?.Id ?? OutputDevice` then early return, then `SetOutputDevice` (`VlcMediaPlayer.cs:204-210`).
+- `MediaTrack.GetFullLabel` (`MediaTrack.cs:49-62`): empty label → language; both non-empty and different →
+  `"{label} ({language})"`; else label. Language normalized via `helpers::language::track_language` first.
+- `VlcAudio/VlcVideoTrackList` constructor sets `SelectedIndex = 0` after loading (`VlcAudioTrackList.cs:26`,
+  `VlcVideoTrackList.cs:26`); subtitles stay `-1`; `SelectedIndex` setter only raises on real change
+  (`SingleSelectTrackList.cs:18-27`).
+- `GetMediaBufferIndices` (`QueueService.cs:451-478`): window `[max(i-2,0), min(i+2,n-1)]`, List wrap appends
+  `n-1` at the start and inserts `0` at the end, only while `indices.Count < bufferSize` (5).
+- `PlayQueueBufferManager` ctor params `(playerService, queueService, logger, messenger)`. The core port needs only
+  `PlayerService` + optional `MessageSender` (the queue service's one used member is the pure window function).
+- Buffer failure notification (`PlayQueueBufferManager.cs:102-108`): `NotificationLevel.Error`,
+  `NotificationKind.MediaLoadFailed`, **message only** = `$"{media.Location}{Environment.NewLine}{e.Message}"`, no
+  title. `
+` is the port's line separator.
+- `PlayQueueBufferManager.Dispose` sets `_isDisposed` then `Clear`; `Clear()` itself does not check `_isDisposed`.
+- `VlcDialogHandler.SendDialogRequestAsync`: token check (1) before send; (2) `!HasReceivedResponse` → dismiss;
+  (3) `catch (OperationCanceledException) { return; }`; (4) any other exception → log warning, dismiss only if token
+  live; (5) token check after the reply before `onResponse`. Login `Some` → `PostLogin(username, password, store)`,
+  `None` → dismiss. Question `Primary` → `PostAction(1)`, `Secondary` → `PostAction(2)`, default → dismiss.
+- `VlcDialogHandlerTests` are 6: `HandleError_SendsErrorNotificationMessage`,
+  `HandleLoginAsync_PostsCredentials_WhenRecipientRepliesWithCredentials`,
+  `HandleLoginAsync_DismissesDialog_WhenNoRecipientRegistered`,
+  `HandleLoginAsync_DismissesDialog_WhenRecipientThrows`,
+  `HandleQuestionAsync_PostsPrimaryAndSecondaryActions`,
+  `HandleQuestionAsync_DoesNotDismiss_WhenCancelled`.
+- `TestMediaPlayer` defaults: `CanPause`/`CanSeek` true, state `None`, rate `1.0`, volume `1.0`, `Play()`→Playing,
+  `Pause()`→Paused; `TestPlayerService` throws `NotImplementedException` for `Initialize`/`CreatePlaybackItem`.
+
+### Deviations / decisions
+
+- **`MediaPlayer` is `!Send`/`!Sync`.** The libvlc handle is thread-affine; requiring `Send + Sync` would force the
+  test double to be thread-safe for no caller. `PlaybackItem` is `Send + Sync` because the buffer manager caches
+  items and the UI reads them from another thread. Documented in `playback::traits` and `context/playback.md` §2b.
+- **`PlaybackItem` and `MediaPlayer` methods take `&self`.** Interior mutability is the backend's job; the trait
+  stays object-safe (`Arc<dyn PlaybackItem>`, `&dyn MediaPlayer`), and `TestMediaPlayer` guards its state with a
+  `Mutex`.
+- **`DeviceInformation` → `AudioDevice { id, name }`; `Rect` → `Rect { x, y, width, height }`.**
+- **Dialog failures are modelled explicitly.** `ReplySlot` carries only a value; the wait failure/cancel outcomes are
+  supplied by the `wait` closure as `DialogReply<T> { Answered(T), Unclaimed, Failed, Cancelled }`.
+  `handle_login_async`/`handle_question_async` take `LoginPrompt`/`QuestionPrompt` structs to stay under clippy's
+  7-argument limit. `TryDismiss` disappears because Rust callbacks cannot throw.
+- **`DisplayProgress`/`UpdateProgress` are not ported** (intentional no-ops upstream); `Attach(LibVLC)` is P4-B3.
+- **`PlayQueueBufferManager` needs no `IQueueService`**: its only used method is the pure window function, which is
+  the `media_buffer_indices` free function instead of being injected; `P4-B6`'s queue service must call it.
+- **`TestPlayerService` fails by default** (upstream throws) and can be given a factory via `with_factory` /
+  `creating_test_items`; it counts creations and records options, covering the `MockPlayerService` of the buffer
+  tests.
+- **Sharing `SingleSelectTrackList`**: `&self` with a `Mutex`, listeners run after the lock is released. The base
+  `refresh()` is a no-op (`SingleSelectTrackList.cs:37`).
+- **`MediaPlaybackState`** added with `csharp_enum!`: `None=0, Opening=1, Buffering=2, Playing=3, Paused=4`.
+- Anti-thought-loop rule added to `handoff/PROTOCOL.md` (stop reading after two passes; resolve open questions as
+  written decisions; code in dependency order; compiler/tests from the first error).
+
+### Evidence
+
+| Check | Result |
+|---|---|
+| `cargo test -p screenbox-core --lib` | **336 passed** (incl. 26 new playback/events/tracks/state/dialog/testing unit tests) |
+| `cargo test -p screenbox-core --test playback` | **19 passed, 0 failed** |
+| `cargo test --workspace` | **849 passed, 0 failed** |
+| `cargo clippy --workspace --all-targets --all-features -- -D warnings` | clean |
+| `RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps` | clean |
+| `./scripts/check-deps.sh` | OK — 7 crates, 32 forbidden edges, 3 single-owner rules |
+| `cargo deny check` | advisories ok, bans ok, licenses ok, sources ok |
+| `./scripts/ci.sh` | **CI PASSED** |
+
+### Follow-ups
+
+- **P4-B3** implements `MediaPlayer`/`PlaybackItem`/`PlayerService`/`SubtitleTrackList` in `screenbox-vlc`
+  (`VlcMediaPlayer`, items, track lists, chapters) and maps `PlayerEvent` → `MediaPlayerEvent`; calls the dialog
+  helpers from its libvlc callbacks (on the player's owning thread); adds `Attach`/dialog callbacks.
+- **P4-B6** must call `playback::media_buffer_indices` instead of re-deriving the window rule.
+- **P4-B4** implements `PlaybackMetadataService`/`PlaybackMetadataItem` over the blanket impl and adds the libvlc
+  log callback deferred from P4-B1.

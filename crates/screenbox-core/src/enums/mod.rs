@@ -34,7 +34,8 @@ mod ui;
 pub use media::{MediaPlaybackType, MediaProperty};
 pub use notification::{NotificationKind, NotificationLevel};
 pub use playback::{
-    PlaybackActionKind, PlaybackCommandKind, TrackNavigationDirection, TrackPickerDisplayMode,
+    MediaPlaybackState, PlaybackActionKind, PlaybackCommandKind, TrackNavigationDirection,
+    TrackPickerDisplayMode,
 };
 pub use recent::RecentItemKind;
 pub use search::SearchSuggestionType;
@@ -106,6 +107,11 @@ mod tests {
             PlaybackActionKind::ALL,
             PlaybackActionKind::as_i32,
             PlaybackActionKind::from_i32,
+        );
+        check(
+            MediaPlaybackState::ALL,
+            MediaPlaybackState::as_i32,
+            MediaPlaybackState::from_i32,
         );
         check(
             PlaybackCommandKind::ALL,

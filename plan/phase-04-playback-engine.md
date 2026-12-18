@@ -18,8 +18,8 @@ scenarios pass via injected input when shell exists (P4-B6 headless + later E2E)
 | Batch | Name | Depends on | Status |
 |---|---|---|---|
 | P4-B1 | libvlc FFI & safe bindings | P0-B2, P0-B4 | DONE |
-| P4-B2 | Engine-neutral contracts & buffer manager | P1-B1, P4-B1 | IN_PROGRESS |
-| P4-B3 | VlcMediaPlayer, items, tracks & dialogs | P4-B2 | PENDING |
+| P4-B2 | Engine-neutral contracts & buffer manager | P1-B1, P4-B1 | DONE |
+| P4-B3 | VlcMediaPlayer, items, tracks & dialogs | P4-B2 | IN_PROGRESS |
 | P4-B4 | PlayerService, metadata, renderer discovery & controls | P4-B3 | PENDING |
 | P4-B5 | Video/audio output bridge & display integration | P4-B3 | PENDING |
 | P4-B6 | PlayQueueCoordinator, QueueService & PlayQueueContext | P4-B2, P4-B4 | PENDING |
@@ -370,4 +370,4 @@ scenarios pass via injected input when shell exists (P4-B6 headless + later E2E)
 - `context/batch-log.md`: P4-B6 entry.
 - `handoff/phase-04.md`: phase complete; `handoff/CURRENT.md`: promote P5-B1.
 ### End Note
-- Move to the next phase when phase 4 is compeleted. You don't need to ask to move to nth phase.
+- stop after each batch, when a batch compelets stop.

@@ -31,7 +31,7 @@
   `SetActiveRenderer` (cast) integration; `CastControl`/`CastControlViewModel` UI.
 - **Buffer manager:** `PlayQueueBufferManager` keeps a sliding window of `VlcPlaybackItem`s keyed by queue slot
   identity, using queue indices from `QueueService`; creates/evicts/disposes items on queue/current-item/repeat
-  changes. Exact window rule lives in `QueueService.GetMediaBufferIndices` — **TBD in P4-B6** (read source).
+  changes. Window rule: `QueueService.GetMediaBufferIndices` — ported in P4-B2, see §2b.
 - **Queue coordinator:** `PlayQueueCoordinator.cs` (1,072 lines) receives queue/playback messages, owns
   `PlayQueueContext` (`Items`, `CurrentItem`, `CurrentIndex`, shuffle/repeat, active session/origin), expands
   collections, records origin via `QueueSessionStartedMessage`, handles navigation/end-reached/replay, prefetch,
@@ -167,6 +167,109 @@ multiplied (`-1 ms` would otherwise become `-1000 µs`).
 fixture to `EndReached`; `Opening` → `Playing` → `EndReached` arrives in order on both. 100 create/play/destroy cycles
 leave RSS flat (numbers in `context/batch-log.md`).
 
+### 2b. Engine-neutral contracts & buffer window (P4-B2, verified 2026-12-18)
+
+`screenbox-core::playback` is the port of everything above `VlcMediaPlayer`. No libvlc type appears in it
+(`scripts/check-deps.sh` enforces the edge); `screenbox-vlc` maps `PlayerEvent` (§2a) onto it in P4-B3.
+
+| Module | Upstream | Notes |
+|---|---|---|
+| `playback::traits` | `IMediaPlayer` (60 lines), `IPlaybackItem` (28), `IPlayerService` | `MediaPlayer`, `PlaybackItem`, `PlayerService` |
+| `playback::events` | the 18 `IMediaPlayer` events | one `MediaPlayerEvent` enum + `MediaPlayerSubscription` guard |
+| `playback::tracks` | `MediaTrack`, `AudioTrack`, `VideoTrack`, `SubtitleTrack`, `SingleSelectTrackList`, `ISubtitleTrackList` | same names + `DefaultSubtitleTrackList` |
+| `playback::state` | `Windows.Foundation.Rect`, `DeviceInformation` | `Rect`, `AudioDevice` |
+| `playback::buffer` | `PlayQueueBufferManager` (178 lines) + `QueueService.GetMediaBufferIndices` | `PlayQueueBufferManager<S>`, `media_buffer_indices` |
+| `playback::dialog` | `VlcDialogHandler` minus libvlc | `handle_error`, `handle_login_async`, `handle_question_async` |
+
+**Trait contract decisions (not in the C# source — they are Rust-specific):**
+
+- **Every `MediaPlayer` method takes `&self`.** One player handle is shared by the player context, the buffer manager
+  and several view models while libvlc mutates its own state from native threads; encoding that as interior mutability
+  in the backend is honest and keeps the trait object-safe (`dyn MediaPlayer`).
+- **`MediaPlayer` is deliberately `!Send`/`!Sync`.** A libvlc handle must be created, driven and dropped on one thread
+  (`screenbox-vlc::handle`), and requiring `Send + Sync` would force the scripted test double to be thread-safe for a
+  use that does not exist. The player is owned by `PlayerContext<P>`, passed as `&dyn MediaPlayer` on that thread, and
+  **data** (events) crosses threads instead of the handle. `PlaybackItem` **is** `Send + Sync`: the buffer manager
+  caches items and the UI reads track lists from another thread.
+- **`PlaybackItem` is disposed explicitly and on drop.** `dispose(&self)` is idempotent (`is_disposed()` reports it);
+  implementations also release the native handle in `Drop`, so a missed call is not a leak (libvlc `Media` is
+  refcounted).
+- **Async is folded into plain values.** `wait_for_parsed(timeout, token) -> bool` and
+  `expand_sub_items(timeout, token) -> Vec<ExpandedMediaItem>` are synchronous (the core has no runtime); timeout and
+  cancellation return `false`/empty, which lands in the callers' existing "parsing failed" path.
+- **Units are upstream's:** `TimeSpan` for times, `0.0..=1.0` for `volume`/`buffering_progress`, `double` seconds for
+  `audio_delay`/`subtitle_delay`, multiplier for `playback_rate`. libvlc's percent and µs conversions stay in
+  `screenbox-vlc` (P4-B3).
+- **`audio_device()` returns `None`, always.** `VlcMediaPlayer.cs:203` is `get => null; // TODO: Implement AudioDevice
+  getter`; the port keeps the behaviour instead of inventing a value. The setter follows
+  `value?.Id ?? OutputDevice`, returns early when both are missing, then `SetOutputDevice(id)`.
+- **`MediaPlaybackState` has five members, no `Stopped`** (§ above; `VlcMediaPlayer` maps libvlc `Stopped`/`EndReached`
+  to `None`).
+- **`PlaybackMetadataItem` is blanket-implemented over `PlaybackItem`** (P2-B4 left it waiting): `source()`/`as_any()`
+  forward, which is what `VlcMetadataService`'s `is VlcPlaybackItem` downcast becomes in P4-B4.
+- **`SnapshotSource` (P2-B2) is blanket-implemented over `MediaPlayer`**, so `SaveSnapshotAsync` takes any player.
+- **`EventListenerStore`** is the listener table both `VlcMediaPlayer` and `TestMediaPlayer` use; handlers are
+  `Send + Sync` `Fn(MediaPlayerEvent)`, cloned out of the lock before dispatch (a handler may subscribe/unsubscribe
+  mid-dispatch), and `MediaPlayerSubscription` holds a `Weak` so a guard outliving its player is inert.
+
+**Event delivery model:** events arrive on the thread that observed them — for the backend, a **libvlc native thread**,
+never the thread that called `play()`. Handlers must not block and must not call `play`/`stop` on the player they came
+from (ADR-0003). Consumers marshal onto the UI thread with `Dispatcher`, exactly as `PlayQueueCoordinator` does with
+`DispatcherQueue.TryEnqueue`. `PlaybackItemChanged` keeps both handles (`new`, `old`); every other
+`ValueChangedEventArgs<T>` payload keeps only the new value because no upstream handler reads the old one.
+
+**Track label rule** (`MediaTrack.GetFullLabel`, `MediaTrack.cs:49-62`): empty label → the language display name; both
+non-empty and different → `"{label} ({language})"`; otherwise the label as written. Language normalization goes
+through `helpers::language::track_language` **first** (`eng` → tag `en`, name `English`), so the parentheses show the
+name, not the raw code. `AudioTrack`/`VideoTrack` pass `label ?? name`; `SubtitleTrack` passes `label ?? ""` and uses
+`MediaTrackKind::TimedMetadata`. `SingleSelectTrackList` starts at `-1` and fires `selected_index` listeners only on a
+real change (audio/video lists set `0` themselves, subtitles stay `-1`).
+
+**Interior mutability in the track list.** Upstream's list is a mutable C# object; the port's is shared
+(`&SingleSelectTrackList<T>`) because a playback item is `Arc<dyn PlaybackItem>` handed to the UI while libvlc threads
+may still append tracks and rewrite the selected subtitle's id. The list guards its state with a `Mutex` and runs
+listeners **after** releasing the lock, so a listener may read the list or select another track without deadlocking.
+
+**Buffer window rule** (`QueueService.GetMediaBufferIndices`, `QueueService.cs:451`), ported verbatim as
+`playback::buffer::media_buffer_indices(current_index, queue_count, repeat_mode)`:
+
+```
+currentIndex < 0 || queueCount == 0            -> []
+start = max(currentIndex - 2, 0)
+end   = min(currentIndex + 2, queueCount - 1)
+indices = start..=end                                   // at most 5
+if repeatMode == List && indices.Count < 5:
+    start == 0 && end < queueCount - 1        -> append queueCount - 1
+    start > 0  && end == queueCount - 1       -> insert 0 at the front
+```
+
+The wrap is **asymmetric on purpose**: 10 items at index 0 → `[0,1,2,9]`; at index 9 → `[0,7,8,9]`; a full window
+(index 2) never wraps. `Track` repeat never wraps. A short queue is not padded with itself (`[0,1]` for 2 items).
+Arithmetic is signed like C#'s `int`, so an out-of-range `current_index` behaves identically (the index is allowed to
+drift out of range). P4-B6's `QueueService` must call this function, not re-derive it. Test: index 3 of 10 →
+`[1,2,3,4,5]`.
+
+**Buffer manager mechanics:** cache keyed by slot identity (`Arc::ptr_eq`, upstream's `ReferenceEquals`), never by
+media or slot value, so duplicate media in two slots buffers two independent items. `update_buffer` disposes old window
+slots not in the new window **by identity**, pre-creates items for the new window only when `player.is_some()`, then
+replaces the window. A disposed manager no-ops and returns `None`; `clear()`/`dispose()` are idempotent, and `Drop`
+delegates to `dispose`. Failure path: upstream sends
+`new NotificationMessage(Error, MediaLoadFailed, message: $"{location}\n{error.Message}")` — **message only, no
+title**; the port broadcasts the same `NotificationMessage` when a `MessageSender` was injected and caches nothing, so
+the next attempt retries.
+
+**Dialog decisions (`VlcDialogHandler`, pure half).** `ReplySlot` only holds a value, so "the wait failed" and "the
+wait was cancelled" cannot be expressed in the reply type. They are expressed by the caller: `send_dialog_request`
+takes a `wait` closure returning `DialogReply<T>` = `Answered(T) | Unclaimed | Failed | Cancelled`, which is the four
+ways upstream's `await request.Response` can finish. Order of checks, each with a different consequence:
+(1) token cancelled before sending → no message, no callback; (2) `Unclaimed` → `dismiss`; `Failed` → log + `dismiss`
+unless the token was cancelled; `Cancelled` → nothing; (3) reply in hand but token cancelled meanwhile → nothing, and
+**no** dismiss (the dialog is already gone). Login: `Some(credentials)` → `post_login(username, password, store)`,
+`None` → `dismiss`. Question: `Primary` → `post_action(1)`, `Secondary` → `post_action(2)`, `None` → `dismiss`.
+`handle_error` is `Error` + `NotificationKind::None` (not `MediaLoadFailed`) with title/message defaulting to `""`.
+`TryDismiss`'s `try/catch` disappears: Rust callbacks return `()`, so the dismiss callback is called directly.
+`DisplayProgress`/`UpdateProgress` are intentional no-ops upstream and are not ported. `Attach(LibVLC)` is P4-B3.
+
 ### Output bridge candidates (decision benchmark in P4-B5, ADR-R2b)
 
 - (a) `libvlc_video_set_callbacks` + `set_format_callbacks` (`vmem`) writing into a reusable 3-slot GPU-upload ring
@@ -207,10 +310,13 @@ leave RSS flat (numbers in `context/batch-log.md`).
 - [ ] P0-B2: libvlc load spike version output + plugin path requirements. — **done**: see §2, both runtimes probed.
 - [x] P4-B1: exact 3.x symbol list vs 4.x availability; loader diagnostics. — **done**: §2a, 127/115 symbols, typed
   `LoadError`, `libvlccore` preload, `VLC_PLUGIN_PATH` output, event bridge with µs normalisation and 0–1 buffering.
-- [ ] P4-B3: event mapping table, volume (0–200%), delay/rate units, track/chapter IDs, dialog protocol.
+- [x] P4-B2: trait shape, event delivery, buffer window rule, dialog decision table. — **done**: §2b.
+- [ ] P4-B3: event mapping table (`PlayerEvent` → `MediaPlayerEvent`), volume (0–200%), delay/rate units,
+  track/chapter IDs, dialog protocol attach half.
 - [ ] P4-B4: LibVLC instance args; audio device API behavior on PipeWire/Pulse; renderer discoverer modules list; the
   libvlc log callback deferred from P4-B1.
 - [ ] P4-B5: chosen output bridge + measured numbers; inhibitor API details.
-- [ ] P4-B6: buffer window indices, shuffle backup/restore, origin session rules, transport trait shape.
+- [ ] P4-B6: shuffle backup/restore, origin session rules, transport trait shape (buffer window indices are done,
+  §2b).
 - [ ] P8-B1/B3/B4: MPRIS metadata fields, network schemes, cast capabilities.
 - [ ] P7-B13: audio tap mechanism + visualizer approach.

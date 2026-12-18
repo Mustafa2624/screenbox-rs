@@ -3,6 +3,46 @@
 use super::int_enum::csharp_enum;
 
 csharp_enum! {
+    /// The engine-neutral playback state (`Windows.Media.Playback.MediaPlaybackState`).
+    ///
+    /// Upstream takes this from WinRT rather than declaring it, and the interface in `Screenbox.Core` exposes it
+    /// directly (`IMediaPlayer.PlaybackState`, `PlaybackStateChanged`). It has **five** members — there is no
+    /// `Stopped`: `VlcMediaPlayer` maps libvlc's `Stopped`/`EndReached` to [`Self::None`]
+    /// (`VlcMediaPlayer.cs:293,338,414`), so "stopped" and "nothing loaded" are the same state.
+    ///
+    /// The discriminants are the WinRT declaration order. They are not persisted anywhere, but keeping the exact
+    /// values means a future interop boundary or a log line matches the Windows SDK.
+    pub enum MediaPlaybackState {
+        /// Nothing is loaded, or playback stopped.
+        None = 0,
+        /// The media is opening.
+        Opening = 1,
+        /// The media is buffering.
+        Buffering = 2,
+        /// The media is playing.
+        Playing = 3,
+        /// The media is paused.
+        Paused = 4,
+    }
+}
+
+impl MediaPlaybackState {
+    /// True while the player is doing something that should keep the display awake
+    /// (`PlayerElementViewModel.UpdateDisplayRequest`: `Playing`, `Buffering` or `Opening`).
+    #[must_use]
+    pub const fn keeps_display_awake(self) -> bool {
+        matches!(self, Self::Playing | Self::Buffering | Self::Opening)
+    }
+
+    /// True for [`Self::Playing`] or [`Self::Opening`], which `PlayerControlsViewModel` treats as "the play button
+    /// shows pause" (`IsPlaying = state is Playing or Opening`).
+    #[must_use]
+    pub const fn is_playing_or_opening(self) -> bool {
+        matches!(self, Self::Playing | Self::Opening)
+    }
+}
+
+csharp_enum! {
     /// The playback action just taken, used to decide which on-screen display to show
     /// (`Screenbox.Core.Enums.PlaybackActionKind`).
     ///
@@ -110,6 +150,34 @@ mod tests {
         assert_eq!(PlaybackCommandKind::Play.as_i32(), 0);
         assert_eq!(PlaybackCommandKind::SubtitleOff.as_i32(), 16);
         assert_eq!(PlaybackCommandKind::COUNT, 17);
+    }
+
+    #[test]
+    fn media_playback_state_has_five_members_and_no_stopped() {
+        // WinRT's enum has no `Stopped`; `VlcMediaPlayer` reports `None` for both. A six-member port would put a
+        // variant in `PlaybackStateChanged` that no consumer expects.
+        assert_eq!(MediaPlaybackState::None.as_i32(), 0);
+        assert_eq!(MediaPlaybackState::Opening.as_i32(), 1);
+        assert_eq!(MediaPlaybackState::Buffering.as_i32(), 2);
+        assert_eq!(MediaPlaybackState::Playing.as_i32(), 3);
+        assert_eq!(MediaPlaybackState::Paused.as_i32(), 4);
+        assert_eq!(MediaPlaybackState::COUNT, 5);
+        assert_eq!(MediaPlaybackState::from_i32(5), None);
+    }
+
+    #[test]
+    fn media_playback_state_helpers_match_the_view_model_predicates() {
+        // PlayerElementViewModel.UpdateDisplayRequest
+        assert!(MediaPlaybackState::Playing.keeps_display_awake());
+        assert!(MediaPlaybackState::Buffering.keeps_display_awake());
+        assert!(MediaPlaybackState::Opening.keeps_display_awake());
+        assert!(!MediaPlaybackState::Paused.keeps_display_awake());
+        assert!(!MediaPlaybackState::None.keeps_display_awake());
+
+        // PlayerControlsViewModel: `IsPlaying = state is Playing or Opening`
+        assert!(MediaPlaybackState::Playing.is_playing_or_opening());
+        assert!(MediaPlaybackState::Opening.is_playing_or_opening());
+        assert!(!MediaPlaybackState::Buffering.is_playing_or_opening());
     }
 
     #[test]
