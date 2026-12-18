@@ -16,4 +16,6 @@
 #![warn(missing_docs)]
 
 pub mod abi;
+pub mod handle;
+pub mod loader;
 pub mod player;

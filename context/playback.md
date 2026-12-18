@@ -101,6 +101,72 @@ full symbol/diff table and the adapter design.
   pass with **no** libvlc installed; playback integration tests are gated on a `SCREENBOX_LIBVLC_DIR` pointing at one of the
   two runtimes.
 
+### 2a. What P4-B1 actually built (verified 2026-12-18)
+
+**Resolution order** (`screenbox_vlc::loader`), first candidate that yields a working pair wins:
+
+1. `$SCREENBOX_LIBVLC_DIR` — explicit override; what the harness, tests and `--services-check` set.
+2. `$LIBVLC_PATH` — the variable LibVLCSharp/`vlc.py` users already have.
+3. `pkg-config --variable=libdir libvlc` — only if `pkg-config` exists **and** knows `libvlc`; absence is not an error.
+4. The two dev bundles below, if present.
+5. The system loader's default path (`libvlc.so.5`, then `libvlc.so.12`).
+
+Per directory: `libvlccore.so.9` (or unversioned `libvlccore.so`) is `dlopen`ed `RTLD_NOW|RTLD_GLOBAL` **first** and the
+handle is leaked for the process lifetime; then `libvlc.so.5`, then `libvlc.so.12`. The ABI is then probed by symbol, and
+the matching table is resolved; **every** missing symbol is reported at once (`LoadError::MissingSymbols`), not the first
+one. `VLC_PLUGIN_PATH` is set to `<dir>/vlc/plugins` when that directory exists and the variable is unset — it is never
+overwritten, because the caller may have pointed it somewhere deliberate.
+
+Environment summary: **only** `SCREENBOX_LIBVLC_DIR`/`LIBVLC_PATH` are inputs; `VLC_PLUGIN_PATH` is an output (read back
+via `Libvlc::plugin_path()`). No CLI flag exists — the P0-B4 e2e marker contract is untouched.
+
+**Symbol surface** — 127 symbols in `V3Api`, 115 in `V4Api`, all verified against the exports of both runtimes:
+
+| Group | 3.x | 4.x |
+|---|---|---|
+| instance/version | `libvlc_new`, `_release`, `_retain`→void, `get_version`, `get_changeset`, `libvlc_free`, `log_set/unset` | same, but `_retain`→ptr, plus `libvlc_abi_version` |
+| media | `media_new_path/location(inst,path)`, `add_option`, `release`, `retain`→void, `get_mrl`, `get_meta`, `get_duration`, `subitems`, `is_parsed`→int, `get_state`, `parse_async`, `parse_with_options`, `get_parsed_status`, `tracks_get/release` | `media_new_path/location(path)` **no instance**, `retain`→ptr, `is_parsed`→bool, `get_tracklist`, `tracklist_count/at/delete`, `media_track_retain/release`; no parse/state/tracks_get |
+| media list | `media_list_new(inst)`, `count`, `item_at_index`, `lock/unlock/release` | `media_list_new()` |
+| player | `media_player_new(inst)`, `set_media`, `get_media`, `play`→int, `pause`, `set_pause`, `stop` **void/sync**, `set_time` void, `get_time` ms, `get_position` f32, `set_position` f32, `set_rate`→int, `is_seekable`/`can_pause`→int, `get_state`, `will_play`, `next_frame`, `has_vout`, `add_slave`, `set_renderer`, `event_manager` | `media_player_new(inst,cbs,opaque)`, `new_from_media(inst,md,cbs,opaque)`, `stop_async`→int, `set_time(mp,i64,bool)`→int, `get_position` **f64**, `set_position(f64,bool)`→int, `is_seekable`/`can_pause`→bool, `previous_frame`, `get_tracklist`, `select_track`, `unselect_track_type`, `get_track_from_id`, `get_selected_track`; no `stop`, no `will_play`, no event manager |
+| chapters/titles | `get/set_chapter`, `get_chapter_count[_for_title]`, `next/previous_chapter`, `get/set_title(int)`, `get_title_count`, `get_full_*_descriptions` + `*_release` (ms) | same, but `set_title(unsigned)` and description times in **µs** |
+| audio | `get/set_volume`, `get/set_mute`, `get/set_delay` (µs), `audio_output_list_get/release`, `audio_output_set`, `audio_output_device_enum/list_get/device_set(mp,module,id)` **void** | `device_set(mp,id)`→int (no module); no `device_list_get` |
+| video | `get_size`, `get_width/height`, `take_snapshot`, `set_aspect_ratio`, `set_scale`, `set_crop_geometry`, `set_deinterlace(mp,mode)` void, `get/set_spu`, `get_spu_count/description`, `get/set_track*`, `track_description_list_release` | `set_deinterlace(mp,int,mode)`→int, `set_crop_ratio/border/window`; **no** `get_width/height`, `set_crop_geometry`, `get/set_spu*`, `get/set_track*` |
+| dialogs | `dialog_set_callbacks(inst,DialogCbsV3,data)`, `post_login/action`, `dismiss`, `set/get_context` | same with `DialogCbsV4` (no `pf_display_error`), plus `dialog_set_error_callback(inst, cb, data)` |
+| events | `event_attach/detach/type_name` (3.x only) | — (constructor callbacks) |
+| renderer | `renderer_discoverer_new(inst,name)`, `_release`, `_start/stop`, `_event_manager`, `item_name/type/icon_uri/flags`, `item_hold`, `item_release` | `renderer_discoverer_new(inst,name,cbs,opaque)`, `_destroy`, `_start/stop`, `item_name/type/icon_uri/flags`, `item_retain`, `item_release` |
+
+**Two layout differences that are easy to get wrong:**
+- `libvlc_video_track_t` gains `int i_multiview` after `pose` in 4.x, so `VideoTrackInfo` (v3) and `VideoTrackInfoV4` are
+  **separate structs**. `MediaTrackData::video` in the v4 struct is only a prefix.
+- `libvlc_title_description_t` / `libvlc_chapter_description_t` have the same shape in both, but the time fields are ms
+  in 3.x and µs in 4.x.
+
+**Event bridge (`handle.rs`)**: 3.x attaches 24 events (the upstream `VlcMediaPlayer.cs` set plus `Vout`,
+`SnapshotTaken`, `MediaChanged`) on `libvlc_media_player_event_manager`, with one `Box<EventSink>` as userdata, detached
+in `Drop` before the player is released. 4.x installs a `MediaPlayerCbsV4` whose struct and sink live in a
+`Box<V4State>` owned by the player, so both pointers stay valid for the player's whole life. `PlayerEvent` is
+`#[non_exhaustive]` and its times are **always µs**; the negative "unknown" sentinel (`-1`) is preserved rather than
+multiplied (`-1 ms` would otherwise become `-1000 µs`).
+
+**Two normalisations the probe found empirically (both fixed in `handle.rs`):**
+- **Buffering is 0–100 in 3.x and 0–1 in 4.x.** The event is divided by 100 on the 3.x path; `PlayerEvent::Buffering` is
+  always 0.0–1.0. Upstream divides by 100 for the same reason (`VlcPlayer_Buffering`).
+- **3.x emits `TimeChanged` and `PositionChanged` as two events; 4.x folds both into `on_position_changed(us, pos)`.**
+  The 4.x callback re-emits them as the two events so a consumer sees one shape on both backends. `TimeChanged` carries
+  `time_us` only; `PositionChanged` carries the fraction only — upstream consumes only `TimeChanged`, so conflating them
+  would have been a silent behaviour change.
+
+**Deliberate gaps (documented, not forgotten):**
+- **libvlc log callback is not bound.** `libvlc_log_cb` takes a C `va_list`, which cannot be soundly consumed from Rust
+  without `vsnprintf`; forwarding libvlc's log stream is deferred to P4-B4, where the instance arguments (`--verbose`)
+  are configured. `libvlc_log_set/unset` are in the tables so P4-B4 can add a callback then.
+- **`VlcMediaPlayer`'s `RendererItem`/discoverer wrapper is P4-B4**, not P4-B1: the discoverer's 4.x constructor needs a
+  callback struct and the item needs a retain/release owner, both of which belong with `RendererWatcher`.
+
+**Observed on the reference machine (2026-12-18):** both runtimes load, probe and play the 12 s `clip-h264-aac.mp4`
+fixture to `EndReached`; `Opening` → `Playing` → `EndReached` arrives in order on both. 100 create/play/destroy cycles
+leave RSS flat (numbers in `context/batch-log.md`).
+
 ### Output bridge candidates (decision benchmark in P4-B5, ADR-R2b)
 
 - (a) `libvlc_video_set_callbacks` + `set_format_callbacks` (`vmem`) writing into a reusable 3-slot GPU-upload ring
@@ -138,10 +204,12 @@ full symbol/diff table and the adapter design.
 
 ## 5. Open questions / TBD checklist
 
-- [ ] P0-B2: libvlc load spike version output + plugin path requirements.
-- [ ] P4-B1: exact 3.x symbol list vs 4.x availability; loader diagnostics.
+- [ ] P0-B2: libvlc load spike version output + plugin path requirements. — **done**: see §2, both runtimes probed.
+- [x] P4-B1: exact 3.x symbol list vs 4.x availability; loader diagnostics. — **done**: §2a, 127/115 symbols, typed
+  `LoadError`, `libvlccore` preload, `VLC_PLUGIN_PATH` output, event bridge with µs normalisation and 0–1 buffering.
 - [ ] P4-B3: event mapping table, volume (0–200%), delay/rate units, track/chapter IDs, dialog protocol.
-- [ ] P4-B4: LibVLC instance args; audio device API behavior on PipeWire/Pulse; renderer discoverer modules list.
+- [ ] P4-B4: LibVLC instance args; audio device API behavior on PipeWire/Pulse; renderer discoverer modules list; the
+  libvlc log callback deferred from P4-B1.
 - [ ] P4-B5: chosen output bridge + measured numbers; inhibitor API details.
 - [ ] P4-B6: buffer window indices, shuffle backup/restore, origin session rules, transport trait shape.
 - [ ] P8-B1/B3/B4: MPRIS metadata fields, network schemes, cast capabilities.

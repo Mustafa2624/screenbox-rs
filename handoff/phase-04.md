@@ -4,8 +4,8 @@ Plan: `../plan/phase-04-playback-engine.md` · Active handoff: `CURRENT.md`
 
 | Batch | Name | Status | Completed |
 |---|---|---|---|
-| P4-B1 | libvlc FFI & safe bindings | IN_PROGRESS | — |
-| P4-B2 | Engine-neutral contracts & buffer manager | PENDING | — |
+| P4-B1 | libvlc FFI & safe bindings | DONE | 2026-12-18 |
+| P4-B2 | Engine-neutral contracts & buffer manager | IN_PROGRESS | — |
 | P4-B3 | VlcMediaPlayer, items, tracks & dialogs | PENDING | — |
 | P4-B4 | PlayerService, metadata, renderer discovery & controls | PENDING | — |
 | P4-B5 | Video/audio output bridge & display integration | PENDING | — |
@@ -19,7 +19,7 @@ never cloned (slot identity in queue wrappers).
 
 ## P4-B1 — libvlc FFI & safe bindings
 
-- **Status:** PENDING · **Plan:** ../plan/phase-04-playback-engine.md#p4-b1---libvlc-ffi--safe-bindings
+- **Status:** DONE (2026-12-18) · **Plan:** ../plan/phase-04-playback-engine.md#p4-b1---libvlc-ffi--safe-bindings
 
 ### What is being done
 Build `screenbox-vlc` FFI: dynamic libvlc loader (env/pkg-config/Cone bundle paths; plugin path docs), typed minimal
@@ -30,10 +30,15 @@ Planned tasks T4.1.1–T4.1.4. Local runtime has no system libvlc pkg-config; Co
 `~/.local/share/cone-player/usr/lib/` (`libvlc.so.12`, `libvlccore.so.9`). Audit `VlcMediaPlayer.cs` event attach list
 for exact symbols; callback `catch_unwind` guards; 3.x/4.x ABI symbol check at load time.
 
+### Outcome
+`screenbox-vlc` now loads either runtime, resolves a 127-symbol (3.x) / 115-symbol (4.x) table, and plays a fixture
+end to end. `examples/probe.rs` proves `Opening → Playing → EndReached` on both 3.0.24 and 4.0.0-dev; 7 loader tests
+pass against each and skip cleanly with no libvlc. Full detail in `context/playback.md` §2a and
+`context/batch-log.md#p4-b1`.
+
 ### What should be done next
-After P0-B2 + P0-B4: implement loader/ffi/handles + `examples/probe.rs`, prove Opening→Playing→EndReached on a fixture
-with `--vout=dummy --aout=dummy`, 100× create/destroy RSS stability, record runtime discovery + ABI notes in
-`context/playback.md`, promote P4-B2.
+P4-B2 defines the engine-neutral contracts in `screenbox-core`; `PlayerEvent` in `handle.rs` is the raw stream it maps
+from. The libvlc log callback and renderer discoverer are carried to P4-B4.
 
 ---
 

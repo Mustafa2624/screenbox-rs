@@ -1,0 +1,2128 @@
+//! Safe RAII wrappers over libvlc handles, and the event bridge between the two ABIs.
+//!
+//! [`Instance`], [`Media`] and [`MediaPlayer`] each own one libvlc object and release it in `Drop`. No raw pointer
+//! escapes the crate: the `pub(crate)` accessors exist only so the sibling `player` module can build the
+//! engine-neutral contracts on top.
+//!
+//! # Threading
+//!
+//! * Every handle here is **`!Send` and `!Sync`**. libvlc objects are reference-counted C structures whose lifetime
+//!   is not expressible in the type system; moving one to another thread and dropping it while a callback is in
+//!   flight would be unsound. Consumers keep the player on the thread that created it and move *data* between
+//!   threads, never handles.
+//! * Event callbacks arrive on **libvlc's own threads**, never on the thread that called [`MediaPlayer::play`].
+//!   [`EventHandler`] is therefore `Send + Sync`, and a handler must not assume it runs on the UI thread.
+//! * **Never call [`MediaPlayer::stop`], [`MediaPlayer::play`] or a replay from inside a callback** (ADR-0003).
+//!   3.x dispatches events while holding the player's event-manager lock, so a synchronous `stop` from the callback
+//!   deadlocks. Offload to another thread first.
+//!
+//! # Time units
+//!
+//! Every time value in this module's public API is in **microseconds**, whatever the backend. 3.x reports
+//! milliseconds and 4.x microseconds; conversion happens once, at the boundary, and the negative "unknown"
+//! sentinel (`-1`) is preserved unchanged (see [`TimeUnit::to_micros_opt`]).
+
+use core::ffi::{c_char, c_int, c_uint, c_void};
+use core::ptr::NonNull;
+use std::ffi::CString;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use crate::abi::types::{
+    LibvlcEvent, LibvlcEventManager, LibvlcInstance, LibvlcMedia, LibvlcMediaPlayer, MediaPlayerCbsV4, event,
+};
+use crate::abi::{Backend, TimeUnit};
+use crate::loader::{Argv, Libvlc};
+
+/// Errors from creating or driving libvlc objects.
+#[derive(Debug, thiserror::Error)]
+pub enum HandleError {
+    /// `libvlc_new` returned NULL (out of memory, or a fatal argument error).
+    #[error("libvlc_new failed (see libvlc's log output for the reason)")]
+    InstanceCreation,
+
+    /// A path, MRL or option could not be represented as a C string (it contained a NUL byte).
+    #[error("argument contains an interior NUL byte and cannot be passed to libvlc")]
+    InteriorNul,
+
+    /// `libvlc_media_new_path` / `libvlc_media_new_location` returned NULL.
+    #[error("libvlc could not create a media descriptor for {0}")]
+    MediaCreation(String),
+
+    /// `libvlc_media_player_new` returned NULL.
+    #[error("libvlc could not create a media player")]
+    PlayerCreation,
+
+    /// A libvlc call reported failure.
+    #[error("{operation} failed with code {code}")]
+    Call {
+        /// The libvlc function that failed.
+        operation: &'static str,
+        /// Its return value.
+        code: i32,
+    },
+
+    /// `libvlc_event_attach` returned non-zero.
+    #[error("libvlc_event_attach({event}) failed with code {code}")]
+    EventAttach {
+        /// The event name.
+        event: &'static str,
+        /// Its return value.
+        code: i32,
+    },
+}
+
+/// The player state, normalised across both ABIs.
+///
+/// 3.x has a deprecated `Buffering` state and a distinct `Ended`; 4.x removed both and reports natural end as
+/// `Stopped` plus a `media_stopping(eos)` callback. [`PlayerEvent::EndReached`] is therefore the reliable "played to
+/// the end" signal on both backends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PlayerState {
+    /// Nothing loaded yet.
+    NothingSpecial,
+    /// Opening the media.
+    Opening,
+    /// Decoding and playing.
+    Playing,
+    /// Paused.
+    Paused,
+    /// Stopped, either by request or because the media ended.
+    Stopped,
+    /// An error occurred.
+    Error,
+    /// 3.x only: the deprecated buffering state.
+    Buffering,
+}
+
+impl PlayerState {
+    /// Map a raw `libvlc_state_t` for the given backend.
+    #[must_use]
+    pub const fn from_raw(backend: Backend, raw: c_int) -> Self {
+        use crate::abi::types::state;
+        match backend {
+            Backend::Vlc3 => match raw {
+                state::V3_NOTHING_SPECIAL => Self::NothingSpecial,
+                state::V3_OPENING => Self::Opening,
+                state::V3_BUFFERING => Self::Buffering,
+                state::V3_PLAYING => Self::Playing,
+                state::V3_PAUSED => Self::Paused,
+                // `Ended` maps to `Stopped`: the distinct "played to the end" signal is `PlayerEvent::EndReached`.
+                state::V3_STOPPED | state::V3_ENDED => Self::Stopped,
+                state::V3_ERROR => Self::Error,
+                _ => Self::NothingSpecial,
+            },
+            Backend::Vlc4 => match raw {
+                state::V4_NOTHING_SPECIAL => Self::NothingSpecial,
+                state::V4_OPENING => Self::Opening,
+                state::V4_PLAYING => Self::Playing,
+                state::V4_PAUSED => Self::Paused,
+                // `Stopping` is the transition into `Stopped`.
+                state::V4_STOPPED | state::V4_STOPPING => Self::Stopped,
+                state::V4_ERROR => Self::Error,
+                _ => Self::NothingSpecial,
+            },
+        }
+    }
+}
+
+/// An event delivered from a libvlc thread.
+///
+/// Time values are in **microseconds**. Events may arrive concurrently and are not ordered relative to the thread
+/// that started playback.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum PlayerEvent {
+    /// The media started opening.
+    Opening,
+    /// Decoding and playback started.
+    Playing,
+    /// Playback paused.
+    Paused,
+    /// Playback stopped, by request or after the end.
+    Stopped,
+    /// The media reached its natural end. 3.x emits this *before* [`PlayerEvent::Stopped`].
+    EndReached,
+    /// libvlc reported an error (unreadable file, no decoder, …).
+    EncounteredError,
+    /// Buffering progress, 0.0–1.0.
+    Buffering(f32),
+    /// Playback position advanced (libvlc's `TimeChanged`).
+    TimeChanged {
+        /// Current position, in microseconds.
+        time_us: i64,
+    },
+    /// Playback position advanced as a fraction of the length (libvlc's `PositionChanged`).
+    ///
+    /// Separate from [`PlayerEvent::TimeChanged`] because libvlc reports them as two events and upstream only
+    /// consumes the former; a consumer that wants both must not treat one as the other.
+    PositionChanged {
+        /// Position as a fraction of the length, 0.0–1.0.
+        position: f64,
+    },
+    /// The media length became known or changed.
+    LengthChanged {
+        /// Length in microseconds; negative when unknown.
+        length_us: i64,
+    },
+    /// The media became seekable or unseekable.
+    SeekableChanged(bool),
+    /// The media became pausable or unpausable.
+    PausableChanged(bool),
+    /// Volume changed; 1.0 is 100 %.
+    VolumeChanged(f32),
+    /// Mute state changed.
+    MutedChanged(bool),
+    /// The audio output device changed; `None` when libvlc reports an empty device.
+    AudioDeviceChanged(Option<String>),
+    /// The current chapter changed.
+    ChapterChanged(i32),
+    /// The current title changed.
+    TitleChanged(i32),
+    /// A different media became current.
+    MediaChanged,
+    /// An elementary stream was added.
+    EsAdded {
+        /// `libvlc_track_type_t`: 0 audio, 1 video, 2 text.
+        kind: i32,
+        /// Stream id.
+        id: i32,
+    },
+    /// An elementary stream was removed.
+    EsDeleted {
+        /// `libvlc_track_type_t`.
+        kind: i32,
+        /// Stream id.
+        id: i32,
+    },
+    /// An elementary stream was selected.
+    EsSelected {
+        /// `libvlc_track_type_t`.
+        kind: i32,
+        /// Stream id.
+        id: i32,
+    },
+    /// A video output appeared or disappeared; the value is the active vout count.
+    Vout(u32),
+    /// A snapshot was written to this path.
+    SnapshotTaken(PathBuf),
+    /// The current media finished parsing (4.x callback).
+    MediaParsed,
+    /// Metadata of the current media changed.
+    MediaMetaChanged,
+    /// The current media gained sub-items.
+    SubItemsChanged,
+    /// Playback rate changed.
+    RateChanged(f32),
+}
+
+/// A callback invoked for every player event.
+///
+/// `Send + Sync` because libvlc calls it from its own threads; `Fn` because several events can be in flight at once.
+pub type EventHandler = Arc<dyn Fn(PlayerEvent) + Send + Sync>;
+
+/// Payload handed to libvlc as the callback userdata.
+///
+/// A single allocation shared by every attachment. libvlc never frees it; the owning [`MediaPlayer`] does, after
+/// every attachment is gone.
+struct EventSink {
+    handler: EventHandler,
+}
+
+impl EventSink {
+    /// Borrow the sink from the opaque pointer libvlc hands back.
+    ///
+    /// # Safety
+    ///
+    /// `data` must be the pointer registered for this player, and the owning [`MediaPlayer`] must still be alive.
+    unsafe fn from_opaque<'a>(data: *mut c_void) -> Option<&'a Self> {
+        if data.is_null() {
+            return None;
+        }
+        // SAFETY: the caller guarantees this is the pointer we registered, which points at a live `EventSink`.
+        Some(unsafe { &*(data.cast::<Self>()) })
+    }
+
+    /// Dispatch one event, swallowing a panic so it cannot unwind into C.
+    fn dispatch(&self, event: PlayerEvent) {
+        let handler = Arc::clone(&self.handler);
+        // A panic inside user code must not cross the FFI boundary: unwinding through C frames is undefined
+        // behaviour, so it is caught here and the event is dropped.
+        if catch_unwind(AssertUnwindSafe(move || handler(event))).is_err() {
+            tracing::error!(
+                target: "screenbox_vlc::handle",
+                "panic in libvlc event handler; event dropped"
+            );
+        }
+    }
+}
+
+/// A libvlc instance (`libvlc_instance_t`).
+///
+/// Created from the process-wide [`Libvlc`] and released in `Drop`. Every media and player created from it borrows
+/// the instance, so the borrow checker enforces that they are dropped first.
+pub struct Instance {
+    lib: &'static Libvlc,
+    raw: NonNull<LibvlcInstance>,
+}
+
+impl std::fmt::Debug for Instance {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Instance")
+            .field("backend", &self.lib.backend())
+            .field("version", &self.lib.version())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Instance {
+    /// Create an instance with libvlc command-line arguments (`--no-video-title-show`, `--verbose=1`, …).
+    ///
+    /// The arguments are the ones upstream builds in `PlayerService` (P4-B4). An empty slice is valid and gives
+    /// libvlc's defaults.
+    ///
+    /// # Errors
+    ///
+    /// [`HandleError::InstanceCreation`] when libvlc refuses to initialise.
+    pub fn new(lib: &'static Libvlc, args: &[String]) -> Result<Self, HandleError> {
+        let argv = Argv::new(args);
+        let argc = c_int::try_from(argv.len()).unwrap_or(c_int::MAX);
+
+        // SAFETY: `argv` owns the `CString`s and keeps them alive for the duration of the call, and its pointer
+        // array is NULL-terminated as libvlc requires. libvlc copies whatever it needs.
+        let raw = unsafe {
+            match lib.backend() {
+                Backend::Vlc3 => {
+                    (lib.v3().expect("v3 backend has a v3 table").libvlc_new)(argc, argv.as_ptr())
+                }
+                Backend::Vlc4 => {
+                    (lib.v4().expect("v4 backend has a v4 table").libvlc_new)(argc, argv.as_ptr())
+                }
+            }
+        };
+
+        NonNull::new(raw)
+            .map(|raw| Self { lib, raw })
+            .ok_or(HandleError::InstanceCreation)
+    }
+
+    /// The runtime this instance belongs to.
+    #[must_use]
+    pub fn lib(&self) -> &'static Libvlc {
+        self.lib
+    }
+
+    /// The ABI in use.
+    #[must_use]
+    pub fn backend(&self) -> Backend {
+        self.lib.backend()
+    }
+
+    /// The raw instance pointer, for the sibling `player` module.
+    pub(crate) fn as_ptr(&self) -> *mut LibvlcInstance {
+        self.raw.as_ptr()
+    }
+
+    /// Create a media descriptor for a local file path.
+    ///
+    /// Creating a descriptor does not touch the filesystem; parsing happens on play or through the parse API.
+    ///
+    /// # Errors
+    ///
+    /// [`HandleError::InteriorNul`] or [`HandleError::MediaCreation`].
+    pub fn media_from_path(&self, path: &Path) -> Result<Media, HandleError> {
+        let c_path =
+            CString::new(path.as_os_str().as_encoded_bytes()).map_err(|_| HandleError::InteriorNul)?;
+
+        // SAFETY: `c_path` is a valid NUL-terminated string that outlives the call. 4.x takes no instance, 3.x
+        // does; the tables encode the difference.
+        let raw = unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => {
+                    (self.lib.v3().expect("v3 table").libvlc_media_new_path)(self.as_ptr(), c_path.as_ptr())
+                }
+                Backend::Vlc4 => (self.lib.v4().expect("v4 table").libvlc_media_new_path)(c_path.as_ptr()),
+            }
+        };
+
+        NonNull::new(raw)
+            .map(|raw| Media { lib: self.lib, raw })
+            .ok_or_else(|| HandleError::MediaCreation(path.display().to_string()))
+    }
+
+    /// Create a media descriptor for an MRL (`file://`, `http://`, …).
+    ///
+    /// # Errors
+    ///
+    /// [`HandleError::InteriorNul`] or [`HandleError::MediaCreation`].
+    pub fn media_from_location(&self, mrl: &str) -> Result<Media, HandleError> {
+        let c_mrl = CString::new(mrl).map_err(|_| HandleError::InteriorNul)?;
+
+        // SAFETY: `c_mrl` is a valid NUL-terminated string that outlives the call.
+        let raw = unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => (self.lib.v3().expect("v3 table").libvlc_media_new_location)(
+                    self.as_ptr(),
+                    c_mrl.as_ptr(),
+                ),
+                Backend::Vlc4 => (self.lib.v4().expect("v4 table").libvlc_media_new_location)(c_mrl.as_ptr()),
+            }
+        };
+
+        NonNull::new(raw)
+            .map(|raw| Media { lib: self.lib, raw })
+            .ok_or_else(|| HandleError::MediaCreation(mrl.to_owned()))
+    }
+
+    /// Create a media player bound to this instance, without event subscription.
+    ///
+    /// # Errors
+    ///
+    /// [`HandleError::PlayerCreation`].
+    pub fn player(&self) -> Result<MediaPlayer<'_>, HandleError> {
+        MediaPlayer::new(self, None)
+    }
+
+    /// Create a media player that reports every event to `handler`.
+    ///
+    /// # Errors
+    ///
+    /// [`HandleError::PlayerCreation`] or [`HandleError::EventAttach`] (3.x, when an event cannot be subscribed).
+    pub fn player_with_handler(&self, handler: EventHandler) -> Result<MediaPlayer<'_>, HandleError> {
+        MediaPlayer::new(self, Some(handler))
+    }
+}
+
+impl Drop for Instance {
+    fn drop(&mut self) {
+        // SAFETY: `raw` came from `libvlc_new` and has not been released; no `Media`/`MediaPlayer` can outlive this
+        // value because they borrow it. `libvlc_release` only decrements the reference count.
+        unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => {
+                    (self.lib.v3().expect("v3 table").libvlc_release)(self.raw.as_ptr());
+                }
+                Backend::Vlc4 => {
+                    (self.lib.v4().expect("v4 table").libvlc_release)(self.raw.as_ptr());
+                }
+            }
+        }
+    }
+}
+
+/// A libvlc media descriptor (`libvlc_media_t`).
+///
+/// Released in `Drop`.
+pub struct Media {
+    lib: &'static Libvlc,
+    raw: NonNull<LibvlcMedia>,
+}
+
+impl std::fmt::Debug for Media {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Media")
+            .field("mrl", &self.mrl())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Media {
+    /// The raw media pointer, for the sibling `player` module.
+    pub(crate) fn as_ptr(&self) -> *mut LibvlcMedia {
+        self.raw.as_ptr()
+    }
+
+    /// Add a per-media option (`no-audio`, `start-time=30`, …).
+    ///
+    /// The option string uses libvlc's own grammar: `key=value` with no leading `:` or `--`. Upstream splits a user
+    /// setting into individual options with `screenbox_core::helpers::args` before calling this.
+    pub fn add_option(&self, option: &str) {
+        let Ok(c_option) = CString::new(option) else {
+            tracing::warn!(
+                target: "screenbox_vlc::handle",
+                "dropping media option containing an interior NUL"
+            );
+            return;
+        };
+        // SAFETY: `c_option` outlives the call and the media is alive.
+        unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => (self.lib.v3().expect("v3 table").libvlc_media_add_option)(
+                    self.as_ptr(),
+                    c_option.as_ptr(),
+                ),
+                Backend::Vlc4 => (self.lib.v4().expect("v4 table").libvlc_media_add_option)(
+                    self.as_ptr(),
+                    c_option.as_ptr(),
+                ),
+            }
+        }
+    }
+
+    /// The media's MRL, or an empty string when libvlc has none.
+    ///
+    /// libvlc returns an allocated string that must be freed with `libvlc_free`; that happens here, so callers get
+    /// a plain `String`.
+    #[must_use]
+    pub fn mrl(&self) -> String {
+        // SAFETY: the media is alive and the call returns either NULL or a libvlc-allocated string.
+        unsafe {
+            let raw = match self.lib.backend() {
+                Backend::Vlc3 => (self.lib.v3().expect("v3 table").libvlc_media_get_mrl)(self.as_ptr()),
+                Backend::Vlc4 => (self.lib.v4().expect("v4 table").libvlc_media_get_mrl)(self.as_ptr()),
+            };
+            if raw.is_null() {
+                return String::new();
+            }
+            let value = std::ffi::CStr::from_ptr(raw).to_string_lossy().into_owned();
+            self.free_c_string(raw);
+            value
+        }
+    }
+
+    /// Read one metadata field, or `None` when libvlc has no value.
+    ///
+    /// Metadata is only populated after the media has been parsed or played; P4-B4 reads it for playback info.
+    #[must_use]
+    pub fn meta(&self, meta: c_int) -> Option<String> {
+        // SAFETY: the media is alive; libvlc returns NULL or a libvlc-allocated string.
+        unsafe {
+            let raw = match self.lib.backend() {
+                Backend::Vlc3 => {
+                    (self.lib.v3().expect("v3 table").libvlc_media_get_meta)(self.as_ptr(), meta)
+                }
+                Backend::Vlc4 => {
+                    (self.lib.v4().expect("v4 table").libvlc_media_get_meta)(self.as_ptr(), meta)
+                }
+            };
+            if raw.is_null() {
+                return None;
+            }
+            let value = std::ffi::CStr::from_ptr(raw).to_string_lossy().into_owned();
+            self.free_c_string(raw);
+            Some(value)
+        }
+    }
+
+    /// The media duration in **microseconds**, or a negative value when unknown.
+    #[must_use]
+    pub fn duration_us(&self) -> i64 {
+        // SAFETY: the media is alive; the call has no preconditions beyond that.
+        let raw = unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => (self.lib.v3().expect("v3 table").libvlc_media_get_duration)(self.as_ptr()),
+                Backend::Vlc4 => (self.lib.v4().expect("v4 table").libvlc_media_get_duration)(self.as_ptr()),
+            }
+        };
+        self.lib.backend().time_unit().to_micros_opt(raw).unwrap_or(raw)
+    }
+
+    /// Hand a libvlc-allocated `char *` back to `libvlc_free`.
+    ///
+    /// # Safety
+    ///
+    /// `ptr` must be a non-NULL string allocated by libvlc for this process and not freed yet.
+    unsafe fn free_c_string(&self, ptr: *mut c_char) {
+        // SAFETY: the caller guarantees the pointer came from libvlc's allocator and is still live.
+        unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => (self.lib.v3().expect("v3 table").libvlc_free)(ptr.cast()),
+                Backend::Vlc4 => (self.lib.v4().expect("v4 table").libvlc_free)(ptr.cast()),
+            }
+        }
+    }
+}
+
+impl Drop for Media {
+    fn drop(&mut self) {
+        // SAFETY: `raw` came from `libvlc_media_new_*` and has not been released. The player retains its own
+        // reference when it is given a media, so dropping the descriptor first is safe.
+        unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => {
+                    (self.lib.v3().expect("v3 table").libvlc_media_release)(self.raw.as_ptr());
+                }
+                Backend::Vlc4 => {
+                    (self.lib.v4().expect("v4 table").libvlc_media_release)(self.raw.as_ptr());
+                }
+            }
+        }
+    }
+}
+
+/// State kept alive for as long as a 3.x player exists.
+struct V3State {
+    /// The player's event manager, owned by the player.
+    manager: *mut LibvlcEventManager,
+    /// The userdata every callback receives.
+    sink: NonNull<EventSink>,
+    /// Events that were attached successfully, so `Drop` detaches exactly those.
+    attached: Vec<(c_int, &'static str)>,
+}
+
+/// State kept alive for as long as a 4.x player exists.
+///
+/// The callback struct is passed by pointer to `libvlc_media_player_new` and must not move or be freed until the
+/// player is destroyed, so it lives in a `Box` owned by [`MediaPlayer`] and its address is taken only after boxing.
+struct V4State {
+    /// The struct libvlc reads.
+    cbs: MediaPlayerCbsV4,
+    /// The userdata every callback receives.
+    sink: EventSink,
+}
+
+/// A libvlc media player (`libvlc_media_player_t`).
+///
+/// Borrows its [`Instance`]: libvlc requires the instance to outlive every player created from it, and the lifetime
+/// makes that a compile-time rule instead of a comment. `!Send` and `!Sync` (see the module docs).
+pub struct MediaPlayer<'i> {
+    lib: &'static Libvlc,
+    raw: NonNull<LibvlcMediaPlayer>,
+    /// 4.x callback state; `None` on 3.x.
+    v4: Option<Box<V4State>>,
+    /// 3.x event state; `None` on 4.x or when no handler was installed.
+    v3: Option<V3State>,
+    _instance: std::marker::PhantomData<&'i Instance>,
+}
+
+impl std::fmt::Debug for MediaPlayer<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MediaPlayer")
+            .field("backend", &self.lib.backend())
+            .field("state", &self.state())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'i> MediaPlayer<'i> {
+    /// Create a player, optionally subscribing to every event.
+    fn new(instance: &'i Instance, handler: Option<EventHandler>) -> Result<Self, HandleError> {
+        let lib = instance.lib;
+
+        match lib.backend() {
+            Backend::Vlc3 => {
+                // SAFETY: the instance is alive and outlives the returned player.
+                let raw = unsafe { (lib.v3().expect("v3 table").libvlc_media_player_new)(instance.as_ptr()) };
+                let raw = NonNull::new(raw).ok_or(HandleError::PlayerCreation)?;
+                let mut player = Self {
+                    lib,
+                    raw,
+                    v4: None,
+                    v3: None,
+                    _instance: std::marker::PhantomData,
+                };
+                // 3.x has no constructor callbacks: the event manager is populated after creation.
+                if let Some(handler) = handler {
+                    player.attach_v3_events(EventSink { handler })?;
+                }
+                Ok(player)
+            }
+            Backend::Vlc4 => {
+                let boxed = Box::new(V4State {
+                    cbs: v4_callbacks(),
+                    // With no handler the callbacks still fire; the no-op keeps the code path uniform.
+                    sink: EventSink {
+                        handler: handler.unwrap_or_else(|| Arc::new(|_| {})),
+                    },
+                });
+                // The box is heap-allocated, so both pointers below stay valid after the box moves into the player.
+                let cbs_ptr: *const MediaPlayerCbsV4 = &boxed.cbs;
+                let opaque = std::ptr::from_ref(&boxed.sink).cast_mut().cast::<c_void>();
+
+                // SAFETY: the instance is alive; `cbs_ptr` and `opaque` point into `boxed`, whose address is stable
+                // for as long as the player exists (the box is moved, not reallocated). libvlc requires both to
+                // stay alive until the player is released, which `Drop` guarantees.
+                let raw = unsafe {
+                    (lib.v4().expect("v4 table").libvlc_media_player_new)(instance.as_ptr(), cbs_ptr, opaque)
+                };
+                let raw = NonNull::new(raw).ok_or(HandleError::PlayerCreation)?;
+                Ok(Self {
+                    lib,
+                    raw,
+                    v4: Some(boxed),
+                    v3: None,
+                    _instance: std::marker::PhantomData,
+                })
+            }
+        }
+    }
+
+    /// Subscribe to every event in [`crate::abi::types::event`].
+    fn attach_v3_events(&mut self, sink: EventSink) -> Result<(), HandleError> {
+        let api = self.lib.v3().expect("v3 table");
+
+        // SAFETY: the player is alive; `libvlc_media_player_event_manager` returns a pointer owned by the player.
+        let manager = unsafe { (api.libvlc_media_player_event_manager)(self.raw.as_ptr()) };
+        if manager.is_null() {
+            return Err(HandleError::EventAttach {
+                event: "libvlc_media_player_event_manager",
+                code: -1,
+            });
+        }
+
+        // The sink is leaked into a stable allocation owned by the player and freed in `Drop` after detaching.
+        let sink = NonNull::new(Box::into_raw(Box::new(sink))).expect("box pointer is non-null");
+        let mut attached = Vec::with_capacity(V3_EVENTS.len());
+
+        for (kind, name) in V3_EVENTS {
+            // SAFETY: `manager` belongs to the player, `on_v3_event` has the `libvlc_callback_t` signature, and the
+            // sink stays alive until every event is detached in `Drop`.
+            let rc =
+                unsafe { (api.libvlc_event_attach)(manager, *kind, Some(on_v3_event), sink.as_ptr().cast()) };
+            if rc != 0 {
+                // Roll back: `libvlc_event_detach` aborts when the listener is not registered, so only the
+                // successfully attached events may be detached.
+                for (kind, _) in &attached {
+                    // SAFETY: this triple was attached above and is being detached for the first time.
+                    unsafe {
+                        (api.libvlc_event_detach)(manager, *kind, Some(on_v3_event), sink.as_ptr().cast());
+                    }
+                }
+                // SAFETY: no callback can reach the sink any more, and it came from `Box::into_raw` above.
+                unsafe { drop(Box::from_raw(sink.as_ptr())) };
+                return Err(HandleError::EventAttach {
+                    event: name,
+                    code: rc,
+                });
+            }
+            attached.push((*kind, *name));
+        }
+
+        self.v3 = Some(V3State {
+            manager,
+            sink,
+            attached,
+        });
+        Ok(())
+    }
+
+    /// The raw player pointer, for the sibling `player` module.
+    pub(crate) fn as_ptr(&self) -> *mut LibvlcMediaPlayer {
+        self.raw.as_ptr()
+    }
+
+    /// The ABI in use.
+    #[must_use]
+    pub fn backend(&self) -> Backend {
+        self.lib.backend()
+    }
+
+    /// The runtime this player belongs to.
+    #[must_use]
+    pub fn lib(&self) -> &'static Libvlc {
+        self.lib
+    }
+
+    /// Replace the media the player will play.
+    pub fn set_media(&self, media: &Media) {
+        // SAFETY: both objects are alive; libvlc retains the media itself.
+        unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => (self.lib.v3().expect("v3 table").libvlc_media_player_set_media)(
+                    self.as_ptr(),
+                    media.as_ptr(),
+                ),
+                Backend::Vlc4 => (self.lib.v4().expect("v4 table").libvlc_media_player_set_media)(
+                    self.as_ptr(),
+                    media.as_ptr(),
+                ),
+            }
+        }
+    }
+
+    /// Start or resume playback.
+    ///
+    /// # Errors
+    ///
+    /// [`HandleError::Call`] when libvlc refuses to start (usually a missing plugin).
+    ///
+    /// # Deadlock
+    ///
+    /// Never call this from an event handler (ADR-0003).
+    pub fn play(&self) -> Result<(), HandleError> {
+        // SAFETY: the player is alive; `play` starts its worker thread.
+        let rc = unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => (self.lib.v3().expect("v3 table").libvlc_media_player_play)(self.as_ptr()),
+                Backend::Vlc4 => (self.lib.v4().expect("v4 table").libvlc_media_player_play)(self.as_ptr()),
+            }
+        };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(HandleError::Call {
+                operation: "libvlc_media_player_play",
+                code: rc,
+            })
+        }
+    }
+
+    /// Toggle pause.
+    pub fn pause(&self) {
+        // SAFETY: the player is alive.
+        unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => {
+                    (self.lib.v3().expect("v3 table").libvlc_media_player_pause)(self.as_ptr());
+                }
+                Backend::Vlc4 => {
+                    (self.lib.v4().expect("v4 table").libvlc_media_player_pause)(self.as_ptr());
+                }
+            }
+        }
+    }
+
+    /// Set the pause state explicitly (`true` pauses).
+    pub fn set_pause(&self, paused: bool) {
+        let value = c_int::from(paused);
+        // SAFETY: the player is alive.
+        unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => {
+                    (self.lib.v3().expect("v3 table").libvlc_media_player_set_pause)(self.as_ptr(), value);
+                }
+                Backend::Vlc4 => {
+                    (self.lib.v4().expect("v4 table").libvlc_media_player_set_pause)(self.as_ptr(), value);
+                }
+            }
+        }
+    }
+
+    /// Stop playback.
+    ///
+    /// 3.x `stop` is synchronous and blocks until the input thread is gone; 4.x only schedules the stop
+    /// (`stop_async`). **Never call this from an event handler** — see the module docs.
+    ///
+    /// # Errors
+    ///
+    /// [`HandleError::Call`] when 4.x refuses to schedule the stop.
+    pub fn stop(&self) -> Result<(), HandleError> {
+        // SAFETY: the player is alive.
+        unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => {
+                    (self.lib.v3().expect("v3 table").libvlc_media_player_stop)(self.as_ptr());
+                    Ok(())
+                }
+                Backend::Vlc4 => {
+                    let rc = (self.lib.v4().expect("v4 table").libvlc_media_player_stop_async)(self.as_ptr());
+                    if rc == 0 {
+                        Ok(())
+                    } else {
+                        Err(HandleError::Call {
+                            operation: "libvlc_media_player_stop_async",
+                            code: rc,
+                        })
+                    }
+                }
+            }
+        }
+    }
+
+    /// The current state.
+    #[must_use]
+    pub fn state(&self) -> PlayerState {
+        // SAFETY: the player is alive.
+        let raw = unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => {
+                    (self.lib.v3().expect("v3 table").libvlc_media_player_get_state)(self.as_ptr())
+                }
+                Backend::Vlc4 => {
+                    (self.lib.v4().expect("v4 table").libvlc_media_player_get_state)(self.as_ptr())
+                }
+            }
+        };
+        PlayerState::from_raw(self.lib.backend(), raw)
+    }
+
+    /// Current position in **microseconds**, or a negative value when unknown.
+    #[must_use]
+    pub fn time_us(&self) -> i64 {
+        // SAFETY: the player is alive.
+        let raw = unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => {
+                    (self.lib.v3().expect("v3 table").libvlc_media_player_get_time)(self.as_ptr())
+                }
+                Backend::Vlc4 => {
+                    (self.lib.v4().expect("v4 table").libvlc_media_player_get_time)(self.as_ptr())
+                }
+            }
+        };
+        to_micros_or_sentinel(self.lib.backend().time_unit(), raw)
+    }
+
+    /// Seek to `time_us` microseconds.
+    ///
+    /// # Errors
+    ///
+    /// [`HandleError::Call`] when 4.x rejects the seek. 3.x `set_time` has no return value.
+    pub fn set_time_us(&self, time_us: i64) -> Result<(), HandleError> {
+        // µs → ms is a division, so it cannot overflow; rounding towards zero is what libvlc expects.
+        let raw = self.lib.backend().time_unit().from_micros(time_us);
+        // SAFETY: the player is alive.
+        unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => {
+                    (self.lib.v3().expect("v3 table").libvlc_media_player_set_time)(self.as_ptr(), raw);
+                    Ok(())
+                }
+                Backend::Vlc4 => {
+                    // `b_fast = false`: seek accurately rather than dropping frames.
+                    let rc = (self.lib.v4().expect("v4 table").libvlc_media_player_set_time)(
+                        self.as_ptr(),
+                        raw,
+                        false,
+                    );
+                    if rc == 0 {
+                        Ok(())
+                    } else {
+                        Err(HandleError::Call {
+                            operation: "libvlc_media_player_set_time",
+                            code: rc,
+                        })
+                    }
+                }
+            }
+        }
+    }
+
+    /// Media length in **microseconds**, or a negative value when unknown.
+    #[must_use]
+    pub fn length_us(&self) -> i64 {
+        // SAFETY: the player is alive.
+        let raw = unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => {
+                    (self.lib.v3().expect("v3 table").libvlc_media_player_get_length)(self.as_ptr())
+                }
+                Backend::Vlc4 => {
+                    (self.lib.v4().expect("v4 table").libvlc_media_player_get_length)(self.as_ptr())
+                }
+            }
+        };
+        to_micros_or_sentinel(self.lib.backend().time_unit(), raw)
+    }
+
+    /// Playback position as a fraction, 0.0–1.0.
+    #[must_use]
+    pub fn position(&self) -> f64 {
+        // SAFETY: the player is alive.
+        unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => f64::from((self
+                    .lib
+                    .v3()
+                    .expect("v3 table")
+                    .libvlc_media_player_get_position)(
+                    self.as_ptr()
+                )),
+                Backend::Vlc4 => {
+                    (self.lib.v4().expect("v4 table").libvlc_media_player_get_position)(self.as_ptr())
+                }
+            }
+        }
+    }
+
+    /// Seek to a fraction of the media, 0.0–1.0.
+    ///
+    /// # Errors
+    ///
+    /// [`HandleError::Call`] when 4.x rejects the seek. 3.x `set_position` has no return value.
+    pub fn set_position(&self, position: f64) -> Result<(), HandleError> {
+        // SAFETY: the player is alive.
+        unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => {
+                    (self.lib.v3().expect("v3 table").libvlc_media_player_set_position)(
+                        self.as_ptr(),
+                        position as f32,
+                    );
+                    Ok(())
+                }
+                Backend::Vlc4 => {
+                    let rc = (self.lib.v4().expect("v4 table").libvlc_media_player_set_position)(
+                        self.as_ptr(),
+                        position,
+                        false,
+                    );
+                    if rc == 0 {
+                        Ok(())
+                    } else {
+                        Err(HandleError::Call {
+                            operation: "libvlc_media_player_set_position",
+                            code: rc,
+                        })
+                    }
+                }
+            }
+        }
+    }
+
+    /// Playback rate; 1.0 is normal speed.
+    #[must_use]
+    pub fn rate(&self) -> f32 {
+        // SAFETY: the player is alive.
+        unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => {
+                    (self.lib.v3().expect("v3 table").libvlc_media_player_get_rate)(self.as_ptr())
+                }
+                Backend::Vlc4 => {
+                    (self.lib.v4().expect("v4 table").libvlc_media_player_get_rate)(self.as_ptr())
+                }
+            }
+        }
+    }
+
+    /// Set the playback rate.
+    ///
+    /// # Errors
+    ///
+    /// [`HandleError::Call`] when libvlc rejects the rate.
+    pub fn set_rate(&self, rate: f32) -> Result<(), HandleError> {
+        // SAFETY: the player is alive.
+        let rc = unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => {
+                    (self.lib.v3().expect("v3 table").libvlc_media_player_set_rate)(self.as_ptr(), rate)
+                }
+                Backend::Vlc4 => {
+                    (self.lib.v4().expect("v4 table").libvlc_media_player_set_rate)(self.as_ptr(), rate)
+                }
+            }
+        };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(HandleError::Call {
+                operation: "libvlc_media_player_set_rate",
+                code: rc,
+            })
+        }
+    }
+
+    /// Whether the current media can be seeked.
+    #[must_use]
+    pub fn is_seekable(&self) -> bool {
+        // SAFETY: the player is alive.
+        unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => {
+                    (self.lib.v3().expect("v3 table").libvlc_media_player_is_seekable)(self.as_ptr()) != 0
+                }
+                Backend::Vlc4 => {
+                    (self.lib.v4().expect("v4 table").libvlc_media_player_is_seekable)(self.as_ptr())
+                }
+            }
+        }
+    }
+
+    /// Whether the current media can be paused.
+    #[must_use]
+    pub fn can_pause(&self) -> bool {
+        // SAFETY: the player is alive.
+        unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => {
+                    (self.lib.v3().expect("v3 table").libvlc_media_player_can_pause)(self.as_ptr()) != 0
+                }
+                Backend::Vlc4 => {
+                    (self.lib.v4().expect("v4 table").libvlc_media_player_can_pause)(self.as_ptr())
+                }
+            }
+        }
+    }
+
+    /// The number of video outputs, which is non-zero only while a video track is playing.
+    #[must_use]
+    pub fn has_vout(&self) -> u32 {
+        // SAFETY: the player is alive.
+        unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => {
+                    (self.lib.v3().expect("v3 table").libvlc_media_player_has_vout)(self.as_ptr())
+                }
+                Backend::Vlc4 => {
+                    (self.lib.v4().expect("v4 table").libvlc_media_player_has_vout)(self.as_ptr())
+                }
+            }
+        }
+    }
+
+    /// Current volume as a percentage, 0–200; a negative value means "no audio output".
+    #[must_use]
+    pub fn volume(&self) -> i32 {
+        // SAFETY: the player is alive.
+        unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => (self.lib.v3().expect("v3 table").libvlc_audio_get_volume)(self.as_ptr()),
+                Backend::Vlc4 => (self.lib.v4().expect("v4 table").libvlc_audio_get_volume)(self.as_ptr()),
+            }
+        }
+    }
+
+    /// Set the volume as a percentage, 0–200.
+    ///
+    /// # Errors
+    ///
+    /// [`HandleError::Call`] when libvlc rejects the value (typically because there is no audio output).
+    pub fn set_volume(&self, volume: i32) -> Result<(), HandleError> {
+        // SAFETY: the player is alive.
+        let rc = unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => {
+                    (self.lib.v3().expect("v3 table").libvlc_audio_set_volume)(self.as_ptr(), volume)
+                }
+                Backend::Vlc4 => {
+                    (self.lib.v4().expect("v4 table").libvlc_audio_set_volume)(self.as_ptr(), volume)
+                }
+            }
+        };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(HandleError::Call {
+                operation: "libvlc_audio_set_volume",
+                code: rc,
+            })
+        }
+    }
+
+    /// Whether audio is muted.
+    #[must_use]
+    pub fn is_muted(&self) -> bool {
+        // SAFETY: the player is alive.
+        unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => (self.lib.v3().expect("v3 table").libvlc_audio_get_mute)(self.as_ptr()) != 0,
+                Backend::Vlc4 => (self.lib.v4().expect("v4 table").libvlc_audio_get_mute)(self.as_ptr()) != 0,
+            }
+        }
+    }
+
+    /// Mute or unmute.
+    pub fn set_muted(&self, muted: bool) {
+        let value = c_int::from(muted);
+        // SAFETY: the player is alive.
+        unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => {
+                    (self.lib.v3().expect("v3 table").libvlc_audio_set_mute)(self.as_ptr(), value);
+                }
+                Backend::Vlc4 => {
+                    (self.lib.v4().expect("v4 table").libvlc_audio_set_mute)(self.as_ptr(), value);
+                }
+            }
+        }
+    }
+
+    /// Subtitle delay in **microseconds**.
+    #[must_use]
+    pub fn subtitle_delay_us(&self) -> i64 {
+        // SAFETY: the player is alive.
+        unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => (self.lib.v3().expect("v3 table").libvlc_video_get_spu_delay)(self.as_ptr()),
+                Backend::Vlc4 => (self.lib.v4().expect("v4 table").libvlc_video_get_spu_delay)(self.as_ptr()),
+            }
+        }
+    }
+
+    /// Set the subtitle delay in **microseconds**.
+    ///
+    /// # Errors
+    ///
+    /// [`HandleError::Call`] when libvlc rejects the value.
+    pub fn set_subtitle_delay_us(&self, delay_us: i64) -> Result<(), HandleError> {
+        // SAFETY: the player is alive.
+        let rc = unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => {
+                    (self.lib.v3().expect("v3 table").libvlc_video_set_spu_delay)(self.as_ptr(), delay_us)
+                }
+                Backend::Vlc4 => {
+                    (self.lib.v4().expect("v4 table").libvlc_video_set_spu_delay)(self.as_ptr(), delay_us)
+                }
+            }
+        };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(HandleError::Call {
+                operation: "libvlc_video_set_spu_delay",
+                code: rc,
+            })
+        }
+    }
+
+    /// Audio delay in **microseconds**.
+    #[must_use]
+    pub fn audio_delay_us(&self) -> i64 {
+        // SAFETY: the player is alive.
+        unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => (self.lib.v3().expect("v3 table").libvlc_audio_get_delay)(self.as_ptr()),
+                Backend::Vlc4 => (self.lib.v4().expect("v4 table").libvlc_audio_get_delay)(self.as_ptr()),
+            }
+        }
+    }
+
+    /// Set the audio delay in **microseconds**.
+    ///
+    /// # Errors
+    ///
+    /// [`HandleError::Call`] when libvlc rejects the value.
+    pub fn set_audio_delay_us(&self, delay_us: i64) -> Result<(), HandleError> {
+        // SAFETY: the player is alive.
+        let rc = unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => {
+                    (self.lib.v3().expect("v3 table").libvlc_audio_set_delay)(self.as_ptr(), delay_us)
+                }
+                Backend::Vlc4 => {
+                    (self.lib.v4().expect("v4 table").libvlc_audio_set_delay)(self.as_ptr(), delay_us)
+                }
+            }
+        };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(HandleError::Call {
+                operation: "libvlc_audio_set_delay",
+                code: rc,
+            })
+        }
+    }
+
+    /// The video dimensions in pixels, or `None` while no video output exists.
+    #[must_use]
+    pub fn video_size(&self) -> Option<(u32, u32)> {
+        let mut width: c_uint = 0;
+        let mut height: c_uint = 0;
+        // SAFETY: the player is alive and both out-parameters are valid for writes.
+        let rc = unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => (self.lib.v3().expect("v3 table").libvlc_video_get_size)(
+                    self.as_ptr(),
+                    0,
+                    &raw mut width,
+                    &raw mut height,
+                ),
+                Backend::Vlc4 => (self.lib.v4().expect("v4 table").libvlc_video_get_size)(
+                    self.as_ptr(),
+                    0,
+                    &raw mut width,
+                    &raw mut height,
+                ),
+            }
+        };
+        (rc == 0 && width > 0 && height > 0).then_some((width, height))
+    }
+
+    /// Write a snapshot of the current video frame to `path`.
+    ///
+    /// Requires a real video output: with `--vout=dummy` libvlc fails with "no video" (see `context/playback.md`).
+    ///
+    /// # Errors
+    ///
+    /// [`HandleError::InteriorNul`] or [`HandleError::Call`].
+    pub fn take_snapshot(&self, path: &Path, width: u32, height: u32) -> Result<(), HandleError> {
+        let c_path =
+            CString::new(path.as_os_str().as_encoded_bytes()).map_err(|_| HandleError::InteriorNul)?;
+        // SAFETY: the player is alive and `c_path` outlives the call.
+        let rc = unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => (self.lib.v3().expect("v3 table").libvlc_video_take_snapshot)(
+                    self.as_ptr(),
+                    0,
+                    c_path.as_ptr(),
+                    width,
+                    height,
+                ),
+                Backend::Vlc4 => (self.lib.v4().expect("v4 table").libvlc_video_take_snapshot)(
+                    self.as_ptr(),
+                    0,
+                    c_path.as_ptr(),
+                    width,
+                    height,
+                ),
+            }
+        };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(HandleError::Call {
+                operation: "libvlc_video_take_snapshot",
+                code: rc,
+            })
+        }
+    }
+
+    /// Set the video aspect ratio (`"16:9"`, or an empty string to reset).
+    pub fn set_aspect_ratio(&self, aspect: &str) {
+        let Ok(c_aspect) = CString::new(aspect) else {
+            return;
+        };
+        // SAFETY: the player is alive and `c_aspect` outlives the call.
+        unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => (self.lib.v3().expect("v3 table").libvlc_video_set_aspect_ratio)(
+                    self.as_ptr(),
+                    c_aspect.as_ptr(),
+                ),
+                Backend::Vlc4 => (self.lib.v4().expect("v4 table").libvlc_video_set_aspect_ratio)(
+                    self.as_ptr(),
+                    c_aspect.as_ptr(),
+                ),
+            }
+        }
+    }
+
+    /// Set the video crop geometry (`"640x480"`, or an empty string to reset).
+    ///
+    /// 4.x has no `libvlc_video_set_crop_geometry`; it exposes `set_crop_ratio` / `set_crop_window` /
+    /// `set_crop_border` instead, and `WxH` is expressed as `set_crop_window(0, 0, W, H)`. An aspect-ratio style
+    /// geometry (`"16:9"`) has no 4.x equivalent and is reported as unsupported.
+    ///
+    /// # Errors
+    ///
+    /// [`HandleError::InteriorNul`] or [`HandleError::Call`] on 4.x when the geometry cannot be expressed; never
+    /// on 3.x.
+    pub fn set_crop_geometry(&self, geometry: &str) -> Result<(), HandleError> {
+        match self.lib.backend() {
+            Backend::Vlc3 => {
+                let Ok(c_geometry) = CString::new(geometry) else {
+                    return Err(HandleError::InteriorNul);
+                };
+                // SAFETY: the player is alive and `c_geometry` outlives the call.
+                unsafe {
+                    (self.lib.v3().expect("v3 table").libvlc_video_set_crop_geometry)(
+                        self.as_ptr(),
+                        c_geometry.as_ptr(),
+                    );
+                }
+                Ok(())
+            }
+            Backend::Vlc4 => {
+                let api = self.lib.v4().expect("v4 table");
+                if geometry.is_empty() {
+                    // SAFETY: the player is alive; a zero window means "no crop".
+                    unsafe { (api.libvlc_video_set_crop_window)(self.as_ptr(), 0, 0, 0, 0) };
+                    return Ok(());
+                }
+                let Some((width, height)) = parse_pixel_geometry(geometry) else {
+                    return Err(HandleError::Call {
+                        operation: "libvlc_video_set_crop_window",
+                        code: -1,
+                    });
+                };
+                // SAFETY: the player is alive.
+                unsafe {
+                    (api.libvlc_video_set_crop_window)(self.as_ptr(), 0, 0, width, height);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// The current chapter index.
+    #[must_use]
+    pub fn chapter(&self) -> i32 {
+        // SAFETY: the player is alive.
+        unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => {
+                    (self.lib.v3().expect("v3 table").libvlc_media_player_get_chapter)(self.as_ptr())
+                }
+                Backend::Vlc4 => {
+                    (self.lib.v4().expect("v4 table").libvlc_media_player_get_chapter)(self.as_ptr())
+                }
+            }
+        }
+    }
+
+    /// Seek to a chapter index.
+    pub fn set_chapter(&self, chapter: i32) {
+        // SAFETY: the player is alive.
+        unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => {
+                    (self.lib.v3().expect("v3 table").libvlc_media_player_set_chapter)(
+                        self.as_ptr(),
+                        chapter,
+                    );
+                }
+                Backend::Vlc4 => {
+                    (self.lib.v4().expect("v4 table").libvlc_media_player_set_chapter)(
+                        self.as_ptr(),
+                        chapter,
+                    );
+                }
+            }
+        }
+    }
+
+    /// The number of chapters in the current title, or -1 when unknown.
+    #[must_use]
+    pub fn chapter_count(&self) -> i32 {
+        // SAFETY: the player is alive.
+        unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => (self
+                    .lib
+                    .v3()
+                    .expect("v3 table")
+                    .libvlc_media_player_get_chapter_count)(self.as_ptr()),
+                Backend::Vlc4 => (self
+                    .lib
+                    .v4()
+                    .expect("v4 table")
+                    .libvlc_media_player_get_chapter_count)(self.as_ptr()),
+            }
+        }
+    }
+
+    /// The number of chapters in `title`, or -1 when unknown.
+    #[must_use]
+    pub fn chapter_count_for_title(&self, title: i32) -> i32 {
+        // SAFETY: the player is alive.
+        unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => (self
+                    .lib
+                    .v3()
+                    .expect("v3 table")
+                    .libvlc_media_player_get_chapter_count_for_title)(
+                    self.as_ptr(), title
+                ),
+                Backend::Vlc4 => (self
+                    .lib
+                    .v4()
+                    .expect("v4 table")
+                    .libvlc_media_player_get_chapter_count_for_title)(
+                    self.as_ptr(), title
+                ),
+            }
+        }
+    }
+
+    /// Advance to the next chapter.
+    pub fn next_chapter(&self) {
+        // SAFETY: the player is alive.
+        unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => {
+                    (self.lib.v3().expect("v3 table").libvlc_media_player_next_chapter)(self.as_ptr());
+                }
+                Backend::Vlc4 => {
+                    (self.lib.v4().expect("v4 table").libvlc_media_player_next_chapter)(self.as_ptr());
+                }
+            }
+        }
+    }
+
+    /// Go back to the previous chapter.
+    pub fn previous_chapter(&self) {
+        // SAFETY: the player is alive.
+        unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => {
+                    (self
+                        .lib
+                        .v3()
+                        .expect("v3 table")
+                        .libvlc_media_player_previous_chapter)(self.as_ptr());
+                }
+                Backend::Vlc4 => {
+                    (self
+                        .lib
+                        .v4()
+                        .expect("v4 table")
+                        .libvlc_media_player_previous_chapter)(self.as_ptr());
+                }
+            }
+        }
+    }
+
+    /// The current title index.
+    #[must_use]
+    pub fn title(&self) -> i32 {
+        // SAFETY: the player is alive.
+        unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => {
+                    (self.lib.v3().expect("v3 table").libvlc_media_player_get_title)(self.as_ptr())
+                }
+                Backend::Vlc4 => {
+                    (self.lib.v4().expect("v4 table").libvlc_media_player_get_title)(self.as_ptr())
+                }
+            }
+        }
+    }
+
+    /// The number of titles, or -1 when unknown.
+    #[must_use]
+    pub fn title_count(&self) -> i32 {
+        // SAFETY: the player is alive.
+        unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => (self
+                    .lib
+                    .v3()
+                    .expect("v3 table")
+                    .libvlc_media_player_get_title_count)(self.as_ptr()),
+                Backend::Vlc4 => (self
+                    .lib
+                    .v4()
+                    .expect("v4 table")
+                    .libvlc_media_player_get_title_count)(self.as_ptr()),
+            }
+        }
+    }
+
+    /// Display the current title over the video for `timeout_ms` milliseconds.
+    pub fn set_video_title_display(&self, position: c_int, timeout_ms: u32) {
+        // SAFETY: the player is alive.
+        unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => (self
+                    .lib
+                    .v3()
+                    .expect("v3 table")
+                    .libvlc_media_player_set_video_title_display)(
+                    self.as_ptr(), position, timeout_ms
+                ),
+                Backend::Vlc4 => (self
+                    .lib
+                    .v4()
+                    .expect("v4 table")
+                    .libvlc_media_player_set_video_title_display)(
+                    self.as_ptr(), position, timeout_ms
+                ),
+            }
+        }
+    }
+
+    /// Step one frame forward. Requires a paused video output.
+    pub fn next_frame(&self) {
+        // SAFETY: the player is alive.
+        unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => {
+                    (self.lib.v3().expect("v3 table").libvlc_media_player_next_frame)(self.as_ptr());
+                }
+                Backend::Vlc4 => {
+                    (self.lib.v4().expect("v4 table").libvlc_media_player_next_frame)(self.as_ptr());
+                }
+            }
+        }
+    }
+
+    /// Step one frame backward (4.x only; 3.x has no such call).
+    ///
+    /// # Errors
+    ///
+    /// [`HandleError::Call`] when running on 3.x.
+    pub fn previous_frame(&self) -> Result<(), HandleError> {
+        match self.lib.backend() {
+            Backend::Vlc3 => Err(HandleError::Call {
+                operation: "libvlc_media_player_previous_frame (not in 3.x)",
+                code: -1,
+            }),
+            Backend::Vlc4 => {
+                // SAFETY: the player is alive.
+                unsafe {
+                    (self
+                        .lib
+                        .v4()
+                        .expect("v4 table")
+                        .libvlc_media_player_previous_frame)(self.as_ptr());
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Add a subtitle or audio slave (`file:///…` MRL), optionally selecting it immediately.
+    ///
+    /// # Errors
+    ///
+    /// [`HandleError::InteriorNul`] or [`HandleError::Call`].
+    pub fn add_slave(&self, kind: c_int, mrl: &str, select: bool) -> Result<(), HandleError> {
+        let c_mrl = CString::new(mrl).map_err(|_| HandleError::InteriorNul)?;
+        // SAFETY: the player is alive and `c_mrl` outlives the call.
+        let rc = unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => (self.lib.v3().expect("v3 table").libvlc_media_player_add_slave)(
+                    self.as_ptr(),
+                    kind,
+                    c_mrl.as_ptr(),
+                    select,
+                ),
+                Backend::Vlc4 => (self.lib.v4().expect("v4 table").libvlc_media_player_add_slave)(
+                    self.as_ptr(),
+                    kind,
+                    c_mrl.as_ptr(),
+                    select,
+                ),
+            }
+        };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(HandleError::Call {
+                operation: "libvlc_media_player_add_slave",
+                code: rc,
+            })
+        }
+    }
+
+    /// Current 4.x selected track, retained; `None` on 3.x or when nothing is selected.
+    ///
+    /// The caller becomes the owner of the returned track and must release it with
+    /// [`MediaPlayer::release_track`]. This is the 4.x replacement for 3.x's `get_track` /
+    /// `get_spu` integer ids.
+    ///
+    /// # Errors
+    ///
+    /// [`HandleError::Call`] on 3.x.
+    pub fn selected_track(
+        &self,
+        kind: c_int,
+    ) -> Result<Option<NonNull<crate::abi::types::MediaTrackV4>>, HandleError> {
+        match self.lib.backend() {
+            Backend::Vlc3 => Err(HandleError::Call {
+                operation: "libvlc_media_player_get_selected_track (not in 3.x)",
+                code: -1,
+            }),
+            Backend::Vlc4 => {
+                // SAFETY: the player is alive.
+                let raw = unsafe {
+                    (self
+                        .lib
+                        .v4()
+                        .expect("v4 table")
+                        .libvlc_media_player_get_selected_track)(self.as_ptr(), kind)
+                };
+                Ok(NonNull::new(raw))
+            }
+        }
+    }
+
+    /// Release a track returned by [`MediaPlayer::selected_track`] or
+    /// [`MediaPlayer::track_from_id`]. No-op on 3.x, whose track APIs do not hand out references.
+    pub fn release_track(&self, track: NonNull<crate::abi::types::MediaTrackV4>) {
+        if let Some(api) = self.lib.v4() {
+            // SAFETY: the caller owns the reference and releases it exactly once.
+            unsafe { (api.libvlc_media_track_release)(track.as_ptr()) };
+        }
+    }
+
+    /// Look up a 4.x track by its libvlc id, retained; `None` on 3.x or when the id is unknown.
+    ///
+    /// As with [`MediaPlayer::selected_track`], release the result with [`MediaPlayer::release_track`].
+    ///
+    /// # Errors
+    ///
+    /// [`HandleError::InteriorNul`] or [`HandleError::Call`] on 3.x.
+    pub fn track_from_id(
+        &self,
+        id: &str,
+    ) -> Result<Option<NonNull<crate::abi::types::MediaTrackV4>>, HandleError> {
+        match self.lib.backend() {
+            Backend::Vlc3 => Err(HandleError::Call {
+                operation: "libvlc_media_player_get_track_from_id (not in 3.x)",
+                code: -1,
+            }),
+            Backend::Vlc4 => {
+                let c_id = CString::new(id).map_err(|_| HandleError::InteriorNul)?;
+                // SAFETY: the player is alive and `c_id` outlives the call.
+                let raw = unsafe {
+                    (self
+                        .lib
+                        .v4()
+                        .expect("v4 table")
+                        .libvlc_media_player_get_track_from_id)(
+                        self.as_ptr(), c_id.as_ptr()
+                    )
+                };
+                Ok(NonNull::new(raw))
+            }
+        }
+    }
+
+    /// Select a 4.x track (as returned by [`MediaPlayer::selected_track`]).
+    ///
+    /// # Errors
+    ///
+    /// [`HandleError::Call`] on 3.x.
+    pub fn select_track(&self, track: NonNull<crate::abi::types::MediaTrackV4>) -> Result<(), HandleError> {
+        match self.lib.backend() {
+            Backend::Vlc3 => Err(HandleError::Call {
+                operation: "libvlc_media_player_select_track (not in 3.x)",
+                code: -1,
+            }),
+            Backend::Vlc4 => {
+                // SAFETY: the player is alive and the track reference is live for the duration of the call.
+                unsafe {
+                    (self.lib.v4().expect("v4 table").libvlc_media_player_select_track)(
+                        self.as_ptr(),
+                        track.as_ptr(),
+                    );
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Disable all 4.x tracks of one type (0 audio, 1 video, 2 text).
+    ///
+    /// # Errors
+    ///
+    /// [`HandleError::Call`] on 3.x.
+    pub fn unselect_track_type(&self, kind: c_int) -> Result<(), HandleError> {
+        match self.lib.backend() {
+            Backend::Vlc3 => Err(HandleError::Call {
+                operation: "libvlc_media_player_unselect_track_type (not in 3.x)",
+                code: -1,
+            }),
+            Backend::Vlc4 => {
+                // SAFETY: the player is alive.
+                unsafe {
+                    (self
+                        .lib
+                        .v4()
+                        .expect("v4 table")
+                        .libvlc_media_player_unselect_track_type)(self.as_ptr(), kind);
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+impl Drop for MediaPlayer<'_> {
+    fn drop(&mut self) {
+        match self.lib.backend() {
+            Backend::Vlc3 => {
+                if let Some(v3) = self.v3.take() {
+                    let api = self.lib.v3().expect("v3 table");
+                    for (kind, _) in v3.attached {
+                        // SAFETY: this exact triple was attached in `attach_v3_events` and is detached once here.
+                        // `libvlc_event_detach` aborts when it cannot find the listener, so only attached events
+                        // are passed.
+                        unsafe {
+                            (api.libvlc_event_detach)(
+                                v3.manager,
+                                kind,
+                                Some(on_v3_event),
+                                v3.sink.as_ptr().cast(),
+                            );
+                        }
+                    }
+                    // SAFETY: no listener can reach the sink now; it came from `Box::into_raw`.
+                    unsafe { drop(Box::from_raw(v3.sink.as_ptr())) };
+                }
+                // SAFETY: `raw` came from `libvlc_media_player_new` and has not been released. Detaching events
+                // first is required because the event manager dies with the player.
+                unsafe {
+                    (self.lib.v3().expect("v3 table").libvlc_media_player_release)(self.raw.as_ptr());
+                }
+            }
+            Backend::Vlc4 => {
+                // SAFETY: `raw` came from `libvlc_media_player_new` and has not been released. libvlc's destroy path
+                // detaches its callbacks from the player, so the callback struct may be dropped after this call.
+                unsafe {
+                    (self.lib.v4().expect("v4 table").libvlc_media_player_release)(self.raw.as_ptr());
+                }
+                // `v4` is dropped here, after the player no longer references it.
+                drop(self.v4.take());
+            }
+        }
+    }
+}
+
+/// Convert a raw libvlc time into microseconds, preserving any negative "unknown" sentinel.
+const fn to_micros_or_sentinel(unit: TimeUnit, raw: i64) -> i64 {
+    if raw < 0 { raw } else { unit.to_micros(raw) }
+}
+
+/// Parse a `"WxH"` geometry string.
+fn parse_pixel_geometry(geometry: &str) -> Option<(u32, u32)> {
+    let (width, height) = geometry.split_once('x')?;
+    Some((width.trim().parse().ok()?, height.trim().parse().ok()?))
+}
+
+/// Every event a 3.x player subscribes to, with its name for diagnostics.
+///
+/// This is the full list upstream `VlcMediaPlayer.cs` handles plus the events the state machine needs to observe
+/// (`Vout`, `SnapshotTaken`, `MediaChanged`). Attaching all of them is cheap: libvlc stores one listener record per
+/// entry.
+static V3_EVENTS: &[(c_int, &str)] = &[
+    (event::MEDIA_PLAYER_MEDIA_CHANGED, "MediaPlayerMediaChanged"),
+    (event::MEDIA_PLAYER_OPENING, "MediaPlayerOpening"),
+    (event::MEDIA_PLAYER_BUFFERING, "MediaPlayerBuffering"),
+    (event::MEDIA_PLAYER_PLAYING, "MediaPlayerPlaying"),
+    (event::MEDIA_PLAYER_PAUSED, "MediaPlayerPaused"),
+    (event::MEDIA_PLAYER_STOPPED, "MediaPlayerStopped"),
+    (event::MEDIA_PLAYER_END_REACHED, "MediaPlayerEndReached"),
+    (
+        event::MEDIA_PLAYER_ENCOUNTERED_ERROR,
+        "MediaPlayerEncounteredError",
+    ),
+    (event::MEDIA_PLAYER_TIME_CHANGED, "MediaPlayerTimeChanged"),
+    (event::MEDIA_PLAYER_POSITION_CHANGED, "MediaPlayerPositionChanged"),
+    (event::MEDIA_PLAYER_SEEKABLE_CHANGED, "MediaPlayerSeekableChanged"),
+    (event::MEDIA_PLAYER_PAUSABLE_CHANGED, "MediaPlayerPausableChanged"),
+    (event::MEDIA_PLAYER_TITLE_CHANGED, "MediaPlayerTitleChanged"),
+    (event::MEDIA_PLAYER_SNAPSHOT_TAKEN, "MediaPlayerSnapshotTaken"),
+    (event::MEDIA_PLAYER_LENGTH_CHANGED, "MediaPlayerLengthChanged"),
+    (event::MEDIA_PLAYER_VOUT, "MediaPlayerVout"),
+    (event::MEDIA_PLAYER_ES_ADDED, "MediaPlayerESAdded"),
+    (event::MEDIA_PLAYER_ES_DELETED, "MediaPlayerESDeleted"),
+    (event::MEDIA_PLAYER_ES_SELECTED, "MediaPlayerESSelected"),
+    (event::MEDIA_PLAYER_MUTED, "MediaPlayerMuted"),
+    (event::MEDIA_PLAYER_UNMUTED, "MediaPlayerUnmuted"),
+    (event::MEDIA_PLAYER_AUDIO_VOLUME, "MediaPlayerAudioVolume"),
+    (event::MEDIA_PLAYER_AUDIO_DEVICE, "MediaPlayerAudioDevice"),
+    (event::MEDIA_PLAYER_CHAPTER_CHANGED, "MediaPlayerChapterChanged"),
+];
+
+/// 3.x event callback. Dispatches on the event type and copies the payload out of the union.
+///
+/// # Safety
+///
+/// `event` must point at a `libvlc_event_t` libvlc just produced, and `data` must be the `EventSink` registered for
+/// the emitting player, which must still be alive.
+unsafe extern "C" fn on_v3_event(event: *const LibvlcEvent, data: *mut c_void) {
+    // SAFETY: the caller guarantees both pointers; reading them is the whole contract of `libvlc_callback_t`.
+    let Some(sink) = (unsafe { EventSink::from_opaque(data) }) else {
+        return;
+    };
+    let Some(event) = (unsafe { event.as_ref() }) else {
+        return;
+    };
+
+    // SAFETY: `type_` selects which union member is valid; each arm reads only that member.
+    let mapped = unsafe {
+        match event.type_ {
+            event::MEDIA_PLAYER_OPENING => PlayerEvent::Opening,
+            event::MEDIA_PLAYER_PLAYING => PlayerEvent::Playing,
+            event::MEDIA_PLAYER_PAUSED => PlayerEvent::Paused,
+            event::MEDIA_PLAYER_STOPPED => PlayerEvent::Stopped,
+            event::MEDIA_PLAYER_END_REACHED => PlayerEvent::EndReached,
+            event::MEDIA_PLAYER_ENCOUNTERED_ERROR => PlayerEvent::EncounteredError,
+            event::MEDIA_PLAYER_BUFFERING => {
+                // 3.x reports a percentage (0–100), 4.x a fraction (0–1); the port exposes 0.0–1.0 everywhere.
+                PlayerEvent::Buffering(event.u.media_player_buffering.new_cache / 100.0)
+            }
+            event::MEDIA_PLAYER_TIME_CHANGED => {
+                let time_ms = event.u.media_player_time_changed.new_time;
+                PlayerEvent::TimeChanged {
+                    time_us: to_micros_or_sentinel(TimeUnit::Milliseconds, time_ms),
+                }
+            }
+            event::MEDIA_PLAYER_POSITION_CHANGED => PlayerEvent::PositionChanged {
+                position: f64::from(event.u.media_player_position_changed.new_position),
+            },
+            event::MEDIA_PLAYER_LENGTH_CHANGED => PlayerEvent::LengthChanged {
+                length_us: to_micros_or_sentinel(
+                    TimeUnit::Milliseconds,
+                    event.u.media_player_length_changed.new_time,
+                ),
+            },
+            event::MEDIA_PLAYER_SEEKABLE_CHANGED => {
+                PlayerEvent::SeekableChanged(event.u.media_player_seekable_changed.new_value != 0)
+            }
+            event::MEDIA_PLAYER_PAUSABLE_CHANGED => {
+                PlayerEvent::PausableChanged(event.u.media_player_pausable_changed.new_value != 0)
+            }
+            event::MEDIA_PLAYER_VOUT => {
+                PlayerEvent::Vout(u32::try_from(event.u.media_player_vout.new_value).unwrap_or(0))
+            }
+            event::MEDIA_PLAYER_AUDIO_VOLUME => {
+                PlayerEvent::VolumeChanged(event.u.media_player_audio_volume.volume)
+            }
+            event::MEDIA_PLAYER_MUTED => PlayerEvent::MutedChanged(true),
+            event::MEDIA_PLAYER_UNMUTED => PlayerEvent::MutedChanged(false),
+            event::MEDIA_PLAYER_AUDIO_DEVICE => {
+                PlayerEvent::AudioDeviceChanged(c_string_opt(event.u.media_player_audio_device.device))
+            }
+            event::MEDIA_PLAYER_CHAPTER_CHANGED => {
+                PlayerEvent::ChapterChanged(event.u.media_player_chapter_changed.new_index)
+            }
+            event::MEDIA_PLAYER_TITLE_CHANGED => {
+                PlayerEvent::TitleChanged(event.u.media_player_title_changed.new_index)
+            }
+            event::MEDIA_PLAYER_MEDIA_CHANGED => PlayerEvent::MediaChanged,
+            event::MEDIA_PLAYER_ES_ADDED => PlayerEvent::EsAdded {
+                kind: event.u.media_player_es_changed.i_type,
+                id: event.u.media_player_es_changed.i_id,
+            },
+            event::MEDIA_PLAYER_ES_DELETED => PlayerEvent::EsDeleted {
+                kind: event.u.media_player_es_changed.i_type,
+                id: event.u.media_player_es_changed.i_id,
+            },
+            event::MEDIA_PLAYER_ES_SELECTED => PlayerEvent::EsSelected {
+                kind: event.u.media_player_es_changed.i_type,
+                id: event.u.media_player_es_changed.i_id,
+            },
+            event::MEDIA_PLAYER_SNAPSHOT_TAKEN => PlayerEvent::SnapshotTaken(PathBuf::from(
+                c_string_opt(event.u.media_player_snapshot_taken.psz_filename).unwrap_or_default(),
+            )),
+            // Everything else is attached for completeness but has no consumer yet.
+            _ => return,
+        }
+    };
+
+    sink.dispatch(mapped);
+}
+
+/// Copy a `const char *` into an owned `String`, treating NULL as absent.
+///
+/// # Safety
+///
+/// `ptr` must be NULL or a valid NUL-terminated string that stays alive for the duration of the call.
+unsafe fn c_string_opt(ptr: *const c_char) -> Option<String> {
+    if ptr.is_null() {
+        return None;
+    }
+    // SAFETY: the caller guarantees a valid NUL-terminated string.
+    Some(
+        unsafe { std::ffi::CStr::from_ptr(ptr) }
+            .to_string_lossy()
+            .into_owned(),
+    )
+}
+
+/// The 4.x callback table, with every callback the port consumes filled in.
+fn v4_callbacks() -> MediaPlayerCbsV4 {
+    MediaPlayerCbsV4 {
+        on_media_changed: Some(on_v4_media_changed),
+        on_media_stopping: Some(on_v4_media_stopping),
+        on_state_changed: Some(on_v4_state_changed),
+        on_buffering_changed: Some(on_v4_buffering_changed),
+        on_rate_changed: Some(on_v4_rate_changed),
+        on_position_changed: Some(on_v4_position_changed),
+        on_length_changed: Some(on_v4_length_changed),
+        on_screenshot_taken: Some(on_v4_screenshot_taken),
+        on_media_parsed: Some(on_v4_media_parsed),
+        on_media_meta_changed: Some(on_v4_media_meta_changed),
+        on_media_subitems_changed: Some(on_v4_media_subitems_changed),
+        on_vout_changed: Some(on_v4_vout_changed),
+        on_audio_volume_changed: Some(on_v4_audio_volume_changed),
+        on_audio_mute_changed: Some(on_v4_audio_mute_changed),
+        on_audio_device_changed: Some(on_v4_audio_device_changed),
+        ..MediaPlayerCbsV4::empty()
+    }
+}
+
+/// 4.x `on_state_changed`: maps the 4.x state enum onto the shared events.
+///
+/// # Safety
+///
+/// `opaque` must be the `EventSink` registered for the player, which must still be alive.
+unsafe extern "C" fn on_v4_state_changed(opaque: *mut c_void, state: c_int) {
+    // SAFETY: guaranteed by the caller.
+    let Some(sink) = (unsafe { EventSink::from_opaque(opaque) }) else {
+        return;
+    };
+    use crate::abi::types::state as s;
+    let event = match state {
+        s::V4_OPENING => PlayerEvent::Opening,
+        s::V4_PLAYING => PlayerEvent::Playing,
+        s::V4_PAUSED => PlayerEvent::Paused,
+        s::V4_STOPPED | s::V4_STOPPING => PlayerEvent::Stopped,
+        s::V4_ERROR => PlayerEvent::EncounteredError,
+        _ => return,
+    };
+    sink.dispatch(event);
+}
+
+/// 4.x `on_media_stopping`: the only place 4.x reports a natural end of stream.
+///
+/// # Safety
+///
+/// `opaque` must be the `EventSink` registered for the player, which must still be alive.
+unsafe extern "C" fn on_v4_media_stopping(opaque: *mut c_void, _media: *mut LibvlcMedia, reason: c_int) {
+    // SAFETY: guaranteed by the caller.
+    let Some(sink) = (unsafe { EventSink::from_opaque(opaque) }) else {
+        return;
+    };
+    match reason {
+        // `libvlc_stopping_reason_eos`
+        1 => sink.dispatch(PlayerEvent::EndReached),
+        // `libvlc_stopping_reason_error`
+        0 => sink.dispatch(PlayerEvent::EncounteredError),
+        // `libvlc_stopping_reason_user` — the caller asked for the stop; the state callback reports it.
+        _ => {}
+    }
+}
+
+/// 4.x `on_media_changed`.
+///
+/// # Safety
+///
+/// `opaque` must be the `EventSink` registered for the player, which must still be alive.
+unsafe extern "C" fn on_v4_media_changed(opaque: *mut c_void, _media: *mut LibvlcMedia) {
+    // SAFETY: guaranteed by the caller.
+    if let Some(sink) = unsafe { EventSink::from_opaque(opaque) } {
+        sink.dispatch(PlayerEvent::MediaChanged);
+    }
+}
+
+/// 4.x `on_buffering_changed`.
+///
+/// # Safety
+///
+/// `opaque` must be the `EventSink` registered for the player, which must still be alive.
+unsafe extern "C" fn on_v4_buffering_changed(opaque: *mut c_void, value: f32) {
+    // SAFETY: guaranteed by the caller.
+    if let Some(sink) = unsafe { EventSink::from_opaque(opaque) } {
+        sink.dispatch(PlayerEvent::Buffering(value));
+    }
+}
+
+/// 4.x `on_rate_changed`.
+///
+/// # Safety
+///
+/// `opaque` must be the `EventSink` registered for the player, which must still be alive.
+unsafe extern "C" fn on_v4_rate_changed(opaque: *mut c_void, rate: f32) {
+    // SAFETY: guaranteed by the caller.
+    if let Some(sink) = unsafe { EventSink::from_opaque(opaque) } {
+        sink.dispatch(PlayerEvent::RateChanged(rate));
+    }
+}
+
+/// 4.x `on_position_changed`; the time argument is in **microseconds**.
+///
+/// # Safety
+///
+/// `opaque` must be the `EventSink` registered for the player, which must still be alive.
+unsafe extern "C" fn on_v4_position_changed(opaque: *mut c_void, time_us: i64, position: f64) {
+    // SAFETY: guaranteed by the caller.
+    if let Some(sink) = unsafe { EventSink::from_opaque(opaque) } {
+        // 4.x folds both values into one callback; re-emit them as the two events 3.x produces so consumers see one
+        // shape regardless of backend.
+        sink.dispatch(PlayerEvent::TimeChanged { time_us });
+        sink.dispatch(PlayerEvent::PositionChanged { position });
+    }
+}
+
+/// 4.x `on_length_changed`; the length argument is in **microseconds**.
+///
+/// # Safety
+///
+/// `opaque` must be the `EventSink` registered for the player, which must still be alive.
+unsafe extern "C" fn on_v4_length_changed(opaque: *mut c_void, length_us: i64) {
+    // SAFETY: guaranteed by the caller.
+    if let Some(sink) = unsafe { EventSink::from_opaque(opaque) } {
+        sink.dispatch(PlayerEvent::LengthChanged { length_us });
+    }
+}
+
+/// 4.x `on_screenshot_taken`.
+///
+/// # Safety
+///
+/// `opaque` must be the `EventSink` registered for the player, which must still be alive.
+unsafe extern "C" fn on_v4_screenshot_taken(opaque: *mut c_void, path: *const c_char) {
+    // SAFETY: guaranteed by the caller; libvlc passes a valid string for the duration of the call.
+    let Some(sink) = (unsafe { EventSink::from_opaque(opaque) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let path = unsafe { c_string_opt(path) }.unwrap_or_default();
+    sink.dispatch(PlayerEvent::SnapshotTaken(PathBuf::from(path)));
+}
+
+/// 4.x `on_media_parsed`.
+///
+/// # Safety
+///
+/// `opaque` must be the `EventSink` registered for the player, which must still be alive.
+unsafe extern "C" fn on_v4_media_parsed(opaque: *mut c_void, _media: *mut LibvlcMedia) {
+    // SAFETY: guaranteed by the caller.
+    if let Some(sink) = unsafe { EventSink::from_opaque(opaque) } {
+        sink.dispatch(PlayerEvent::MediaParsed);
+    }
+}
+
+/// 4.x `on_media_meta_changed`.
+///
+/// # Safety
+///
+/// `opaque` must be the `EventSink` registered for the player, which must still be alive.
+unsafe extern "C" fn on_v4_media_meta_changed(opaque: *mut c_void, _media: *mut LibvlcMedia) {
+    // SAFETY: guaranteed by the caller.
+    if let Some(sink) = unsafe { EventSink::from_opaque(opaque) } {
+        sink.dispatch(PlayerEvent::MediaMetaChanged);
+    }
+}
+
+/// 4.x `on_media_subitems_changed`.
+///
+/// # Safety
+///
+/// `opaque` must be the `EventSink` registered for the player, which must still be alive.
+unsafe extern "C" fn on_v4_media_subitems_changed(opaque: *mut c_void, _media: *mut LibvlcMedia) {
+    // SAFETY: guaranteed by the caller.
+    if let Some(sink) = unsafe { EventSink::from_opaque(opaque) } {
+        sink.dispatch(PlayerEvent::SubItemsChanged);
+    }
+}
+
+/// 4.x `on_vout_changed`.
+///
+/// # Safety
+///
+/// `opaque` must be the `EventSink` registered for the player, which must still be alive.
+unsafe extern "C" fn on_v4_vout_changed(opaque: *mut c_void, count: c_uint) {
+    // SAFETY: guaranteed by the caller.
+    if let Some(sink) = unsafe { EventSink::from_opaque(opaque) } {
+        sink.dispatch(PlayerEvent::Vout(count));
+    }
+}
+
+/// 4.x `on_audio_volume_changed`.
+///
+/// # Safety
+///
+/// `opaque` must be the `EventSink` registered for the player, which must still be alive.
+unsafe extern "C" fn on_v4_audio_volume_changed(opaque: *mut c_void, volume: f32) {
+    // SAFETY: guaranteed by the caller.
+    if let Some(sink) = unsafe { EventSink::from_opaque(opaque) } {
+        sink.dispatch(PlayerEvent::VolumeChanged(volume));
+    }
+}
+
+/// 4.x `on_audio_mute_changed`.
+///
+/// # Safety
+///
+/// `opaque` must be the `EventSink` registered for the player, which must still be alive.
+unsafe extern "C" fn on_v4_audio_mute_changed(opaque: *mut c_void, muted: bool) {
+    // SAFETY: guaranteed by the caller.
+    if let Some(sink) = unsafe { EventSink::from_opaque(opaque) } {
+        sink.dispatch(PlayerEvent::MutedChanged(muted));
+    }
+}
+
+/// 4.x `on_audio_device_changed`.
+///
+/// # Safety
+///
+/// `opaque` must be the `EventSink` registered for the player, which must still be alive.
+unsafe extern "C" fn on_v4_audio_device_changed(opaque: *mut c_void, device: *const c_char) {
+    // SAFETY: guaranteed by the caller; libvlc passes a valid string for the duration of the call.
+    let Some(sink) = (unsafe { EventSink::from_opaque(opaque) }) else {
+        return;
+    };
+    // SAFETY: as above.
+    let device = unsafe { c_string_opt(device) };
+    sink.dispatch(PlayerEvent::AudioDeviceChanged(device));
+}

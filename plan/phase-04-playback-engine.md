@@ -17,8 +17,8 @@ scenarios pass via injected input when shell exists (P4-B6 headless + later E2E)
 
 | Batch | Name | Depends on | Status |
 |---|---|---|---|
-| P4-B1 | libvlc FFI & safe bindings | P0-B2, P0-B4 | IN_PROGRESS |
-| P4-B2 | Engine-neutral contracts & buffer manager | P1-B1, P4-B1 | PENDING |
+| P4-B1 | libvlc FFI & safe bindings | P0-B2, P0-B4 | DONE |
+| P4-B2 | Engine-neutral contracts & buffer manager | P1-B1, P4-B1 | IN_PROGRESS |
 | P4-B3 | VlcMediaPlayer, items, tracks & dialogs | P4-B2 | PENDING |
 | P4-B4 | PlayerService, metadata, renderer discovery & controls | P4-B3 | PENDING |
 | P4-B5 | Video/audio output bridge & display integration | P4-B3 | PENDING |
@@ -26,7 +26,7 @@ scenarios pass via injected input when shell exists (P4-B6 headless + later E2E)
 
 ---
 
-## P4-B1 — libvlc FFI & safe bindings
+## P4-B1 — libvlc FFI & safe bindings — **DONE** (2026-12-18)
 
 - **Depends on:** P0-B2, P0-B4
 - **Source map:** `Screenbox.Core/Playback/VlcMediaPlayer.cs`, `VlcPlaybackItem.cs`, `Vlc*TrackList.cs`,

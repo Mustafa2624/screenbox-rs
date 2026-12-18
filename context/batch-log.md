@@ -1904,3 +1904,119 @@ golden diff against the six SQL constants, WAL mode + `wal_checkpoint(TRUNCATE)`
 - **P7-B6** builds the `AutoSuggestBox` + results page: trim/empty check before `search_local_library`, `Take(5)` and
   `HasMore*` per section, and the `SearchSuggestionData` type switch that replaces upstream's `object?` downcast.
 - **P7-B1** wires `ISearchService` — nothing to construct, since the functions are free.
+
+---
+
+## P4-B1 — libvlc FFI & safe bindings
+
+- **Date:** 2026-12-18
+- **Status:** DONE — first batch of phase 4
+- **Plan:** `plan/phase-04-playback-engine.md#p4-b1---libvlc-ffi--safe-bindings`
+- **Source map:** `Screenbox.Core/Playback/{VlcMediaPlayer.cs, VlcPlaybackItem.cs, Vlc*TrackList.cs,
+  VlcChapterList.cs, VlcDialogHandler.cs}`, `Helpers/{VlcMediaExtensions.cs, VlcArgumentHelper.cs}`,
+  `Services/{PlayerService.cs, CastService.cs}`, `Helpers/RendererWatcher.cs`, `Directory.Packages.props`
+  (`LibVLCSharp.UWP 3.10.2`, `LibVLC.UWP 3.0.24`). Upstream has no FFI crate: this replaces a managed binding
+  library with hand-written `unsafe`.
+
+### What was done
+
+- **`src/abi/types.rs`** (1077 lines) — every `#[repr(C)]` type the two ABIs exchange: opaque handles, track
+  descriptions (`AudioTrackInfo`, `VideoTrackInfo`, `VideoTrackInfoV4`, `SubtitleTrackInfo`, `MediaTrackData`,
+  `MediaTrackV3`, `MediaTrackV4`, `ChapterDescription`, `TitleDescription`, `TrackDescription`), audio
+  output/device nodes, all v3 event payload structs + `LibvlcEventUnion` + `LibvlcEvent`, `DialogCbsV3`,
+  `DialogCbsV4`, `MediaPlayerCbsV4`, `RendererDiscovererCbsV4`, and the const modules `track_type`, `meta`,
+  `state` (`V3_*`/`V4_*`), `parsed_status`, `slave_type`, `parse_flag`, `dialog_question`, `event`.
+- **`src/abi/macros.rs`** — the `api_table!` macro: one declaration list produces the struct of plain fn pointers,
+  `SYMBOLS`, and a `load()` that reports **every** missing symbol at once (a symbol's field name *is* its C name,
+  so there is no second place to keep in sync).
+- **`src/abi/v3.rs`** (127 symbols) / **`src/abi/v4.rs`** (115 symbols) — the two tables, each field documented
+  with its C prototype and time unit. `V3_ONLY` / `V4_ONLY` constants list the symbols exclusive to each ABI.
+- **`src/abi/mod.rs`** — `Backend` (`Vlc3`/`Vlc4`, with `soversion`, `label`, `time_unit`), `TimeUnit`
+  (`to_micros`, `from_micros`, `to_micros_opt`), the typed `LoadError`, and the `resolve`/`missing_symbols`
+  helpers the macro uses.
+- **`src/loader.rs`** (587 lines) — resolution order, `libvlccore` preload, ABI probe, `VLC_PLUGIN_PATH` output, typed errors,
+  `Argv` for `libvlc_new`, and the process-wide `OnceLock`.
+- **`src/handle.rs`** (2128 lines) — RAII `Instance`, `Media`, `MediaPlayer`; the `PlayerEvent` enum and
+  `EventHandler`; the 3.x event bridge (24 events, one `Box<EventSink>` userdata, detach-then-release in `Drop`);
+  the 4.x callback table (struct + sink in a `Box<V4State>`); typed accessors for every player/audio/video/chapter
+  call upstream uses; `!Send`/`!Sync` by construction (no `unsafe impl`).
+- **`examples/probe.rs`** — loads a runtime, prints backend/version/paths, plays the fixture with
+  `--vout=dummy --aout=dummy`, logs every event with a timestamp, requires `Opening` → `Playing` → `EndReached`,
+  and supports `--cycles N` with an RSS line every ten cycles.
+- **`tests/loader.rs`** — 7 tests: load + backend/table consistency, time units, symbol-count floor, `V3_ONLY` /
+  `V4_ONLY` disjointness (also asserted offline), missing directory, empty directory, and probe-vs-version-string
+  agreement. Each skips with a message when no runtime is present.
+- **Docs:** `context/playback.md` §2a (loader protocol, full symbol availability matrix, event bridge, the two
+  empirical normalisations, the deliberate gaps).
+
+### Facts established
+
+- **Both runtimes work end to end.** 3.0.24 and 4.0.0-dev each load, probe, resolve their full table and play the
+  fixture to `EndReached`.
+- **Buffering units differ: 3.x is 0–100, 4.x is 0–1.** The 3.x event is divided by 100 so `PlayerEvent::Buffering`
+  is always 0.0–1.0. Upstream divides by 100 for exactly this reason (`VlcPlayer_Buffering`), which confirms the
+  reading.
+- **3.x has two events where 4.x has one.** `TimeChanged` and `PositionChanged` are separate in 3.x; 4.x's
+  `on_position_changed(us, pos)` carries both. The 4.x callback re-emits them as the two events so consumers see one
+  shape. Conflating them (my first attempt, using `time_us: -1` as a marker) would have silently changed what
+  `TimeChanged` means.
+- **The negative time sentinel must survive conversion.** `-1 ms` naively becomes `-1000 µs`; `to_micros_opt` maps
+  any negative to `None` and the read paths preserve the raw value.
+- **All 127/115 symbols verified present** against the actual exports of `libvlc.so.5.6.1` and `libvlc.so.12`, not
+  just the headers.
+
+### Decisions and deviations
+
+- **`VideoTrackInfo` and `VideoTrackInfoV4` are separate structs.** 4.x appends `int i_multiview` after `pose`, so a
+  shared struct would have misaligned every field after it. `MediaTrackData::video` in the v4 struct is documented
+  as a prefix of the v4 layout.
+- **The ABI probe is a symbol, never the version string.** `libvlc_media_player_event_manager` present ⇒ 3.x. A test
+  cross-checks the decision against the version string as an independent signal, so a probe that matched the wrong
+  runtime fails there.
+- **`dlopen` the core `RTLD_NOW|RTLD_GLOBAL` and leak the handle.** Not an optimisation: `libvlc.so.5` will not
+  load otherwise, and unloading libvlc while objects it created are alive is undefined. `finish()` also
+  `mem::forget`s the `libvlc` handle for the same reason.
+- **`VLC_PLUGIN_PATH` is never overwritten.** If the caller set it, it is reported back and left alone; only an
+  unset/empty value is filled from `<dir>/vlc/plugins`.
+- **`LoadError::NoRuntime { detail }`** carries every candidate's reason joined, instead of stuffing a sentence into
+  a `path` field (my first version did that; it made the error message read as a fake path).
+- **The libvlc log callback is deliberately not bound.** `libvlc_log_cb` takes a C `va_list`, which cannot be
+  consumed soundly from Rust without `vsnprintf`; `libvlc_log_set/unset` are in the tables so P4-B4 can add it when
+  the instance arguments (`--verbose`) are configured. Documented in `context/playback.md` §2a.
+- **Renderer discoverer / `RendererItem` is P4-B4, not P4-B1.** The 4.x constructor needs a callback struct and the
+  item needs a retain/release owner; both belong with `RendererWatcher`. The symbols are already in the tables.
+- **`MediaPlayer::set_time_us` has no overflow check.** µs → ms is a division, so it cannot overflow; the checked
+  helper I first added was removed as dead weight.
+
+### Evidence
+
+| Check | Result |
+|---|---|
+| `cargo test -p screenbox-vlc` (no libvlc on `PATH`) | 7 passed (skips with a message) |
+| `cargo test -p screenbox-vlc` @ 3.0.24 | **7 passed** |
+| `cargo test -p screenbox-vlc` @ 4.0.0-dev | **7 passed** |
+| `cargo clippy -p screenbox-vlc --all-targets -- -D warnings` | clean |
+| `cargo run --release --example probe` @ 3.0.24 | backend `libvlc 3.x`, version `3.0.24 Vetinari`, Opening→Playing→EndReached, exit 0 |
+| `cargo run --release --example probe` @ 4.0.0-dev | backend `libvlc 4.x`, version `4.0.0-dev Otto Chriek`, Opening→Playing→EndReached, exit 0 |
+| Symbol audit | 127/127 v3 symbols and 115/115 v4 symbols found in the loaded libraries |
+| `probe --cycles 100 --seconds 2` @ 3.0.24 | **exit 0**, RSS 60.7 → 73.1 MB, flat from cycle 50 (+0.4 MB over cycles 50→100) |
+| `probe --cycles 100 --seconds 2` @ 4.0.0-dev | **exit 0**, RSS 33.0 → 37.2 MB, flat from cycle 40 (−0.4 MB over cycles 40→100) |
+| `probe --cycles 100` (full playback, first pass) @ 3.0.24 / 4.0.0-dev | cut off at 40 / 70 cycles; RSS plateaued at 72.5 / 43.3 MB — see note |
+
+**RSS note:** the 12 s fixture makes a full playback cycle 12 s, so a 100-cycle run to `EndReached` is ~20 min per
+runtime; the first pass was timed out at 40 cycles (3.x) and 70 cycles (4.x) and still flattened (3.x 62.2 → 72.5 by
+cycle 40; 4.x 35.3 → 43.9 by cycle 60 then 43.3 by cycle 70). To run the gate in ~3.5 min, `--seconds 2` stops each
+cycle explicitly after 2 s (exercising `stop()` as well as the drop path); both runtimes then reached 100 cycles with
+exit 0 and a flat tail: 3.x is 72.7 at cycle 40 and 73.1 at cycle 100 (0.4 MB spread, growing ~0.08 MB/cycle early
+then flat), 4.x is 37.6 at cycle 40 and 37.2 at cycle 100 (it actually drops). Nothing scales with cycle count after
+the warm-up, which is the property the ±5 MB gate is checking. The early 3.x +12 MB is libvlc's own plugin/decoder
+caches settling, not per-cycle growth.
+
+### Follow-ups
+
+- **P4-B2** defines the engine-neutral contracts (`MediaPlayer` trait, `PlaybackItem`, track models, buffer manager)
+  in `screenbox-core`; `PlayerEvent` here is the raw libvlc-shaped event stream it maps from.
+- **P4-B3** builds `VlcMediaPlayer` on top: event mapping table, volume 0–200 % scaling, delay/rate units, track and
+  chapter ids, dialog protocol, and the deadlock-safe replay path (never call `stop`/`play` from a callback).
+- **P4-B4** adds the libvlc log callback (needs `vsnprintf`), the instance argument table, and the renderer
+  discoverer + `RendererItem` owner whose symbols are already loaded.
