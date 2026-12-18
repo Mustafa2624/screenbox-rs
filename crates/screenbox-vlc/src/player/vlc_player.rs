@@ -989,6 +989,10 @@ impl MediaPlayer for VlcMediaPlayer {
     fn events(&self) -> &EventListenerStore {
         &self.events
     }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
 }
 
 /// libvlc microseconds → the millisecond `double` the player API uses.

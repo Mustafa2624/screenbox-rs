@@ -28,7 +28,7 @@ Context (important facts from each batch) → `context/batch-log.md` + domain fi
 | P4-B1 | libvlc FFI & safe bindings | P4 | P0-B2, P0-B4 | `screenbox-vlc` sys/bindings + smoke example | DONE |
 | P4-B2 | Engine-neutral contracts & buffer manager | P4 | P1-B1, P4-B1 | `screenbox-core::playback`, `::buffer` | DONE |
 | P4-B3 | VlcMediaPlayer, items, tracks & dialogs | P4 | P4-B2 | `screenbox-vlc::{player,item,tracks,dialogs}` | DONE |
-| P4-B4 | PlayerService, metadata, renderer discovery & controls | P4 | P4-B3 | `screenbox-vlc::services`, `screenbox-core::playback_control` | PENDING |
+| P4-B4 | PlayerService, metadata, renderer discovery & controls | P4 | P4-B3 | `screenbox-vlc::services`, `screenbox-core::playback_control` | DONE |
 | P4-B5 | Video/audio output bridge & display integration | P4 | P4-B3 | `screenbox-vlc::output`, `screenbox-ui::video` | PENDING |
 | P4-B6 | PlayQueueCoordinator, QueueService & PlayQueueContext | P4 | P4-B2, P4-B4 | `screenbox-core::queue`, coordinator | PENDING |
 | P5-B1 | LibraryService & LibraryCoordinator | P5 | P2-B2/B3, P3-B2, P4-B6 | `screenbox-media::library`, `screenbox-core::library` | PENDING |
@@ -62,5 +62,5 @@ Context (important facts from each batch) → `context/batch-log.md` + domain fi
 | P10-B1 | Release builds, packaging & distribution | P10 | P9 | release binaries, flatpak/AppImage/AUR/deb | PENDING |
 | P10-B2 | Documentation, migration notes & closeout | P10 | P10-B1 | final docs, parity sign-off | PENDING |
 
-**Currently active:** P4-B4 — PlayerService, metadata, renderer discovery & controls.
-**Next after that:** P4-B5 — Video/audio output bridge & display integration.
+**Currently active:** P4-B5 — Video/audio output bridge & display integration.
+**Next after that:** P4-B6 — PlayQueueCoordinator, QueueService & PlayQueueContext.

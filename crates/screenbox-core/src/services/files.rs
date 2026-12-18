@@ -317,6 +317,30 @@ impl UserMessage for FileServiceError {
 // The service
 // ---------------------------------------------------------------------------
 
+/// The next supported file after `current` in `query` (`GetNextFileAsync`).
+///
+/// Free function so navigation logic that only has a [`NeighboringFilesQuery`] (such as
+/// [`PlaybackControlService`](crate::playback_control::PlaybackControlService)) shares the exact scan rule.
+#[must_use]
+pub fn next_supported_file(current: &MediaFile, query: &dyn NeighboringFilesQuery) -> Option<MediaFile> {
+    let start_index = query.index_of(current)? + 1;
+    query
+        .files_in_range(start_index, query.len())
+        .into_iter()
+        .find(MediaFile::is_supported)
+}
+
+/// The last supported file before `current` in `query` (`GetPreviousFileAsync`).
+#[must_use]
+pub fn previous_supported_file(current: &MediaFile, query: &dyn NeighboringFilesQuery) -> Option<MediaFile> {
+    let start_index = query.index_of(current)?;
+    query
+        .files_in_range(0, start_index)
+        .into_iter()
+        .rev()
+        .find(MediaFile::is_supported)
+}
+
 /// The application's filesystem service (`IFilesService`).
 ///
 /// Implementations are shared across threads (`Send + Sync`) because folder listings, snapshot saves and playlist
@@ -341,21 +365,12 @@ pub trait FilesService: Send + Sync + 'static {
     /// Upstream finds the current index, then scans forward and returns the first *supported* file: the query may
     /// include playlists and other formats, so the neighbour is not necessarily the immediately following result.
     fn get_next_file(&self, current: &MediaFile, query: &dyn NeighboringFilesQuery) -> Option<MediaFile> {
-        let start_index = query.index_of(current)? + 1;
-        query
-            .files_in_range(start_index, query.len())
-            .into_iter()
-            .find(MediaFile::is_supported)
+        next_supported_file(current, query)
     }
 
     /// The last supported file before `current` in `query` (`GetPreviousFileAsync`).
     fn get_previous_file(&self, current: &MediaFile, query: &dyn NeighboringFilesQuery) -> Option<MediaFile> {
-        let start_index = query.index_of(current)?;
-        query
-            .files_in_range(0, start_index)
-            .into_iter()
-            .rev()
-            .find(MediaFile::is_supported)
+        previous_supported_file(current, query)
     }
 
     /// Lists the supported files in `folder` (`GetSupportedItems`).

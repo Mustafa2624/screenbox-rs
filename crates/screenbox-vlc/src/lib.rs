@@ -19,3 +19,4 @@ pub mod abi;
 pub mod handle;
 pub mod loader;
 pub mod player;
+pub mod services;

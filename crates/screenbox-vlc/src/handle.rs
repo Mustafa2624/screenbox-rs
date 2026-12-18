@@ -32,7 +32,8 @@ use std::sync::Arc;
 
 use crate::abi::types::{
     LibvlcEvent, LibvlcEventManager, LibvlcInstance, LibvlcMedia, LibvlcMediaList, LibvlcMediaPlayer,
-    MediaPlayerCbsV4, event,
+    LibvlcRdDescription, LibvlcRendererDiscoverer, LibvlcRendererItem, MediaPlayerCbsV4,
+    RendererDiscovererCbsV4, event,
 };
 use crate::abi::{Backend, TimeUnit};
 use crate::loader::{Argv, Libvlc};
@@ -758,6 +759,12 @@ pub struct VlcTrackInfo {
     pub description: Option<String>,
     /// ISO-639 language code, when the container has one.
     pub language: Option<String>,
+    /// Bitrate in bits per second, `0` when unknown (`i_bitrate`).
+    pub bitrate: u32,
+    /// Frame width in pixels for a video track, `0` otherwise (`Data.Video.Width`).
+    pub width: u32,
+    /// Frame height in pixels for a video track, `0` otherwise (`Data.Video.Height`).
+    pub height: u32,
 }
 
 impl VlcTrackInfo {
@@ -785,32 +792,68 @@ impl VlcTrackInfo {
     }
 
     fn from_v3(track: &crate::abi::types::MediaTrackV3) -> Self {
+        use crate::abi::types::{VideoTrackInfo, track_type};
+
         // SAFETY: libvlc owns the strings for as long as the track batch is alive, which is the caller's scope.
         let description = unsafe { c_string_opt(track.psz_description) };
         // SAFETY: as above.
         let language = unsafe { c_string_opt(track.psz_language) };
+        let (width, height) = if track.i_type == track_type::VIDEO {
+            // SAFETY: `i_type == VIDEO` selects `.video` in the union; libvlc owns the video track for the same
+            // scope as the track itself. The pointer may still be NULL for a malformed track.
+            let video = unsafe { track.u.video as *const VideoTrackInfo };
+            // SAFETY: non-null and aligned after the cast above; read only within the caller's scope.
+            if let Some(video) = unsafe { video.as_ref() } {
+                (video.i_width, video.i_height)
+            } else {
+                (0, 0)
+            }
+        } else {
+            (0, 0)
+        };
         Self {
             kind: track.i_type,
             numeric_id: track.i_id,
             string_id: None,
             description,
             language,
+            bitrate: track.i_bitrate,
+            width,
+            height,
         }
     }
 
     fn from_v4(track: &crate::abi::types::MediaTrackV4) -> Self {
+        use crate::abi::types::{VideoTrackInfoV4, track_type};
+
         // SAFETY: the track is borrowed from a live track list for the caller's scope.
         let description = unsafe { c_string_opt(track.psz_description) };
         // SAFETY: as above.
         let language = unsafe { c_string_opt(track.psz_language) };
         // SAFETY: as above.
         let string_id = unsafe { c_string_opt(track.psz_id.cast_mut()) };
+        let (width, height) = if track.i_type == track_type::VIDEO {
+            // SAFETY: `i_type == VIDEO` selects `.video` in the union; 4.x stores a `VideoTrackInfoV4` there and
+            // the pointer is valid for the track list's lifetime. Guard against NULL.
+            let video = unsafe { track.u.video.cast::<VideoTrackInfoV4>() };
+            // SAFETY: non-null and aligned after the cast above; read only within the caller's scope.
+            if let Some(video) = unsafe { video.as_ref() } {
+                (video.i_width, video.i_height)
+            } else {
+                (0, 0)
+            }
+        } else {
+            (0, 0)
+        };
         Self {
             kind: track.i_type,
             numeric_id: track.i_id,
             string_id,
             description,
             language,
+            bitrate: track.i_bitrate,
+            width,
+            height,
         }
     }
 }
@@ -2385,6 +2428,27 @@ impl MediaPlayer {
         }
     }
 
+    /// Selects or clears the cast renderer (`VlcPlayer.SetRenderer`).
+    ///
+    /// `None` clears the active renderer. Returns `true` when libvlc accepted the call. The renderer item must
+    /// stay alive for the call; libvlc retains whatever it needs.
+    #[must_use]
+    pub fn set_renderer(&self, renderer: Option<&RendererItem>) -> bool {
+        let raw = renderer.map_or(std::ptr::null_mut(), RendererItem::as_ptr);
+        // SAFETY: the player is alive and `renderer` (when present) outlives the call.
+        let rc = unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => {
+                    (self.lib.v3().expect("v3 table").libvlc_media_player_set_renderer)(self.as_ptr(), raw)
+                }
+                Backend::Vlc4 => {
+                    (self.lib.v4().expect("v4 table").libvlc_media_player_set_renderer)(self.as_ptr(), raw)
+                }
+            }
+        };
+        rc == 0
+    }
+
     /// Whether 3.x reports playback will start (`VlcPlayer.WillPlay`), false on 4.x.
     #[must_use]
     pub fn will_play(&self) -> bool {
@@ -2437,6 +2501,607 @@ impl Drop for MediaPlayer {
             }
         }
     }
+}
+
+/// A held reference to a discovered renderer (`libvlc_renderer_item_t`).
+///
+/// libvlc only lends the pointer to discovery callbacks (`libvlc_RendererDiscovererItemAdded`/`Deleted`). Holding
+/// it (`libvlc_renderer_item_hold` on 3.x, `libvlc_renderer_item_retain` on 4.x) keeps it alive after the callback
+/// returns; clones take another reference and `Drop` releases one. Descriptions are read through libvlc on demand.
+pub struct RendererItem {
+    lib: &'static Libvlc,
+    raw: NonNull<LibvlcRendererItem>,
+}
+
+// SAFETY: renderer items are reference-counted libvlc objects; every wrapper owns one reference released once.
+unsafe impl Send for RendererItem {}
+// SAFETY: see the `Send` impl above; all methods take `&self` and delegate to thread-safe libvlc calls.
+unsafe impl Sync for RendererItem {}
+
+impl std::fmt::Debug for RendererItem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RendererItem")
+            .field("name", &self.name())
+            .field("type", &self.renderer_type())
+            .field("flags", &self.flags())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Clone for RendererItem {
+    fn clone(&self) -> Self {
+        // SAFETY: `self.raw` is a live renderer item; hold/retain returns a new owned reference.
+        let held = unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => {
+                    (self.lib.v3().expect("v3 table").libvlc_renderer_item_hold)(self.raw.as_ptr())
+                }
+                Backend::Vlc4 => {
+                    (self.lib.v4().expect("v4 table").libvlc_renderer_item_retain)(self.raw.as_ptr())
+                }
+            }
+        };
+        Self {
+            lib: self.lib,
+            raw: NonNull::new(held).expect("libvlc_renderer_item hold returned NULL"),
+        }
+    }
+}
+
+impl Drop for RendererItem {
+    fn drop(&mut self) {
+        // SAFETY: `raw` holds one reference obtained from hold/retain or from_callback and not released yet.
+        unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => {
+                    (self.lib.v3().expect("v3 table").libvlc_renderer_item_release)(self.raw.as_ptr())
+                }
+                Backend::Vlc4 => {
+                    (self.lib.v4().expect("v4 table").libvlc_renderer_item_release)(self.raw.as_ptr())
+                }
+            }
+        }
+    }
+}
+
+impl RendererItem {
+    /// Takes an owned reference to the item a discovery callback just handed over.
+    ///
+    /// # Safety
+    ///
+    /// `raw` must be NULL or a live `libvlc_renderer_item_t` owned by `lib` for the duration of the call.
+    unsafe fn from_callback(lib: &'static Libvlc, raw: *mut LibvlcRendererItem) -> Option<Self> {
+        let raw = NonNull::new(raw)?;
+        // SAFETY: guaranteed by the caller; hold/retain returns a new reference to the same live item.
+        let held = unsafe {
+            match lib.backend() {
+                Backend::Vlc3 => (lib.v3().expect("v3 table").libvlc_renderer_item_hold)(raw.as_ptr()),
+                Backend::Vlc4 => (lib.v4().expect("v4 table").libvlc_renderer_item_retain)(raw.as_ptr()),
+            }
+        };
+        NonNull::new(held).map(|raw| Self { lib, raw })
+    }
+
+    /// The raw pointer, for pointer comparison and for [`MediaPlayer::set_renderer`].
+    pub(crate) fn as_ptr(&self) -> *mut LibvlcRendererItem {
+        self.raw.as_ptr()
+    }
+
+    /// The renderer's human-readable name (`RendererItem.Name`), empty when libvlc has none.
+    #[must_use]
+    pub fn name(&self) -> String {
+        // SAFETY: `raw` is a live renderer item; libvlc returns a borrowed string valid while the item lives.
+        let ptr = unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => {
+                    (self.lib.v3().expect("v3 table").libvlc_renderer_item_name)(self.raw.as_ptr())
+                }
+                Backend::Vlc4 => {
+                    (self.lib.v4().expect("v4 table").libvlc_renderer_item_name)(self.raw.as_ptr())
+                }
+            }
+        };
+        // SAFETY: as above; NULL is handled by `c_string_opt`.
+        unsafe { c_string_opt(ptr) }.unwrap_or_default()
+    }
+
+    /// The renderer type reported by the discoverer (`RendererItem.Type`), e.g. `"chromecast"`.
+    #[must_use]
+    pub fn renderer_type(&self) -> String {
+        // SAFETY: `raw` is a live renderer item; libvlc returns a borrowed string valid while the item lives.
+        let ptr = unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => {
+                    (self.lib.v3().expect("v3 table").libvlc_renderer_item_type)(self.raw.as_ptr())
+                }
+                Backend::Vlc4 => {
+                    (self.lib.v4().expect("v4 table").libvlc_renderer_item_type)(self.raw.as_ptr())
+                }
+            }
+        };
+        // SAFETY: as above; NULL is handled by `c_string_opt`.
+        unsafe { c_string_opt(ptr) }.unwrap_or_default()
+    }
+
+    /// The renderer's icon URI (`RendererItem.IconUri`), `None` when the discoverer supplies none.
+    #[must_use]
+    pub fn icon_uri(&self) -> Option<String> {
+        // SAFETY: `raw` is a live renderer item; libvlc returns a borrowed string valid while the item lives.
+        let ptr = unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => {
+                    (self.lib.v3().expect("v3 table").libvlc_renderer_item_icon_uri)(self.raw.as_ptr())
+                }
+                Backend::Vlc4 => {
+                    (self.lib.v4().expect("v4 table").libvlc_renderer_item_icon_uri)(self.raw.as_ptr())
+                }
+            }
+        };
+        // SAFETY: as above; NULL is handled by `c_string_opt`.
+        unsafe { c_string_opt(ptr) }
+    }
+
+    /// The capability bitmask (`libvlc_renderer_item_flags`).
+    #[must_use]
+    pub fn flags(&self) -> c_int {
+        // SAFETY: `raw` is a live renderer item.
+        unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => {
+                    (self.lib.v3().expect("v3 table").libvlc_renderer_item_flags)(self.raw.as_ptr())
+                }
+                Backend::Vlc4 => {
+                    (self.lib.v4().expect("v4 table").libvlc_renderer_item_flags)(self.raw.as_ptr())
+                }
+            }
+        }
+    }
+
+    /// Whether the renderer can play audio (`LIBVLC_RENDERER_CAN_AUDIO`).
+    #[must_use]
+    pub fn can_render_audio(&self) -> bool {
+        self.flags() & 0x0001 != 0
+    }
+
+    /// Whether the renderer can render video (`LIBVLC_RENDERER_CAN_VIDEO`).
+    #[must_use]
+    pub fn can_render_video(&self) -> bool {
+        self.flags() & 0x0002 != 0
+    }
+}
+
+/// One event from a [`RendererDiscoverer`].
+#[derive(Debug)]
+pub enum RendererDiscovererEvent {
+    /// A renderer appeared on the network.
+    ItemAdded(RendererItem),
+    /// A renderer disappeared; its pointer equals the one previously added.
+    ItemRemoved(RendererItem),
+}
+
+/// Receives [`RendererDiscovererEvent`]s on libvlc's discovery thread.
+pub type RendererDiscovererHandler = Arc<dyn Fn(RendererDiscovererEvent) + Send + Sync>;
+
+/// Payload handed to libvlc as the discoverer callback user-data.
+struct RendererSink {
+    lib: &'static Libvlc,
+    handler: RendererDiscovererHandler,
+}
+
+impl RendererSink {
+    /// Borrow the sink from the opaque pointer libvlc hands back.
+    ///
+    /// # Safety
+    ///
+    /// `data` must be the pointer registered for this discoverer, and the owning [`RendererDiscoverer`] must still
+    /// be alive.
+    unsafe fn from_opaque<'a>(data: *mut c_void) -> Option<&'a Self> {
+        if data.is_null() {
+            return None;
+        }
+        // SAFETY: the caller guarantees this is the pointer we registered, pointing at a live `RendererSink`.
+        Some(unsafe { &*(data.cast::<Self>()) })
+    }
+
+    /// Dispatch one event, swallowing a panic so it cannot unwind into C.
+    fn dispatch(&self, event: RendererDiscovererEvent) {
+        let handler = Arc::clone(&self.handler);
+        if catch_unwind(AssertUnwindSafe(move || handler(event))).is_err() {
+            tracing::error!(
+                target: "screenbox_vlc::handle",
+                "panic in libvlc renderer discoverer handler; event dropped"
+            );
+        }
+    }
+}
+
+/// State kept alive for a 3.x renderer discoverer.
+struct V3DiscovererState {
+    /// The discoverer's event manager, owned by the discoverer.
+    manager: *mut LibvlcEventManager,
+    /// The userdata every callback receives.
+    sink: NonNull<RendererSink>,
+    /// Events attached successfully, detached in `Drop`.
+    attached: Vec<(c_int, &'static str)>,
+}
+
+/// State kept alive for a 4.x renderer discoverer.
+struct V4DiscovererState {
+    /// The callback struct libvlc reads for as long as the discoverer lives.
+    cbs: RendererDiscovererCbsV4,
+    /// The userdata every callback receives.
+    sink: RendererSink,
+}
+
+/// A renderer discoverer (`libvlc_renderer_discoverer_t`).
+///
+/// 3.x wires its callbacks through the discoverer's event manager; 4.x passes a callback struct to
+/// `libvlc_renderer_discoverer_new`. Both are released in `Drop` (`_release` on 3.x, `_destroy` on 4.x). The
+/// handler runs on libvlc's discovery thread and must not call back into libvlc's player.
+pub struct RendererDiscoverer {
+    lib: &'static Libvlc,
+    raw: NonNull<LibvlcRendererDiscoverer>,
+    /// Keeps the instance alive for as long as the discoverer exists.
+    _instance: Arc<Instance>,
+    /// 3.x event state; `None` on 4.x.
+    v3: Option<V3DiscovererState>,
+    /// 4.x callback state; `None` on 3.x.
+    v4: Option<Box<V4DiscovererState>>,
+}
+
+// SAFETY: libvlc renderer discoverers are reference-counted and internally locked; every wrapper owns one reference
+// released once in `Drop`.
+unsafe impl Send for RendererDiscoverer {}
+// SAFETY: see the `Send` impl above.
+unsafe impl Sync for RendererDiscoverer {}
+
+impl std::fmt::Debug for RendererDiscoverer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RendererDiscoverer")
+            .field("backend", &self.lib.backend())
+            .finish_non_exhaustive()
+    }
+}
+
+impl RendererDiscoverer {
+    /// Creates a discoverer for the named service (`libvlc_renderer_discoverer_new`).
+    ///
+    /// Returns `None` when the name contains a NUL, libvlc refuses the service, or the 3.x event handlers cannot
+    /// be attached. Use [`renderer_discoverer_descriptions`] to get valid names for this runtime.
+    #[must_use]
+    pub fn new(instance: &Arc<Instance>, name: &str, handler: RendererDiscovererHandler) -> Option<Self> {
+        let Ok(c_name) = CString::new(name) else {
+            return None;
+        };
+        let lib = instance.lib;
+
+        match lib.backend() {
+            Backend::Vlc3 => {
+                let api = lib.v3().expect("v3 table");
+                // SAFETY: the instance is alive and `c_name` is a valid NUL-terminated string for the call.
+                let raw = unsafe { (api.libvlc_renderer_discoverer_new)(instance.as_ptr(), c_name.as_ptr()) };
+                let raw = NonNull::new(raw)?;
+                // SAFETY: the discoverer is alive; the event manager is owned by it.
+                let manager = unsafe { (api.libvlc_renderer_discoverer_event_manager)(raw.as_ptr()) };
+                if manager.is_null() {
+                    // SAFETY: `raw` was just created and is not exposed; release it on this failure path.
+                    unsafe { (api.libvlc_renderer_discoverer_release)(raw.as_ptr()) };
+                    return None;
+                }
+
+                let sink = NonNull::new(Box::into_raw(Box::new(RendererSink { lib, handler })))
+                    .expect("box pointer is non-null");
+                let mut attached = Vec::with_capacity(2);
+                let events = [
+                    (
+                        event::RENDERER_DISCOVERER_ITEM_ADDED,
+                        "RendererDiscovererItemAdded",
+                    ),
+                    (
+                        event::RENDERER_DISCOVERER_ITEM_DELETED,
+                        "RendererDiscovererItemDeleted",
+                    ),
+                ];
+                for (kind, event_name) in events {
+                    // SAFETY: `manager` belongs to the discoverer, the callback has libvlc's signature, and the
+                    // sink stays alive until every attachment is detached in `Drop`.
+                    let rc = unsafe {
+                        (api.libvlc_event_attach)(
+                            manager,
+                            kind,
+                            Some(on_v3_renderer_event),
+                            sink.as_ptr().cast(),
+                        )
+                    };
+                    if rc != 0 {
+                        for (previous, _) in &attached {
+                            // SAFETY: this pair was attached above and is detached for the first time.
+                            unsafe {
+                                (api.libvlc_event_detach)(
+                                    manager,
+                                    *previous,
+                                    Some(on_v3_renderer_event),
+                                    sink.as_ptr().cast(),
+                                );
+                            }
+                        }
+                        // SAFETY: no callback can reach the sink any more; it came from `Box::into_raw`.
+                        unsafe { drop(Box::from_raw(sink.as_ptr())) };
+                        // SAFETY: `raw` has not been exposed; release it on this failure path.
+                        unsafe { (api.libvlc_renderer_discoverer_release)(raw.as_ptr()) };
+                        return None;
+                    }
+                    attached.push((kind, event_name));
+                }
+
+                Some(Self {
+                    lib,
+                    raw,
+                    _instance: Arc::clone(instance),
+                    v3: Some(V3DiscovererState {
+                        manager,
+                        sink,
+                        attached,
+                    }),
+                    v4: None,
+                })
+            }
+            Backend::Vlc4 => {
+                let api = lib.v4().expect("v4 table");
+                let boxed = Box::new(V4DiscovererState {
+                    cbs: renderer_discoverer_cbs_v4(),
+                    sink: RendererSink { lib, handler },
+                });
+                let cbs_ptr: *const RendererDiscovererCbsV4 = &boxed.cbs;
+                let opaque = std::ptr::from_ref(&boxed.sink).cast_mut().cast::<c_void>();
+                // SAFETY: the instance and `c_name` are valid for the call; `cbs_ptr` and `opaque` point into
+                // `boxed`, whose heap address stays valid until `Drop` destroys the discoverer first.
+                let raw = unsafe {
+                    (api.libvlc_renderer_discoverer_new)(instance.as_ptr(), c_name.as_ptr(), cbs_ptr, opaque)
+                };
+                let raw = NonNull::new(raw)?;
+                Some(Self {
+                    lib,
+                    raw,
+                    _instance: Arc::clone(instance),
+                    v3: None,
+                    v4: Some(boxed),
+                })
+            }
+        }
+    }
+
+    /// Starts discovery (`libvlc_renderer_discoverer_start`); `true` when libvlc accepted.
+    #[must_use]
+    pub fn start(&self) -> bool {
+        // SAFETY: `raw` is a live discoverer owned by this wrapper.
+        let rc = unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => {
+                    (self.lib.v3().expect("v3 table").libvlc_renderer_discoverer_start)(self.raw.as_ptr())
+                }
+                Backend::Vlc4 => {
+                    (self.lib.v4().expect("v4 table").libvlc_renderer_discoverer_start)(self.raw.as_ptr())
+                }
+            }
+        };
+        rc == 0
+    }
+
+    /// Stops discovery (`libvlc_renderer_discoverer_stop`). Idempotent in practice; no events follow.
+    pub fn stop(&self) {
+        // SAFETY: `raw` is a live discoverer owned by this wrapper.
+        unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => {
+                    (self.lib.v3().expect("v3 table").libvlc_renderer_discoverer_stop)(self.raw.as_ptr())
+                }
+                Backend::Vlc4 => {
+                    (self.lib.v4().expect("v4 table").libvlc_renderer_discoverer_stop)(self.raw.as_ptr())
+                }
+            }
+        }
+    }
+}
+
+impl Drop for RendererDiscoverer {
+    fn drop(&mut self) {
+        match self.lib.backend() {
+            Backend::Vlc3 => {
+                if let Some(v3) = self.v3.take() {
+                    let api = self.lib.v3().expect("v3 table");
+                    for (kind, _) in v3.attached {
+                        // SAFETY: this exact triple was attached in `new` and is detached once here.
+                        unsafe {
+                            (api.libvlc_event_detach)(
+                                v3.manager,
+                                kind,
+                                Some(on_v3_renderer_event),
+                                v3.sink.as_ptr().cast(),
+                            );
+                        }
+                    }
+                    // SAFETY: no listener can reach the sink now; it came from `Box::into_raw`.
+                    unsafe { drop(Box::from_raw(v3.sink.as_ptr())) };
+                }
+                // SAFETY: `raw` came from `libvlc_renderer_discoverer_new` and has not been released.
+                unsafe {
+                    (self
+                        .lib
+                        .v3()
+                        .expect("v3 table")
+                        .libvlc_renderer_discoverer_release)(self.raw.as_ptr());
+                }
+            }
+            Backend::Vlc4 => {
+                // SAFETY: `raw` came from `libvlc_renderer_discoverer_new` and has not been destroyed. The
+                // callback struct may be dropped after this call returns.
+                unsafe {
+                    (self
+                        .lib
+                        .v4()
+                        .expect("v4 table")
+                        .libvlc_renderer_discoverer_destroy)(self.raw.as_ptr());
+                }
+                drop(self.v4.take());
+            }
+        }
+    }
+}
+
+/// One renderer discoverer service reported by the runtime (`libvlc_rd_description_t`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RendererDiscovererDescription {
+    /// Service name to pass to [`RendererDiscoverer::new`].
+    pub name: String,
+    /// Human-readable service name.
+    pub long_name: String,
+}
+
+/// Lists the renderer discoverer services this runtime ships (`libvlc_renderer_discoverer_list_get`).
+///
+/// VLC 3.0.24 on the reference machine ships none (no renderer discovery plugins), so this returns an empty
+/// vector there; VLC 4 lists `upnp_renderer` and `avahi_renderer` entries.
+#[must_use]
+pub fn renderer_discoverer_descriptions(instance: &Instance) -> Vec<RendererDiscovererDescription> {
+    let lib = instance.lib;
+    let mut raw: *mut *mut LibvlcRdDescription = std::ptr::null_mut();
+    // SAFETY: the instance is alive and `raw` is a valid out-parameter.
+    let count = unsafe {
+        match lib.backend() {
+            Backend::Vlc3 => (lib.v3().expect("v3 table").libvlc_renderer_discoverer_list_get)(
+                instance.as_ptr(),
+                &raw mut raw,
+            ),
+            Backend::Vlc4 => (lib.v4().expect("v4 table").libvlc_renderer_discoverer_list_get)(
+                instance.as_ptr(),
+                &raw mut raw,
+            ),
+        }
+    };
+    if raw.is_null() {
+        return Vec::new();
+    }
+
+    let mut descriptions = Vec::with_capacity(count);
+    for index in 0..count {
+        // SAFETY: `raw` is an array of `count` pointers allocated by libvlc's list_get.
+        let entry = unsafe { *raw.add(index) };
+        // SAFETY: each entry is NULL or valid for the lifetime of the array.
+        let Some(entry) = (unsafe { entry.as_ref() }) else {
+            continue;
+        };
+        // SAFETY: the description strings are valid while the array is alive; NULL is handled by c_string_opt.
+        let name = unsafe { c_string_opt(entry.psz_name) }.unwrap_or_default();
+        // SAFETY: as above.
+        let long_name = unsafe { c_string_opt(entry.psz_longname) }.unwrap_or_default();
+        descriptions.push(RendererDiscovererDescription { name, long_name });
+    }
+
+    // SAFETY: `raw` came from the matching list_get and is released exactly once with its count.
+    unsafe {
+        match lib.backend() {
+            Backend::Vlc3 => {
+                (lib.v3()
+                    .expect("v3 table")
+                    .libvlc_renderer_discoverer_list_release)(raw, count);
+            }
+            Backend::Vlc4 => {
+                (lib.v4()
+                    .expect("v4 table")
+                    .libvlc_renderer_discoverer_list_release)(raw, count);
+            }
+        }
+    }
+    descriptions
+}
+
+/// The 4.x renderer discoverer callbacks: both `ItemAdded` and `ItemRemoved` must be non-NULL (VLC's own
+/// `on_item_added` is mandatory, `on_item_removed` optional).
+fn renderer_discoverer_cbs_v4() -> RendererDiscovererCbsV4 {
+    RendererDiscovererCbsV4 {
+        version: 0,
+        on_item_added: Some(on_v4_renderer_item_added),
+        on_item_removed: Some(on_v4_renderer_item_removed),
+    }
+}
+
+/// 4.x `on_item_added`: takes an owned reference and forwards it.
+///
+/// # Safety
+///
+/// When `item` is non-NULL, `opaque` must be the `RendererSink` registered for a live discoverer, and `item` must
+/// be a live `libvlc_renderer_item_t` for the duration of the call.
+unsafe extern "C" fn on_v4_renderer_item_added(opaque: *mut c_void, item: *mut LibvlcRendererItem) {
+    if item.is_null() {
+        return;
+    }
+    // SAFETY: guaranteed by the caller when the item is non-NULL.
+    let Some(sink) = (unsafe { RendererSink::from_opaque(opaque) }) else {
+        return;
+    };
+    // SAFETY: `item` is non-NULL and live for the call per the contract above.
+    let Some(item) = (unsafe { RendererItem::from_callback(sink.lib, item) }) else {
+        return;
+    };
+    sink.dispatch(RendererDiscovererEvent::ItemAdded(item));
+}
+
+/// 4.x `on_item_removed`: takes an owned reference and forwards it.
+///
+/// # Safety
+///
+/// Same as [`on_v4_renderer_item_added`].
+unsafe extern "C" fn on_v4_renderer_item_removed(opaque: *mut c_void, item: *mut LibvlcRendererItem) {
+    if item.is_null() {
+        return;
+    }
+    // SAFETY: guaranteed by the caller when the item is non-NULL.
+    let Some(sink) = (unsafe { RendererSink::from_opaque(opaque) }) else {
+        return;
+    };
+    // SAFETY: `item` is non-NULL and live for the call per the contract above.
+    let Some(item) = (unsafe { RendererItem::from_callback(sink.lib, item) }) else {
+        return;
+    };
+    sink.dispatch(RendererDiscovererEvent::ItemRemoved(item));
+}
+
+/// 3.x renderer discoverer event callback: maps `ItemAdded`/`ItemDeleted` to the shared event.
+///
+/// # Safety
+///
+/// `event` must be NULL or a valid `libvlc_event_t`; when its type is a renderer event, `data` must be the
+/// `RendererSink` registered for a live discoverer.
+unsafe extern "C" fn on_v3_renderer_event(event: *const LibvlcEvent, data: *mut c_void) {
+    // SAFETY: guaranteed by the caller; NULL is tolerated for robustness.
+    let Some(event) = (unsafe { event.as_ref() }) else {
+        return;
+    };
+    // SAFETY: `type_` selects which union member is valid; only the two renderer members are read.
+    let (added, raw_item) = unsafe {
+        match event.type_ {
+            event::RENDERER_DISCOVERER_ITEM_ADDED => (true, event.u.renderer_discoverer_item_added.item),
+            event::RENDERER_DISCOVERER_ITEM_DELETED => (false, event.u.renderer_discoverer_item_deleted.item),
+            _ => return,
+        }
+    };
+    if raw_item.is_null() {
+        return;
+    }
+    // SAFETY: guaranteed by the caller for a renderer event.
+    let Some(sink) = (unsafe { RendererSink::from_opaque(data) }) else {
+        return;
+    };
+    // SAFETY: `raw_item` is non-NULL and live for the callback's duration.
+    let Some(item) = (unsafe { RendererItem::from_callback(sink.lib, raw_item) }) else {
+        return;
+    };
+    sink.dispatch(if added {
+        RendererDiscovererEvent::ItemAdded(item)
+    } else {
+        RendererDiscovererEvent::ItemRemoved(item)
+    });
 }
 
 /// Convert a raw libvlc time into microseconds, preserving any negative "unknown" sentinel.
@@ -2588,7 +3253,7 @@ fn parse_v3_track_id(track_id: &str) -> i32 {
 /// # Safety
 ///
 /// `ptr` must be NULL or a valid NUL-terminated string that stays alive for the duration of the call.
-unsafe fn c_string_opt(ptr: *const c_char) -> Option<String> {
+pub(crate) unsafe fn c_string_opt(ptr: *const c_char) -> Option<String> {
     if ptr.is_null() {
         return None;
     }
@@ -2932,4 +3597,44 @@ unsafe extern "C" fn on_v4_audio_device_changed(opaque: *mut c_void, device: *co
     // SAFETY: as above.
     let device = unsafe { c_string_opt(device) };
     sink.dispatch(PlayerEvent::AudioDeviceChanged(device));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_v4_renderer_callback_table_fills_both_callbacks() {
+        let cbs = renderer_discoverer_cbs_v4();
+        assert_eq!(cbs.version, 0);
+        assert!(cbs.on_item_added.is_some(), "on_item_added is mandatory in 4.x");
+        assert!(cbs.on_item_removed.is_some());
+    }
+
+    #[test]
+    fn v4_renderer_callbacks_ignore_null_items() {
+        // A NULL item is ignored before the opaque pointer or libvlc is touched, so passing NULL for both is sound
+        // even without a live discoverer.
+        // SAFETY: the callback contract only requires `opaque` to reference a live sink when `item` is non-NULL.
+        unsafe {
+            on_v4_renderer_item_added(std::ptr::null_mut(), std::ptr::null_mut());
+            on_v4_renderer_item_removed(std::ptr::null_mut(), std::ptr::null_mut());
+        }
+    }
+
+    #[test]
+    fn v3_renderer_callback_ignores_null_event_and_irrelevant_events() {
+        // SAFETY: a NULL event pointer is tolerated; an event with another type returns before reading the union.
+        let irrelevant = LibvlcEvent {
+            type_: 0,
+            p_obj: std::ptr::null_mut(),
+            u: crate::abi::types::LibvlcEventUnion {
+                media_player_buffering: crate::abi::types::MediaPlayerBuffering { new_cache: 0.0 },
+            },
+        };
+        unsafe {
+            on_v3_renderer_event(std::ptr::null(), std::ptr::null_mut());
+            on_v3_renderer_event(&raw const irrelevant, std::ptr::null_mut());
+        }
+    }
 }

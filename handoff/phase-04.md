@@ -100,20 +100,34 @@ P4-B1, `PlaybackMetadataService`, `PlaybackControlService`, and the renderer dis
 
 ## P4-B4 — PlayerService, metadata, renderer discovery & controls
 
-- **Status:** PENDING · **Plan:** ../plan/phase-04-playback-engine.md#p4-b4---playerservice-metadata-renderer-discovery--controls
+- **Status:** DONE (2026-12-18) · **Plan:** ../plan/phase-04-playback-engine.md#p4-b4---playerservice-metadata-renderer-discovery--controls
 
 ### What is being done
 Port `PlayerService` (LibVLC instance args incl. `GlobalArguments`, player lifecycle, media option updates, audio
 devices), `VlcMetadataService`, `PlaybackControlService` (next/prev/repeat/wrap logic), `RendererWatcher`/`CastService`
 discovery and `SetActiveRenderer`.
 
-### How it is being done
-Planned tasks T4.4.1–T4.4.5; audit exact upstream LibVLC args from `PlayerService.cs`; port `PlaybackControlServiceTests`/
-metadata tests; renderer discoverer verified with fake + real Linux discoverer status recorded.
+### How it was done
+Tasks T4.4.1–T4.4.5: `screenbox-core::playback_control` (`PlaybackControlService` + `NeighboringQueueParser`, 11
+unit tests); `screenbox-vlc::services::{player,metadata,renderer,audio_device}`; `handle.rs` gained `VlcTrackInfo`
+bitrate/width/height, `set_renderer`, `RendererItem`/`RendererDiscoverer` (3.x event manager, 4.x callback struct)
+and discoverer descriptions; `abi` gained `libvlc_renderer_discoverer_list_get`/`_list_release` in both tables.
+`PlayerService::{initialize,dispose_player}` use `Arc<dyn MediaPlayer>`; `MediaPlayer::as_any` added. The log
+callback is deliberately not bridged (`va_list`), `--aout=winstore`/`--d3d11-upscale-mode` dropped, and
+`--no-video-title-show` not added. `UpdateMediaOptionsMessage`/player-context publishing remain P4-B6's.
+
+### Outcome
+`cargo test --workspace`: **935 passed, 0 failed** (core lib 347, vlc lib 48). Gated suite on **both** VLC 3.0.24
+and 4.0.0-dev: 48 unit + 7 loader + 21 player + **6 services** tests, 0 failed (`--test-threads=1`). VLC 3.0.24
+lists 0 discoverers (`RendererWatcher::start` → false); VLC 4.0.0-dev lists 4 (`upnp_renderer`, `avahi_renderer` ×2;
+`start` → true). Audio device enumeration works on both (3.x ALSA/PipeWire list; 4.x 2 devices). `clippy -D warnings`,
+`rustdoc -D warnings`, `check-deps`, `cargo deny` and `./scripts/ci.sh` all pass. Details: `context/playback.md` §2d
+and `context/batch-log.md#p4-b4`.
 
 ### What should be done next
-After P4-B3: implement services, run ported tests, document args table/audio device mapping/renderer module availability
-in `context/playback.md`, promote P4-B5.
+P4-B5: benchmark and choose the video output bridge (vmem → wgpu texture ring vs native window), implement
+`screenbox-vlc::output` and `screenbox-ui::video`, audio integration + display inhibitor, render bench and
+measurements. See `handoff/CURRENT.md` and `plan/phase-04-playback-engine.md#p4-b5`.
 
 ---
 

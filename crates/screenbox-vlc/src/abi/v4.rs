@@ -352,6 +352,14 @@ api_table! {
         pub libvlc_dialog_get_context: unsafe extern "C" fn(*mut LibvlcDialogId) -> *mut c_void,
 
         // ---- renderer discovery ----
+        /// `size_t libvlc_renderer_discoverer_list_get(libvlc_instance_t *, libvlc_rd_description_t ***)`
+        pub libvlc_renderer_discoverer_list_get: unsafe extern "C" fn(
+            *mut LibvlcInstance,
+            *mut *mut *mut LibvlcRdDescription,
+        ) -> usize,
+        /// `void libvlc_renderer_discoverer_list_release(libvlc_rd_description_t **, size_t)`
+        pub libvlc_renderer_discoverer_list_release:
+            unsafe extern "C" fn(*mut *mut LibvlcRdDescription, usize),
         /// `libvlc_renderer_discoverer_t *libvlc_renderer_discoverer_new(libvlc_instance_t *, const char *name,
         /// const struct libvlc_renderer_discoverer_cbs *cbs, void *cbs_opaque)`
         pub libvlc_renderer_discoverer_new: unsafe extern "C" fn(

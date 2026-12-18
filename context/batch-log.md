@@ -2252,3 +2252,118 @@ that is upstream behaviour, not a port bug.
 - **P7** wires the real `DialogSink` to the UI thread; `InlineDialogSink`-style doubles live in the tests today.
 - The 3.x bundle has **no matroska demuxer**; chapter navigation and chapter names behave differently there. Recorded
   above so the next batch does not mistake it for a port bug.
+
+
+---
+
+## P4-B4 — PlayerService, metadata, renderer discovery & controls
+
+**Completed:** 2026-12-18 · **Plan:** `plan/phase-04-playback-engine.md#p4-b4---playerservice-metadata-renderer-discovery--controls`
+**Commit:** this batch's commit (see `git log`).
+
+### What was done
+
+The libvlc service layer above the P4-B3 bridge: `PlayerService` (instance arguments, player/item creation and
+teardown), `VlcMetadataService` (parse flow + `GetMediaInfo` mapping), `PlaybackControlService` (next/previous
+decisions over queue sessions), renderer discovery (`RendererWatcher`/`CastService`) and audio-device helpers.
+
+| File | Lines | Content |
+|---|---|---|
+| `crates/screenbox-core/src/playback_control.rs` | 553 | `PlaybackControlService` (`can_next`/`can_previous`/`get_next`/`get_previous`/`handle_media_ended`), `NeighboringQueueParser`, 11 unit tests |
+| `crates/screenbox-core/src/playback/traits.rs` | 321 | `MediaPlayer::as_any`; `PlayerService::initialize -> Option<Arc<dyn MediaPlayer>>`; `dispose_player(Arc<dyn MediaPlayer>)` |
+| `crates/screenbox-core/src/services/files.rs` | — | extracted `next_supported_file`/`previous_supported_file` used by the control service |
+| `crates/screenbox-core/src/testing/player.rs` | — | `TestMediaPlayer::as_any`, `TestPlayerService` signature updates |
+| `crates/screenbox-vlc/src/services/player.rs` | 205 | `PlayerService`, `instance_arguments`; 3 unit tests |
+| `crates/screenbox-vlc/src/services/metadata.rs` | ~740 | `VlcMetadataService`, `MetaSource` + `Media` impl, `build_media_info`, title/track/year parsers; 9 unit tests |
+| `crates/screenbox-vlc/src/services/renderer.rs` | 440 | `Renderer` + `snapshot()`, `RendererWatcher`, `RendererSubscription`, `CastService`; 1 unit test |
+| `crates/screenbox-vlc/src/services/audio_device.rs` | 102 | `output_devices`, `output_device`, `set_output_device` |
+| `crates/screenbox-vlc/src/services/mod.rs` | 23 | module docs + re-exports |
+| `crates/screenbox-vlc/src/handle.rs` | 3640 | `VlcTrackInfo::{bitrate,width,height}`, `MediaPlayer::set_renderer`, renderer item/discoverer wrappers, discoverer descriptions + v4 cbs, 3 unit tests |
+| `crates/screenbox-vlc/src/abi/{types,v3,v4}.rs` | — | `LibvlcRdDescription`; `libvlc_renderer_discoverer_list_get`/`_list_release` in both tables |
+| `crates/screenbox-vlc/src/player/{vlc_player,tracks}.rs` | — | `MediaPlayer::as_any`; `VlcTrackInfo` literals use `..Default::default()` |
+| `crates/screenbox-vlc/tests/services.rs` | 262 | 6 gated service tests (run on both runtimes) |
+
+`context/playback.md` §2d carries the durable reference: the libvlc arguments table, metadata source/mapping rules,
+renderer discoverer status, and the audio-device API.
+
+### Facts established (verified on both runtimes)
+
+**LibVLC arguments.** Upstream `PlayerService.InitializeLibVlc` passes `--verbose=3` (DEBUG) / `--verbose=0`
+(Release), `--aout=winstore`, `--no-osd`, optional WinUI `--d3d11-upscale-mode`, then `swapChainOptions`;
+`--sout-chromecast-conversion-quality=0` is commented out and `--no-video-title-show` is **not** passed. The port
+keeps `--verbose` (`cfg!(debug_assertions)`) and `--no-osd`, drops `--aout=winstore` (WinRT-only; libvlc
+auto-selects PulseAudio/PipeWire/ALSA) and `--d3d11-upscale-mode` (D3D11-only; P4-B5 passes Linux vout options
+through `swap_chain_options`), and appends `swap_chain_options` verbatim. No `libvlc_log_set` bridge is installed:
+the callback receives a `va_list` and stable Rust cannot format one (`vsnprintf`); libvlc prints to stderr at the
+configured level. Failure to load libvlc/create the instance/player logs via `tracing::error!` and returns `None`.
+
+**Metadata mapping** (`VlcMediaExtensions.GetMediaInfo`): video track present → `Video`, else parsed/playing/with
+tracks → `Music`, else `Unknown`; width/height from the first video track with width > 0; first non-zero bitrate
+per kind; duration in µs when positive. `MusicInfo` = title/artist/album/album artist/genre/track number/year/
+duration/audio bitrate (composers empty); `VideoInfo` = title/`Description` subtitle/year/duration/width/height/
+video bitrate/show name/season/episode (producers/writers empty). Artwork kept only for absolute non-`file:` URIs.
+`NormalizeTitle` empty result for blank/whitespace, GUID-shaped (`SessionId::from_str`), or equal to the
+percent-decoded last MRL segment. `ParseTrackNumber` takes the part before `/`; `ParseYear` is integer, then
+4-char prefix, then `DateTimeOffset::from_str` (offset-required; naive dates keep the 4-char value upstream's
+`TryParse` would use). `VlcMetadataService` parses only when needed with a 10 s cancellation-aware wait; cancelled →
+`None`; unparsed + not playing + no tracks → `None`; non-VLC item → `None`.
+
+**Renderer discovery on Linux.** VLC 3.0.24 lists **0** discoverer modules (`start()` → `false`, no renderers);
+VLC 4.0.0-dev lists **4** (`upnp_renderer` ×2, `avahi_renderer` ×2; `start()` → `true`, async UPnP/Avahi discovery).
+3.x uses the event manager (`ITEM_ADDED 0x502`, `ITEM_DELETED 0x503`), 4.x `RendererDiscovererCbsV4`; items are
+retained via `libvlc_renderer_item_hold` (3.x)/`_retain` (4.x) and released on drop; capability flags `CAN_AUDIO
+0x0001`, `CAN_VIDEO 0x0002`; `libvlc_media_player_set_renderer` returns 0 on success. `RendererWatcher::stop` clears
+the list and marks renderers unavailable without lost events.
+
+**Audio devices on both runtimes.** `libvlc_audio_output_device_enum` + `_list_release` work on both. 3.0.24 lists
+ALSA/PipeWire devices (`null`, `pipewire`, `default`, `sysdefault:CARD=PCH`, …); 4.0.0-dev lists 2 (`"52"`
+"Built-in Audio Analog Stereo", `"6798"` "Serpantinum"). The core `MediaPlayer::audio_device()` getter stays `None`
+(upstream TODO); `set_output_device(None)` resolves the current id and is a no-op when none is known.
+
+### Decisions and deviations
+
+- **`Arc<dyn MediaPlayer>`** replaces `Box` for `PlayerService::initialize`/`dispose_player`; `MediaPlayer::as_any`
+  added for upstream's `player is VlcMediaPlayer` checks (`create_playback_item`, `CastService`).
+- **No libvlc log bridge** (D4) and **no dialog attach in `PlayerService::initialize`** (D6/P7 ownership): dialogs
+  need the app's `DialogSink` (UI-thread marshal, P7); `DialogRegistration` is the bridge the app calls.
+- **`UpdateMediaOptionsMessage` is P4-B6's** (`PlayQueueCoordinator` upstream): options are applied at
+  `create_playback_item` time with `media.add_option`; changing options replaces the media descriptor without
+  stopping playback. Publishing the player into `PlayerContext` is likewise P4-B6.
+- **`VlcPlaybackItem` gets `None` as its `MediaSourceFactory`** (playlist expansion returns empty until P4-B6
+  wires `QueueService`); upstream passes `_mediaSourceFactory`.
+- **`RendererWatcher` keeps the first discoverer that starts** (from `renderer_discoverer_list_get`), rather than
+  LibVLCSharp's implicit single discoverer; a started watcher's `start()` returns `true` without a second discoverer.
+- **`services::renderer::Renderer`** wraps the held item with cached fields + `AtomicBool` availability and
+  `snapshot()` to the core model; `CastService::set_active_renderer` clears when the renderer is unavailable/disposed.
+- **`VlcMetadataService` unsupported item → `None`** (upstream throws `NotSupportedException`; documented on the
+  core trait), **naive dates keep the 4-char year**, and **GUID/percent-decode checks are local** (core helpers are
+  crate-private). `VlcTrackInfo` gained `bitrate`/`width`/`height`.
+- **`PlaybackControlService` neighbor path** takes a `NeighboringQueueParser<S>` trait (the caller/file resolver
+  supplies the `MediaFile` because `QueueSlot` has no source accessor and `QueueService` is P4-B6).
+
+### Evidence
+
+| Check | Result |
+|---|---|
+| `cargo test -p screenbox-core --lib` | **347 passed, 0 failed** (+11 playback control tests) |
+| `cargo test -p screenbox-vlc --lib` | **48 passed, 0 failed** (+17 service/handle tests) |
+| `cargo test --workspace` | **935 passed, 0 failed** (3 ignored doc tests) |
+| VLC 3.0.24 gated (`--features libvlc-tests -- --test-threads=1`) | **48 unit + 7 loader + 21 player + 6 services**, 0 failed |
+| VLC 4.0.0-dev gated (`--features libvlc-tests -- --test-threads=1`) | **48 unit + 7 loader + 21 player + 6 services**, 0 failed |
+| `cargo clippy --workspace --all-targets --all-features -- -D warnings` | clean |
+| `RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps` | clean |
+| `./scripts/check-deps.sh` | dependency boundaries respected |
+| `cargo deny check` | advisories ok, bans ok, licenses ok, sources ok |
+| `./scripts/ci.sh` | **CI PASSED** |
+
+### Follow-ups
+
+- **P4-B5**: video/audio output bridge selection & benchmark (vmem vs native window), wgpu video widget, audio
+  integration/display inhibitor. `--vout=dummy` is what the gated tests run under; snapshot/frame stepping need the
+  real vout.
+- **P4-B6**: `PlayQueueCoordinator` (receives `UpdateMediaOptionsMessage`, publishes the player into
+  `PlayerContext`, wires `MediaSourceFactory` for playlist expansion, uses `PlaybackControlService` + buffer
+  indices).
+- **P7**: attach the real `DialogSink` to the UI thread; **P8-B4**: full network cast verification.
+- VLC 3.0.24 has no renderer discovery modules and no matroska demuxer; those are runtime packaging facts recorded
+  in `context/playback.md`, not port bugs.

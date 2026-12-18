@@ -19,6 +19,7 @@ pub mod messages;
 pub mod messaging;
 pub mod models;
 pub mod playback;
+pub mod playback_control;
 pub mod runtime;
 pub mod services;
 pub mod settings;

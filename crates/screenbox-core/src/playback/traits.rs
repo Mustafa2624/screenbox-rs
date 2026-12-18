@@ -177,6 +177,9 @@ pub trait MediaPlayer {
     /// has to own the store and call `emit`.
     fn events(&self) -> &EventListenerStore;
 
+    /// The concrete type, for the backend's downcast (`is VlcMediaPlayer`).
+    fn as_any(&self) -> &dyn Any;
+
     /// Registers an event handler (`event += handler`); dropping the guard unregisters it.
     fn subscribe(&self, handler: PlayerEventHandler) -> MediaPlayerSubscription {
         self.events().subscribe(handler)
@@ -280,7 +283,7 @@ pub trait PlayerService {
     ///
     /// `None` means initialization failed; upstream throws `VLCException` and the caller retries without the swap
     /// chain options, which is a decision the caller makes.
-    fn initialize(&self, swap_chain_options: &[String]) -> Option<Box<dyn MediaPlayer>>;
+    fn initialize(&self, swap_chain_options: &[String]) -> Option<Arc<dyn MediaPlayer>>;
 
     /// Creates a playback item for `source` (`CreatePlaybackItem(player, source, options)`).
     ///
@@ -293,7 +296,7 @@ pub trait PlayerService {
     ) -> Result<Arc<dyn PlaybackItem>, PlaybackItemError>;
 
     /// Releases a player created by [`initialize`](Self::initialize) (`DisposePlayer`).
-    fn dispose_player(&self, player: Box<dyn MediaPlayer>);
+    fn dispose_player(&self, player: Arc<dyn MediaPlayer>);
 }
 
 #[cfg(test)]

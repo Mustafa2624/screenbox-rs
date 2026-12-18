@@ -59,6 +59,17 @@ pub struct LibvlcRendererItem {
     _private: [u8; 0],
 }
 
+/// `libvlc_rd_description_t` — one renderer discoverer service as listed by
+/// `libvlc_renderer_discoverer_list_get`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct LibvlcRdDescription {
+    /// Service name to pass to `libvlc_renderer_discoverer_new`.
+    pub psz_name: *mut c_char,
+    /// Human-readable service name.
+    pub psz_longname: *mut c_char,
+}
+
 /// `libvlc_media_tracklist_t` — opaque track list, 4.x only.
 #[repr(C)]
 pub struct LibvlcMediaTrackList {

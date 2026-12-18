@@ -349,6 +349,89 @@ The app's sink (a UI-thread marshal) is P7; the tests use an inline sink.
 The core language table maps `fre`→French and `spa`→"Spanish; Castilian" but **not** `fra`, matching the .NET culture
 table upstream uses, so a `fra` track keeps the raw tag in its label.
 
+### 2d. Services layer (P4-B4, verified 2026-12-18)
+
+`screenbox-vlc::services` implements the core service contracts and helpers on top of `handle.rs`/`player`; no libvlc
+type leaks into `screenbox-core`.
+
+| Module | Content |
+|---|---|
+| `services::player` | `PlayerService` (`initialize`, `create_playback_item`, `dispose_player`), `instance_arguments` |
+| `services::metadata` | `VlcMetadataService` (`PlaybackMetadataService`), `MetaSource` + `build_media_info` mapping |
+| `services::renderer` | `Renderer` model + `snapshot()`, `RendererWatcher` (`start`/`stop`/`renderers`/`on_found`/`on_lost`), `CastService` |
+| `services::audio_device` | `output_devices`, `output_device`, `set_output_device` over `handle::MediaPlayer` |
+
+**LibVLC instance arguments** (`instance_arguments(swap_chain_options)`; upstream `PlayerService.InitializeLibVlc`):
+
+| Upstream argument | Port | Reason |
+|---|---|---|
+| `--verbose=3` (DEBUG) / `--verbose=0` (Release) | kept, `cfg!(debug_assertions)` | same verbosity |
+| `--aout=winstore` | **dropped** | WinRT audio module, Windows-only; libvlc auto-selects PulseAudio/PipeWire/ALSA |
+| `--no-osd` | kept | upstream passes it on every platform |
+| `--d3d11-upscale-mode` (WinUI) | **dropped** | Direct3D 11 only; Linux vout options arrive via `swap_chain_options` in P4-B5 |
+| `--sout-chromecast-conversion-quality=0` | commented out upstream, not passed | — |
+| `swap_chain_options` | appended verbatim | P4-B5's Linux vout options |
+
+`--no-video-title-show` is **not** passed because upstream does not pass it. No `libvlc_log_set` bridge is
+installed: the callback receives a `va_list` and Rust stable has no safe way to format one (needs `vsnprintf`);
+libvlc writes its own log to stderr at the level `--verbose` sets. Instance/player creation failure logs through
+`tracing::error!` and returns `None` (never panics). `initialize` does **not** attach the dialog bridge:
+`DialogRegistration::attach` needs the app's `DialogSink` (P7, UI-thread marshal), and `player::dialogs` is the
+bridge; the gated player test installs an inline sink. `dispose_player` downcasts to `VlcMediaPlayer`, calls
+`close()` (waits for 4.x async stop) and drops the `Arc`, releasing the instance.
+
+**`create_playback_item`** rejects any non-`VlcMediaPlayer` with `PlaybackItemError::UnsupportedSource` (upstream
+throws `NotSupportedException`), builds `Media` with `media_from_path` for file sources and `media_from_location` for
+URI sources (other source kinds → `UnsupportedSource`), applies each `options` entry with `media.add_option`, and
+returns a `VlcPlaybackItem` with a `None` `MediaSourceFactory` (expansion returns empty until P4-B6 wires the
+playlist reader). **`UpdateMediaOptionsMessage`** is received by `PlayQueueCoordinator` upstream and in the port
+(P4-B6, D8), not here: options are per-media-descriptor, applied at creation, and option updates replace the
+descriptor without stopping playback. Publishing the created player into `PlayerContext` is likewise P4-B6.
+
+**Metadata** (`VlcMetadataService::get_media_info` over `PlaybackMetadataItem`):
+- downcasts `PlaybackMetadataItem::as_any` to `VlcPlaybackItem`; anything else → `None` (upstream throws).
+- waits for parse through `parse_and_wait` (10 s, cancellation-aware) only when not already parsed; cancelled →
+  `None`; if still not parsed and not playing and no tracks → `None` (4.x has no `ParsedStatus`/`State` media
+  query, so "parsed" is `is_parsed()` and "playing" is unreachable there; parsed tracks make the check pass).
+- maps upstream `VlcMediaExtensions.GetMediaInfo` exactly: any video track → `Video`; else parsed/playing/with
+  tracks → `Music`; else `Unknown`. Width/height from the first video track with `width > 0`; first non-zero
+  bitrate per kind; duration = `duration_us > 0` → µs → `TimeSpan`, else zero. `MusicInfo`: title, artist, album,
+  album artist, genre, track number, year, duration, bitrate = audio bitrate (composers empty). `VideoInfo`: title,
+  subtitle = `Description`, year, duration, width, height, bitrate = video bitrate, show name, season, episode
+  (producers/writers empty). Artwork URL is kept only when absolute and not `file:`. Title normalization: blank →
+  `Guid.TryParse` shape (via `SessionId::from_str`) → equals percent-decoded last MRL segment → `""`. Track number:
+  `"3/12"` → 3. Year: integer → first 4 chars → `DateTimeOffset::from_str` (offset-required, so naive dates keep the
+  4-char value upstream's `DateTimeOffset.TryParse` would reinterpret). `VlcTrackInfo` gained `bitrate`, `width`,
+  `height` for this mapping.
+
+**Renderer discovery** — runtime status on Linux (verified 2026-12-18):
+
+| Runtime | `renderer_discoverer_list_get` | `RendererWatcher::start()` | Renderers discovered |
+|---|---|---|---|
+| VLC 3.0.24 | **0** entries (no renderer discovery modules shipped) | `false` | none |
+| VLC 4.0.0-dev | **4** entries (`upnp_renderer` ×2, `avahi_renderer` ×2) | `true` (first discoverer that starts is kept) | asynchronous (`upnp`/`avahi` callbacks) |
+
+`handle::RendererItem` holds one libvlc reference (`libvlc_renderer_item_hold` on 3.x / `_retain` on 4.x, released on
+drop); `RendererDiscoverer` owns a 3.x event manager (`RENDERER_DISCOVERER_ITEM_ADDED 0x502`/`_DELETED 0x503`) or a
+4.x `RendererDiscovererCbsV4 { version: 0, on_item_added, on_item_removed }`, releases/destroys in `Drop`, and
+exposes `start()`/`stop()`. `services::renderer::Renderer` caches name/type/icon/capabilities (flags: `CAN_AUDIO
+0x0001`, `CAN_VIDEO 0x0002`) with an `AtomicBool` availability (flipped false by `dispose`; `snapshot()` yields the
+core model). `RendererWatcher::stop` stops discovery, marks listed renderers unavailable, clears the list, and raises
+no lost events; `start` on a started watcher returns `true`. `CastService::create_renderer_watcher` rejects non-VLC
+players (`None`), and `set_active_renderer` calls `libvlc_media_player_set_renderer` via
+`handle::MediaPlayer::set_renderer(Option<&RendererItem>)` (returns `rc == 0`; `None`/disposed clears the active
+renderer). Full network cast verification is P8-B4. Discovery callbacks run on libvlc's thread and listeners are
+`Send + Sync`.
+
+**Audio devices** (`services::audio_device`): both runtimes export `libvlc_audio_output_device_enum` and
+`_list_release`; the port walks `AudioOutputDevice { p_next, psz_device, psz_description }`, copies both strings,
+and releases the list once. The core `MediaPlayer::audio_device()` getter stays `None` (upstream's getter is a TODO);
+`handle::MediaPlayer::output_device()` reads libvlc's current id, and `services::audio_device::set_output_device`
+mirrors upstream's setter: `device.id ?? output_device`, no call when neither is known — `None` therefore means
+"keep current", not "unset". Verified:
+- **3.0.24**: lists ALSA/PipeWire devices (`null`, `pipewire`, `default`, `sysdefault:CARD=PCH`, …).
+- **4.0.0-dev**: lists 2 devices (`"52"` "Built-in Audio Analog Stereo" and `"6798"` "Serpantinum").
+
 ### Output bridge candidates (decision benchmark in P4-B5, ADR-R2b)
 
 - (a) `libvlc_video_set_callbacks` + `set_format_callbacks` (`vmem`) writing into a reusable 3-slot GPU-upload ring
@@ -365,8 +448,9 @@ table upstream uses, so a `fra` track keeps the raw tag in its label.
   interfaces, PropertiesChanged signals, metadata/artwork mapping; coordinator transport trait decouples core from D-Bus.
 - **Screen saver inhibitor:** D-Bus `org.freedesktop.ScreenSaver.Inhibit`/`UnInhibit` (+ GNOME fallback) while playing;
   release on pause/stop. Mock D-Bus unit test. (**TBD P4-B5/P8-B1** exact service fallback chain.)
-- **Casting:** Linux libvlc renderer discoverer availability unknown until P4-B4/P8-B4 probe; UI must degrade gracefully
-  (empty state) and support test-mode renderer injection (`SCREENBOX_TEST_RENDERERS`).
+- **Casting:** Linux libvlc renderer discoverer status probed in P4-B4: VLC 3.0.24 ships **no** discovery modules
+  (4 entries on VLC 4.0.0-dev: `upnp_renderer`/`avahi_renderer`); UI must degrade gracefully (empty state) and
+  support test-mode renderer injection (`SCREENBOX_TEST_RENDERERS`). Full network cast verification is P8-B4.
 - **Network streams:** libvlc protocol modules determine supported schemes (http/https/rtsp/smb/ftp/etc.); verify with
   the bundled runtime and record scheme matrix in P8-B3. Credentials must not be logged/persisted in plaintext.
 - **Visualizer audio tap:** libvlc does not expose spectrum directly to app; target needs PCM tap (e.g.
@@ -393,8 +477,9 @@ table upstream uses, so a `fra` track keeps the raw tag in its label.
 - [x] P4-B3: event mapping table (`PlayerEvent` → `MediaPlayerEvent`), volume (0–200%), delay/rate units,
   track/chapter IDs, dialog protocol attach half. — **done**: §2c (delays are **milliseconds**; track ids are
   strings; 4.x needs capabilities/track/chapter callbacks; teardown waits for the async stop).
-- [ ] P4-B4: LibVLC instance args; audio device API behavior on PipeWire/Pulse; renderer discoverer modules list; the
-  libvlc log callback deferred from P4-B1.
+- [x] P4-B4: LibVLC instance args; audio device API behavior on PipeWire/Pulse; renderer discoverer modules list; the
+  libvlc log callback deferred from P4-B1. — **done**: §2d (log callback deliberately not bridged; `--aout=winstore`/
+  `--d3d11-upscale-mode` dropped; 3.0.24 lists 0 discoverers, 4.0.0-dev lists 4; audio enum works on both).
 - [ ] P4-B5: chosen output bridge + measured numbers; inhibitor API details.
 - [ ] P4-B6: shuffle backup/restore, origin session rules, transport trait shape (buffer window indices are done,
   §2b).

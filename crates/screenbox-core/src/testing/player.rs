@@ -356,6 +356,10 @@ impl MediaPlayer for TestMediaPlayer {
     fn events(&self) -> &EventListenerStore {
         &self.events
     }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -611,7 +615,7 @@ impl TestPlayerService {
 }
 
 impl PlayerService for TestPlayerService {
-    fn initialize(&self, swap_chain_options: &[String]) -> Option<Box<dyn MediaPlayer>> {
+    fn initialize(&self, swap_chain_options: &[String]) -> Option<Arc<dyn MediaPlayer>> {
         let _ = swap_chain_options;
         None
     }
@@ -636,7 +640,7 @@ impl PlayerService for TestPlayerService {
         Ok(item)
     }
 
-    fn dispose_player(&self, player: Box<dyn MediaPlayer>) {
+    fn dispose_player(&self, player: Arc<dyn MediaPlayer>) {
         self.disposed_players.fetch_add(1, Ordering::Relaxed);
         drop(player);
     }

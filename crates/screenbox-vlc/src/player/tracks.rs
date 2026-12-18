@@ -271,6 +271,7 @@ mod tests {
             string_id: None,
             description: description.map(str::to_owned),
             language: language.map(str::to_owned),
+            ..VlcTrackInfo::default()
         }
     }
 

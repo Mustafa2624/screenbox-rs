@@ -1,6 +1,6 @@
 # current_batch.md — batch scratchpad (CLEARED ON BATCH COMPLETION)
 
-**Active batch:** none — P4-B3 is complete, P4-B4 not started.
+**Active batch:** none — P4-B4 is complete, P4-B5 not started.
 **Plan:** `plan/phase-04-playback-engine.md`
 **Status:** cleared. The next batch starts by filling sections i–iii before reading or writing anything.
 
