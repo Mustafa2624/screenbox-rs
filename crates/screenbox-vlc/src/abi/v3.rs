@@ -252,6 +252,27 @@ api_table! {
             *mut c_uint,
             *mut c_uint,
         ) -> c_int,
+        /// `void libvlc_video_set_callbacks(libvlc_media_player_t *, libvlc_video_lock_cb,
+        /// libvlc_video_unlock_cb, libvlc_video_display_cb, void *opaque)`
+        pub libvlc_video_set_callbacks: unsafe extern "C" fn(
+            *mut LibvlcMediaPlayer,
+            Option<LibvlcVideoLockCb>,
+            Option<LibvlcVideoUnlockCb>,
+            Option<LibvlcVideoDisplayCb>,
+            *mut c_void,
+        ),
+        /// `void libvlc_video_set_format_callbacks(libvlc_media_player_t *, libvlc_video_format_cb,
+        /// libvlc_video_cleanup_cb)`
+        pub libvlc_video_set_format_callbacks: unsafe extern "C" fn(
+            *mut LibvlcMediaPlayer,
+            Option<LibvlcVideoFormatCb>,
+            Option<LibvlcVideoCleanupCb>,
+        ),
+        /// `void libvlc_media_player_set_xwindow(libvlc_media_player_t *, uint32_t drawable)`
+        pub libvlc_media_player_set_xwindow:
+            unsafe extern "C" fn(*mut LibvlcMediaPlayer, u32),
+        /// `uint32_t libvlc_media_player_get_xwindow(libvlc_media_player_t *)`
+        pub libvlc_media_player_get_xwindow: unsafe extern "C" fn(*mut LibvlcMediaPlayer) -> u32,
         /// `int libvlc_video_get_width(libvlc_media_player_t *)` — 3.x only.
         pub libvlc_video_get_width: unsafe extern "C" fn(*mut LibvlcMediaPlayer) -> c_int,
         /// `int libvlc_video_get_height(libvlc_media_player_t *)` — 3.x only.

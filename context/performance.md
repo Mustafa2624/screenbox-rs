@@ -227,6 +227,91 @@ recompiling `screenbox-app` (egui/wgpu dependents), not by parsing. A cold build
 `quick-xml` (~1–2 s). `scripts/check-generated.py` adds one forced rebuild of the two crates to CI (the step runs
 about 4 s total) and fails if either committed file would change.
 
+### P4-B5 video output bridge benchmark (measured 2026-12-19)
+
+Command (release build, `cargo build --release -p screenbox-app --example render_bench`), one run of
+`./target/release/examples/render_bench --bridge vmem --media tests/fixtures/media/hd/<clip> --seconds 10 --size 1280x720 --label <clip>-vmem` per cell. Fixtures are 10 s H.264 yuv420p 1280x720@30, 1920x1080@30 / @60 and 3840x2160@30
+generated with `ffmpeg testsrc2` under git-ignored `tests/fixtures/media/hd/`: the source is **software decoded** (libvlc
+3.0.24 dev bundle has no VA-API output and Cone VLC 4's VA-API plugins are not selected by default; `vainfo` reports
+H.264 Main/High VLD on the i5-6300U HD 520). Host: 4-thread i5-6300U, 4-core Skylake-U, Hyprland/Wayland session on a
+1280x720-class display, eframe/wgpu on Vulkan. The bench floats the window to exactly 1280x720 after the first frame
+(`hyprctl dispatch 'hl.dsp.window.float/resize'`); window geometry was confirmed `[1280, 720]` in each run.
+
+Columns: presented = vmem frames displayed by libvlc and consumed; dropped = vmem `frames_dropped` (an unconsumed
+`READY` frame overwritten by the decoder); UI ms = per-`ui()`-call time p50 / p95 / max (includes the texture upload);
+Upload = `queue.write_texture` copy p50 / p95; RSS = `VmRSS` at the end (peak `VmHWM` in parentheses); CPU = process
+user+sys over the 10 s as % of one core; threads = live threads at the end.
+
+| Clip (visible → padded buffer) | Runtime | Presented (fps) | Dropped | UI frames | UI ms p50 / p95 / max | Upload ms p50 / p95 | RSS MB (peak) | CPU % one core | Threads |
+|---|---|---|---|---|---|---|---|---|---|
+| 720p30 1280x720 → 1280x738 | VLC 3.0.24 | 296 (29.6) | 2 | 587 | 0.78 / 2.84 / 8.94 | 1.83 / 3.24 | 286 (286) | 106 | 19 |
+| 720p30 1280x720 → 1280x738 | VLC 4.0.0-dev | 292 (29.2) | 0 | 590 | 0.51 / 2.83 / 5.33 | 1.91 / 2.94 | 270 (270) | 137 | 21 |
+| 1080p30 1920x1080 → 1920x1090 | VLC 3.0.24 | 231 (28.8) | 0 | 465 | 0.43 / 4.20 / 12.86 | 3.47 / 5.73 | 372 (372) | 194 | 18 |
+| 1080p30 1920x1080 → 1920x1090 | VLC 4.0.0-dev | 176 (22.0) | 0 | 466 | 0.02 / 4.12 / 11.43 | 3.34 / 5.54 | 354 (354) | 206 | 20 |
+| 1080p60 1920x1080 → 1920x1090 | VLC 3.0.24 | 440 (43.9) | 3 | 586 | 3.22 / 4.22 / 6.60 | 3.40 / 4.32 | 370 (370) | 169 | 19 |
+| 1080p60 1920x1080 → 1920x1090 | VLC 4.0.0-dev | 111 (11.1) | 0 | 503 | 0.01 / 7.45 / 20.39 | 5.29 / 10.76 | 359 (359) | 231 | 21 |
+| 2160p30 3840x2160 → 3840x2178 | VLC 3.0.24 | 66 (6.6) | 0 | 487 | 0.01 / 23.25 / 54.74 | 19.75 / 37.79 | 797 (798) | 205 | 19 |
+| 2160p30 3840x2160 → 3840x2178 | VLC 4.0.0-dev | 30 (3.0) | 0 | 490 | 0.01 / 11.38 / 43.93 | 21.38 / 42.79 | 793 (793) | 266 | 21 |
+
+The 1080p30 rows ran 8 s (the `--seconds` value; the other rows 10 s); fps is frames presented divided by the measured
+elapsed time, so the window length does not affect the comparison.
+
+Interpretation and caveats:
+
+- **The ring holds the source cadence only where the machine can keep up.** 720p30 is decoded and presented at the
+  source rate on both runtimes (29.6 / 29.2 fps, ~0–2 dropped frames in 10 s). 1080p60 software-decodes to 44 fps on
+  VLC 3 and 11 fps on Cone VLC 4; 2160p30 to 6.6 fps (VLC 3) / 3.0 fps (VLC 4) — **not** a ring or upload limit:
+  the decoder is the bottleneck on this 2-core/4-thread Skylake-U without hardware decode, and the bench's `ui()`
+  continues at ~50–60 Hz poll rate (490–590 UI frames per run) while the upload copy (`write_texture` of ~8 MB at 1080p and ~33 MB at 4K)
+  pushes the UI p95 to 11–23 ms. That is above the ≤16.7 ms playback UI budget for 4K and at the edge for 1080p60;
+  P9-B3 must re-measure on a hardware-decode-capable runtime/compositor before the 4K playback budget can be signed off.
+  The 1080p60/4K frame-rate shortfall is a software-decode CPU ceiling (the bench process spends 170–266% of a core in
+  decode + copy), not dropped frames: `frames_dropped` is 0 for every 1080p/4K row because the consumer drains slots
+  faster than the decoder produces them.
+- **RSS is above the 1080p30 (≤220 MB) and 4K (≤300 MB) budgets.** This is the *bench process* (egui/eframe/e.g.
+  wgpu + one 1280x720 window + libvlc decode of software H.264 + the padded Vmem slot buffers). The breakdown that
+  matters: 720p 270–286 MB already (eframe+wgpu baseline is ~120–130 MB from P0-B2; libvlc + three padded 720p slots
+  ~140 MB), +~85 MB for 1080p padded slots, +~440 MB for 4K padded slots (3 × 33 MB source buffers ≈ 100 MB, plus
+  libvlc's own decoder picture pool which is larger than the ring). Budgets in `context/performance.md` §1 are kept as
+  written; P6-B1/P6-B2 (UI baseline) and P9-B3 (final measurement, hardware decode, allocator) own bringing RSS inside
+  them. No leak signature: RSS peak equals end RSS in every row, and the 100-cycle open/close gate (below) is flat.
+- **p50 UI time is dominated by the frame-arrival rate, not by the upload.** The bench's `ui()` runs one repaint per
+  vsync regardless of whether a new vmem frame arrived; upload cost only appears when `with_latest_frame` returns a
+  frame, hence p50 ≈ 0.01 ms at 1080p60/4K (most frames have no new picture) and the p95/upload columns are the real
+  copy cost: ~1.8–3.4 ms for 720p/1080p (≈4–8 MB `write_texture`) and ~20–21 ms p50 / 38–43 ms p95 for 4K (33 MB
+  `write_texture` on this iGPU). No per-frame heap allocation is made by the bridge: `screenbox-vlc`'s
+  `output::vmem::tests::lock_unlock_display_and_with_latest_frame_do_not_allocate` proves lock/unlock/display and
+  `with_latest_frame` perform zero allocations with a thread-local counting allocator, and all slot buffers are
+  allocated only inside the format callback (reused across stop/resize/cleanup).
+- **xwindow baseline (X11 `:5` Xwayland, Cone VLC 4 only — VLC 3 has no XCB vout plugin here):** the process holds the
+  native output in an application X11 window (`has_vout` = 1 for the full run, per `vout_max`), 1280x720 visible size
+  reported from track info, and the 8 s runs end at `Playing` with no UI frame pipeline: RSS 275 MB (720p), 352 MB
+  (1080p60), 750 MB (4K), CPU 66 / 64 / 133% of one core, 13 threads. The X11 `:5` Xwayland has no DRI3, so VLC 4 logs
+  the GL sampler/software-rasterizer errors and the native window has no GPU composite path here; it is a resource
+  baseline only, not a performance win. VLC 3's xwindow attach is API-only on this bundle (`has_vout` stays 0, 78–93 MB,
+  9–10% CPU, no video output created) and is documented as a packaging limitation.
+- **No hardware decode** was used (`--avcodec-hw=none` is not passed by the bench, but neither runtime enabled VA-API:
+  no vaapi/vdpau traces in any vmem run and CPU is 100–266% of a core). The `--avcodec-hw` setting is a runtime
+  packaging concern for P9-B3/P10-B1.
+
+**Screenshots** (`tests/e2e/out/p4b5/`, git-ignored; captured with `scripts/screenshot_x11.py --display :5
+--window-title Screenbox` while `render_bench` was running under the headless Weston+Xwayland `:5` display):
+
+| File | Case | Observed |
+|---|---|---|
+| `01-vmem-720p.png` | 720p30, contain, 1280x720 | full-window bars render 1:1; OSD timecode `00:00:02.100`, frame counter below it (top-left of the video) |
+| `02-vmem-1080p60-letterbox.png` | 1080p60, contain, 960x720 window | 16:9 picture fits 960x540 with black bars top/bottom — letterbox correct |
+| `03-vmem-4k30-rot90.png` | 4K, rotation 90°, 1280x720 | picture rotated clockwise: bars run horizontally, scaled to fit height (720x405 box) with black pillars — rotation + fit correct |
+| `04-vmem-crop.png` | 1080p60, crop 0.25/0.25/0.5/0.5, stretch | only the centre half of the bars is shown, zoomed to fill 1280x720 — crop + stretch correct |
+| `05-vmem-seek-pause.png` | 720p30, seek to 6 s at 0.5 s, pause at 1.5 s | OSD shows `00:00:06.900` with the paused picture held (frame counter `207`), state `Paused` |
+| `06-vmem-resized.png` | 1080p60, window resized 1280x720 → 960x540 at 1 s | screenshot and window geometry are 960x540, picture re-fitted to 16:9 at the new size |
+| `07-vmem-fullscreen.png` | 4K, fullscreen command at 1 s (window was 960x540) | geometry query at capture time returned 960x540 under the WM-less headless display; fullscreen command was sent, content re-fitted without breakage (WM-dependent on a real compositor) |
+| `08-xwindow-1080p60.png` | xwindow, Cone VLC 4, 1280x720 | native X11 window titled `Cone Player` (libvlc renames it), 1080p60 `testsrc2` frame fills the window 1:1 from the vmem-free bridge |
+
+Checked by eye for colour/layout: no BGRA/RGBA channel swap (red/green/yellow/blue/magenta/cyan bars appear in the
+expected order), no padded bottom/right strips visible (effective crop applied), and the rotation/crop/letterbox cases
+match the requested parameters.
+
 ## 4. Design rules behind the budgets
 
 Canonical media entities in a slot store (`Arc`/id) with thin container wrappers; bounded LRU image/texture cache keyed

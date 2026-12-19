@@ -442,12 +442,92 @@ mirrors upstream's setter: `device.id ?? output_device`, no call when neither is
   allocations in bridge (counting allocator), resize/HiDPI/crop/aspect/surface-loss/fullscreen/PiP transitions.
 - Snapshot (`video_take_snapshot`) and frame stepping require real video output — test under chosen bridge.
 
+### 2e. Video output bridge, audio integration & display inhibitor (P4-B5, verified 2026-12-19)
+
+**Chosen bridge — Option A: `vmem` → reusable `wgpu` texture → egui image (primary).** Option B
+(`libvlc_media_player_set_xwindow` into an application-owned X11 window) is implemented as the X11 fallback and
+benchmark baseline. Rationale: the ADR-R1 UI is egui + wgpu, and only a `wgpu` texture can be composited inside
+the Fluent shell, under Wayland/Hyprland as well as X11, with fit/rotation/crop/fullscreen/overlays handled in one
+layout path. `xwindow` cannot be embedded into an egui panel or a Wayland surface; it also requires a runtime
+whose libvlc ships an X11 video-output module. Verified in this environment: the VLC 3.0.24 dev bundle's
+`video_output` plugins are `fb/dummy/vmem/yuv` (no xcb/x11, so its xwindow playback logs `video output creation
+failed`; the API attach/detach test still passes), while VLC 4.0.0-dev has the XCB/X11 plugins and creates the
+native output (window-close message on detach). Bench numbers are in `context/performance.md`.
+
+**`screenbox-vlc::output::vmem` format and ring:**
+- Format callback overrides chroma to **`BGRA`**, sets `pitches[0] = width * 4`, `lines[0] = height`, and
+  returns **3** reusable slots. `BGRA` gives bytes `B, G, R, X` on little-endian Linux, i.e.
+  `wgpu::TextureFormat::Bgra8Unorm` (gamma space, as egui samples user textures): verified with a solid-red clip
+  on both runtimes. **Do not negotiate `RV32` across versions**: VLC 3 maps it to the same `B,G,R,X` packed
+  layout, but VLC 4 aliases `RV32` to its XRGB codec (bytes `X,R,G,B`; the solid-red byte check read
+  `[255,252,0,0]`). `CHROMA_BGRA`/`VmemFormat::is_bgra()` and
+  `VideoPixelFormat::from_chroma(*b"BGRA") -> Bgra8Unorm` are the canonical names.
+- **Padding:** libvlc passes decoder-aligned storage dimensions to the format callback, not necessarily the
+  visible picture size. Measured on VLC 3.0.24: 320x240 → 320x258, 64x64 → 64x66 (width aligned to 16, height to
+  32 + 2), 1280x720 → 1280x738, 1920x1080 → 1920x1090. VLC's converter keeps the visible picture 1:1 in the
+  top-left and replicates padding on the right/bottom. `VmemFormat` records the buffer dimensions; the visible
+  size comes from media track info (`libvlc_video_get_size` → `VlcMediaPlayer::natural_video_width/height`),
+  and the UI crops the top-left visible region (e.g. `VideoCrop::new(0,0,vis_w/buf_w,vis_h/buf_h)` with padded
+  source size) before fit/rotation.
+- **Ring:** three slots (`EMPTY → WRITING → DECODED → READY → READING → EMPTY`), each with its own buffer
+  allocation; buffers are allocated/reallocated only in the format callback (reused across cleanup/stop/resize).
+  Lock reserves a free slot; unlock marks decoded; display stamps a sequence and publishes
+  `(sequence, slot)` in one atomic word; UI takes the newest `READY` slot through
+  `VmemOutput::with_latest_frame` and releases it to `EMPTY` even on panic. If all three are busy the decoder
+  waits; an unconsumed `READY` frame is overwritten and counted in `frames_dropped`. No heap allocation, lock or
+  condition wait occurs on the callback/with-frame path — proven by a unit test with a thread-local counting
+  allocator. The `Arc<VmemState>` is kept alive by `handle::MediaPlayer::vmem_keepalive` until after libvlc
+  releases the player, so dropping the UI handle early is safe.
+- **Pause behaviour (VLC 3):** libvlc calls the vmem callbacks at picture presentation time, but while paused it
+  periodically redraws the held picture (`display` repeats lock/unlock/display with identical pixels). The
+  sequence and counters therefore may keep advancing while `playback_state()` is `Paused`; the UI should hold
+  the last uploaded texture and not assume "paused = no callback". The gated test asserts paused state and stable
+  format, not frozen counters.
+- **Snapshot:** `try_take_snapshot` works while vmem is active (verified: PNG produced on both runtimes).
+
+**`screenbox-ui::video` contract:** pure layout types `VideoFit {Contain, Cover, Stretch}`,
+`VideoRotation {None, Clockwise90, Clockwise180, Clockwise270}`, `VideoCrop` (normalized source rect,
+sanitized), `layout_video(container, video_size, fit, rotation, crop)` (rotation swaps dimensions; contain
+letterboxes; cover overflows and clips; stretch fills), `compute_surface_extent`/`surface_scale_matrix` (port of
+`SwapChainPanel` scaling math), `rotated_corner_uvs`. `VideoTexture` owns a `wgpu` texture + view and
+uploads with `queue.write_texture` (`from_pixel_format`, `resize`, `register`/`free` with
+`egui_wgpu::Renderer`). `VideoSurface` holds fit/rotation/crop/background and paints background + texture
+(`Painter::image` for 0/180, a quad `Mesh` with rotated UVs for 90/270). 15 unit tests cover layout, crop,
+extent/scale, pixel format mapping and texture errors.
+
+**Audio integration:**
+- `VlcMediaPlayer::volume()`/`set_volume(f64)` use normalized volume where **1.0 = 100%** and boosts up to
+  **2.0 = 200%**; mapping to libvlc's integer gain is `volume * 100` (truncating, as upstream) and back
+  `gain / 100.0`. Unit tests cover 0.5/1.0/1.25/2.0 and zero/negative gains. `set_volume` skips the call when
+  the current libvlc value is negative (no audio output) or already equal.
+- `services::audio_device`: existing enumeration + `set_output_device` selection rule (now handles
+  `None`/unknown current without calling libvlc) plus `AudioDeviceSnapshot { devices(), current() }`,
+  `AudioDeviceDelta { previous(), current(), current_device_changed(), device_list_changed() }` and
+  `AudioDeviceWatcher { new(), last(), poll() }`. Linux has no direct `DefaultAudioRenderDeviceChanged`;
+  the watcher is a low-rate polling replacement (call from UI/settings, not per frame), while libvlc's own
+  `MediaPlayerAudioDevice` event remains mapped to `PlayerEvent::AudioDeviceChanged`. Unit tests cover
+  unchanged snapshots, device list/current changes and selection behaviour; gated `tests/output.rs` covers
+  audio device selection/volume/watch on VLC 3 and 4.
+
+**Display inhibitor — `screenbox-app::platform::screen_saver::DisplayRequestTracker`:** port of upstream's
+refcounted `DisplayRequestTracker`. `request_active()` acquires on `0 → 1`; `request_release()` releases on
+`1 → 0`; `Drop` releases. Backends are tried in order: `org.freedesktop.ScreenSaver` (`/org/freedesktop/
+ScreenSaver`, `Inhibit(s app, s reason) -> u cookie`, `UnInhibit(u cookie)`) then
+`org.gnome.SessionManager` (`/org/gnome/SessionManager`, `Inhibit(s app, u app_id, u xid, s reason, u flags)`,
+`Uninhibit(u cookie)`). Calls are synchronous `zbus` blocking calls (control path: play/pause/stop/drop);
+failures are logged and swallowed so a missing screen saver never blocks playback. `new()`,
+`with_connection(Connection)`, `is_active()`, `active_requests()`, `held_cookie()` are exposed. Tests spin up
+a private `dbus-daemon --session --nofork` with mock `ScreenSaver` and GNOME services (skip if `dbus-daemon`
+is absent) and verify refcounting, cookie use, fallback order and no-bus behaviour (4 tests). Wiring these calls
+into the player page lifecycle (play/resume → active, pause/stop/drop → release) belongs to the player UI batch
+(P7-B10); P4-B5 delivers and verifies the tracker itself.
+
 ## 3. Platform substitute facts
 
 - **Media transport:** Windows SMTC → **MPRIS2** `org.mpris.MediaPlayer2.screenbox` via `zbus` (P8-B1): root + Player
   interfaces, PropertiesChanged signals, metadata/artwork mapping; coordinator transport trait decouples core from D-Bus.
 - **Screen saver inhibitor:** D-Bus `org.freedesktop.ScreenSaver.Inhibit`/`UnInhibit` (+ GNOME fallback) while playing;
-  release on pause/stop. Mock D-Bus unit test. (**TBD P4-B5/P8-B1** exact service fallback chain.)
+  release on pause/stop. Mock D-Bus unit test. (**P4-B5 done**: `DisplayRequestTracker` in §2e uses freedesktop then GNOME fallback; player-page wiring in P7-B10.)
 - **Casting:** Linux libvlc renderer discoverer status probed in P4-B4: VLC 3.0.24 ships **no** discovery modules
   (4 entries on VLC 4.0.0-dev: `upnp_renderer`/`avahi_renderer`); UI must degrade gracefully (empty state) and
   support test-mode renderer injection (`SCREENBOX_TEST_RENDERERS`). Full network cast verification is P8-B4.
@@ -480,7 +560,7 @@ mirrors upstream's setter: `device.id ?? output_device`, no call when neither is
 - [x] P4-B4: LibVLC instance args; audio device API behavior on PipeWire/Pulse; renderer discoverer modules list; the
   libvlc log callback deferred from P4-B1. — **done**: §2d (log callback deliberately not bridged; `--aout=winstore`/
   `--d3d11-upscale-mode` dropped; 3.0.24 lists 0 discoverers, 4.0.0-dev lists 4; audio enum works on both).
-- [ ] P4-B5: chosen output bridge + measured numbers; inhibitor API details.
+- [x] P4-B5: chosen output bridge + measured numbers; inhibitor API details. — **done**: §2e (`vmem` BGRA primary; xwindow fallback; padded-info crop; pause redraw; audio watcher/volume; DisplayRequestTracker mock D-Bus tests; bench numbers in `context/performance.md`).
 - [ ] P4-B6: shuffle backup/restore, origin session rules, transport trait shape (buffer window indices are done,
   §2b).
 - [ ] P8-B1/B3/B4: MPRIS metadata fields, network schemes, cast capabilities.

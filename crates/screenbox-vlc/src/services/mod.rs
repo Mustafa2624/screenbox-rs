@@ -17,7 +17,10 @@ pub mod metadata;
 pub mod player;
 pub mod renderer;
 
-pub use audio_device::{output_device, output_devices, set_output_device};
+pub use audio_device::{
+    AudioDeviceDelta, AudioDeviceSnapshot, AudioDeviceWatcher, output_device, output_devices,
+    set_output_device,
+};
 pub use metadata::VlcMetadataService;
 pub use player::PlayerService;
 pub use renderer::{CastService, Renderer, RendererEventHandler, RendererSubscription, RendererWatcher};

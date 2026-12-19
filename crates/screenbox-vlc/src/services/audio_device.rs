@@ -77,13 +77,126 @@ pub fn output_devices(player: &handle::MediaPlayer) -> Vec<AudioDevice> {
 /// empty display name rather than dropping the selection.
 #[must_use]
 pub fn output_device(player: &handle::MediaPlayer) -> Option<AudioDevice> {
+    let devices = output_devices(player);
+    resolve_current_device(player, &devices)
+}
+
+fn resolve_current_device(player: &handle::MediaPlayer, devices: &[AudioDevice]) -> Option<AudioDevice> {
     let id = player.output_device()?;
-    let name = output_devices(player)
-        .into_iter()
+    let name = devices
+        .iter()
         .find(|device| device.id() == id)
         .map(|device| device.name().to_owned())
         .unwrap_or_default();
     Some(AudioDevice::new(id, name))
+}
+
+/// A point-in-time view of the audio output devices and the currently selected one.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AudioDeviceSnapshot {
+    devices: Vec<AudioDevice>,
+    current: Option<AudioDevice>,
+}
+
+impl AudioDeviceSnapshot {
+    /// Enumerates the audio devices and reads the current selection from `player`.
+    #[must_use]
+    pub fn capture(player: &handle::MediaPlayer) -> Self {
+        let devices = output_devices(player);
+        let current = resolve_current_device(player, &devices);
+        Self { devices, current }
+    }
+
+    /// All output devices reported by libvlc, in libvlc's order.
+    #[must_use]
+    pub fn devices(&self) -> &[AudioDevice] {
+        &self.devices
+    }
+
+    /// The currently selected output device, if any.
+    #[must_use]
+    pub fn current(&self) -> Option<&AudioDevice> {
+        self.current.as_ref()
+    }
+}
+
+/// The difference observed by [`AudioDeviceWatcher::poll`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioDeviceDelta {
+    previous: AudioDeviceSnapshot,
+    current: AudioDeviceSnapshot,
+}
+
+impl AudioDeviceDelta {
+    /// The snapshot before the change.
+    #[must_use]
+    pub fn previous(&self) -> &AudioDeviceSnapshot {
+        &self.previous
+    }
+
+    /// The new snapshot.
+    #[must_use]
+    pub fn current(&self) -> &AudioDeviceSnapshot {
+        &self.current
+    }
+
+    /// Whether the selected output device changed.
+    #[must_use]
+    pub fn current_device_changed(&self) -> bool {
+        self.previous.current != self.current.current
+    }
+
+    /// Whether the enumerated device list changed.
+    #[must_use]
+    pub fn device_list_changed(&self) -> bool {
+        self.previous.devices != self.current.devices
+    }
+}
+
+/// Polling replacement for WinRT's `MediaDevice.DefaultAudioRenderDeviceChanged` watch.
+///
+/// Upstream subscribes to `MediaDevice.DefaultAudioRenderDeviceChanged` and calls `SetOutputDevice(args.Id)`
+/// when the default render device changes. Linux has no direct equivalent: libvlc exposes an
+/// `libvlc_MediaPlayerAudioDevice` event (already translated to `PlayerEvent::AudioDeviceChanged` inside the
+/// handle layer) but the default-device concept belongs to the audio server (PipeWire/PulseAudio), not libvlc.
+/// This watcher lets settings/UI code poll [`Self::poll`] at a low rate (for example once a second or when a
+/// device menu opens) and react to changes in the enumerated list or in libvlc's current selection. It does not
+/// allocate on the unchanged path beyond what libvlc's enumeration allocates; do not call it per frame.
+#[derive(Debug, Clone)]
+pub struct AudioDeviceWatcher {
+    last: AudioDeviceSnapshot,
+}
+
+impl AudioDeviceWatcher {
+    /// Captures the baseline snapshot from `player`.
+    #[must_use]
+    pub fn new(player: &handle::MediaPlayer) -> Self {
+        Self {
+            last: AudioDeviceSnapshot::capture(player),
+        }
+    }
+
+    /// The most recently observed snapshot.
+    #[must_use]
+    pub fn last(&self) -> &AudioDeviceSnapshot {
+        &self.last
+    }
+
+    /// Re-reads the devices and selection, returning the delta when anything changed.
+    pub fn poll(&mut self, player: &handle::MediaPlayer) -> Option<AudioDeviceDelta> {
+        self.observe(AudioDeviceSnapshot::capture(player))
+    }
+
+    fn observe(&mut self, snapshot: AudioDeviceSnapshot) -> Option<AudioDeviceDelta> {
+        if snapshot == self.last {
+            return None;
+        }
+        let previous = std::mem::replace(&mut self.last, snapshot.clone());
+        Some(AudioDeviceDelta {
+            previous,
+            current: snapshot,
+        })
+    }
 }
 
 /// Selects `device`, or the current output device when `device` is `None` (`VlcMediaPlayer.AudioDevice` setter).
@@ -98,5 +211,71 @@ pub fn set_output_device(player: &handle::MediaPlayer, device: Option<&AudioDevi
         .or_else(|| player.output_device());
     if let Some(device_id) = device_id {
         player.set_output_device(&device_id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snapshot(current: Option<AudioDevice>, names: &[(&str, &str)]) -> AudioDeviceSnapshot {
+        let devices = names
+            .iter()
+            .map(|(id, name)| AudioDevice::new(*id, *name))
+            .collect();
+        AudioDeviceSnapshot { devices, current }
+    }
+
+    #[test]
+    fn watcher_reports_no_delta_when_nothing_changed() {
+        let a = AudioDevice::new("a", "Speaker A");
+        let base = snapshot(Some(a), &[("a", "Speaker A"), ("b", "Speaker B")]);
+        let mut watcher = AudioDeviceWatcher { last: base.clone() };
+        assert_eq!(watcher.last(), &base);
+        assert!(watcher.observe(base).is_none());
+    }
+
+    #[test]
+    fn watcher_reports_current_device_changes() {
+        let a = AudioDevice::new("a", "Speaker A");
+        let b = AudioDevice::new("b", "Speaker B");
+        let base = snapshot(Some(a.clone()), &[("a", "Speaker A"), ("b", "Speaker B")]);
+        let mut watcher = AudioDeviceWatcher { last: base.clone() };
+        let next = snapshot(Some(b.clone()), &[("a", "Speaker A"), ("b", "Speaker B")]);
+        let delta = watcher.observe(next.clone()).expect("delta");
+        assert!(delta.current_device_changed());
+        assert!(!delta.device_list_changed());
+        assert_eq!(delta.previous(), &base);
+        assert_eq!(delta.current(), &next);
+        assert_eq!(delta.current().current(), Some(&b));
+        assert_eq!(watcher.last(), &next);
+        assert!(watcher.observe(next).is_none());
+    }
+
+    #[test]
+    fn watcher_reports_device_list_changes_separately_from_selection() {
+        let a = AudioDevice::new("a", "Speaker A");
+        let base = snapshot(Some(a.clone()), &[("a", "Speaker A")]);
+        let mut watcher = AudioDeviceWatcher { last: base };
+        let next = snapshot(Some(a.clone()), &[("a", "Speaker A"), ("b", "Speaker B")]);
+        let delta = watcher.observe(next).expect("delta");
+        assert!(!delta.current_device_changed());
+        assert!(delta.device_list_changed());
+        assert_eq!(delta.current().devices().len(), 2);
+    }
+
+    #[test]
+    fn watcher_treats_losing_the_current_device_as_a_change() {
+        let a = AudioDevice::new("a", "Speaker A");
+        let mut watcher = AudioDeviceWatcher {
+            last: snapshot(Some(a), &[("a", "Speaker A")]),
+        };
+        let delta = watcher
+            .observe(snapshot(None, &[("a", "Speaker A")]))
+            .expect("delta");
+        assert!(delta.current_device_changed());
+        assert!(!delta.device_list_changed());
+        assert!(delta.current().current().is_none());
+        assert_eq!(delta.previous().current().map(AudioDevice::id), Some("a"));
     }
 }

@@ -32,6 +32,8 @@ authors = ["Screenbox contributors"]
 screenbox-core = { path = "crates/screenbox-core", version = "0.1.0" }
 screenbox-i18n = { path = "crates/screenbox-i18n", version = "0.1.0" }
 screenbox-media = { path = "crates/screenbox-media", version = "0.1.0" }
+screenbox-ui = { path = "crates/screenbox-ui", version = "0.1.0" }
+screenbox-vlc = { path = "crates/screenbox-vlc", version = "0.1.0" }
 
 # Third-party: pinned at workspace level so every crate agrees.
 # `default_fonts` is required: without it egui has no font atlas at all and every glyph renders
@@ -39,6 +41,13 @@ screenbox-media = { path = "crates/screenbox-media", version = "0.1.0" }
 # adds Screenbox's own font files on top; this keeps text legible until then.
 eframe = { version = "0.38", default-features = false, features = ["wgpu", "x11", "wayland", "accesskit", "default_fonts"] }
 egui = "0.38"
+# Native wgpu texture registration for the video surface (P4-B5). Versions track eframe 0.38 / egui 0.38.
+egui-wgpu = "0.38"
+wgpu = "30"
+# Session-bus inhibitors (`org.freedesktop.ScreenSaver` / `org.gnome.SessionManager`) for playback (P4-B5).
+zbus = "5"
+# X11 window handle for the native-vout fallback bench (P4-B5, dev/example use).
+x11rb = "0.13"
 # Tag reading/writing (P2-B3). `default-features = false` drops the optional `flate2` dependency that only enables
 # compressed ID3v2 frames — rare, and one less C-adjacent crate in the graph. Re-enable if a real file needs it.
 lofty = { version = "0.26", default-features = false }

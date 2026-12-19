@@ -2367,3 +2367,114 @@ ALSA/PipeWire devices (`null`, `pipewire`, `default`, `sysdefault:CARD=PCH`, …
 - **P7**: attach the real `DialogSink` to the UI thread; **P8-B4**: full network cast verification.
 - VLC 3.0.24 has no renderer discovery modules and no matroska demuxer; those are runtime packaging facts recorded
   in `context/playback.md`, not port bugs.
+## P4-B5 — Video/audio output bridge & display integration
+
+**Completed:** 2026-12-19 · **Plan:** `plan/phase-04-playback-engine.md#p4-b5---videoaudio-output-bridge--display-integration`
+**Commit:** this batch's commit (see `git log`).
+
+### What was done
+
+The video output bridge, UI video surface, audio integration and screen-saver inhibitor: `vmem` (libvlc
+write-back callbacks into a reusable three-slot picture ring → wgpu texture → egui image) is the primary bridge;
+native `xwindow` output is implemented as the X11 fallback/benchmark baseline. `render_bench` measures both
+bridges and captures screenshots.
+
+| File | Lines | Content |
+|---|---|---|
+| `crates/screenbox-vlc/src/output/mod.rs` | 19 | module contract + re-exports |
+| `crates/screenbox-vlc/src/output/vmem.rs` | 890 | `VmemOutput`/`VmemFormat`/`VmemStats`, 3-slot ring, format negotiation (`BGRA`), zero-allocation path; 9 unit tests |
+| `crates/screenbox-vlc/src/output/xwindow.rs` | 85 | `XWindowOutput::attach/current/detach`, `detach_xwindow`, validation; 1 unit test |
+| `crates/screenbox-vlc/src/handle.rs` | +126 | vmem keepalive + callback setters, `set_xwindow`/`xwindow`, `video_size()`, track-info updates |
+| `crates/screenbox-vlc/src/abi/{types,v3,v4}.rs` | +79 | shared video callback typedefs; `libvlc_video_set_callbacks`, `libvlc_video_set_format_callbacks`, `libvlc_media_player_set_xwindow`/`_get_xwindow` in both tables |
+| `crates/screenbox-vlc/src/lib.rs` | +62 | thread-local counting allocator for the zero-allocation unit test |
+| `crates/screenbox-ui/src/video.rs` | 1057 | `VideoFit`/`VideoRotation`/`VideoCrop`/`VideoLayout`, layout + extent/scale math, `VideoPixelFormat`, `VideoTexture`, `VideoSurface`; 15 unit tests |
+| `crates/screenbox-vlc/src/player/vlc_player.rs` | +33 | normalized volume (1.0 = 100%, boost 2.0 = 200%) ↔ libvlc integer gain; video size from track info; unit tests |
+| `crates/screenbox-vlc/src/services/audio_device.rs` | +195 | `AudioDeviceSnapshot`, `AudioDeviceDelta`, `AudioDeviceWatcher`, `resolve_current_device`; 4 unit tests |
+| `crates/screenbox-app/src/platform/screen_saver.rs` | 537 | `DisplayRequestTracker` D-Bus inhibitor (freedesktop → GNOME fallback, refcounted, error-swallowing); 4 mock-D-Bus tests |
+| `crates/screenbox-app/examples/render_bench.rs` | 994 | vmem + xwindow benchmark/screenshot harness; JSON + `SBX_E2E bench` marker |
+| `crates/screenbox-vlc/tests/output.rs` | 701 | 5 gated bridge/audio/lifecycle/xwindow tests |
+
+`context/playback.md` §2e carries the durable reference: bridge choice, `BGRA` format + padded-buffer crop, pause
+redraw semantics, ring protocol, audio mapping/watcher and inhibitor backend probe order.
+
+### Facts established (verified on both runtimes)
+
+- **Chroma:** VLC 3 maps `RV32` to packed `B,G,R,X`, but VLC 4 aliases `RV32` to its `XRGB` codec
+  (`X,R,G,B`, solid-red probe read `[255,252,0,0]`). Negotiating `BGRA` yields `B,G,R,X` on both VLC 3.0.24
+  and 4.0.0-dev (solid-red gated test passes on both), matching wgpu `Bgra8Unorm`. `CHROMA_BGRA`,
+  `VmemFormat::is_bgra()` and `VideoPixelFormat::from_chroma(BGRA)` are canonical.
+- **Padding:** libvlc passes decoder-aligned buffer dimensions to the format callback (VLC 3.0.24: 320x240 →
+  320x258, 64x64 → 64x66, 1280x720 → 1280x738, 1920x1080 → 1920x1090). The visible picture stays 1:1 in the
+  top-left; padding is at bottom/right. `VmemFormat` records buffer geometry and the UI derives the visible crop
+  from track info (`natural_video_width/height`); `render_bench` performs the same crop.
+- **Pause (VLC 3):** vmem lock/unlock/display callbacks continue during pause (libvlc periodically redraws the
+  held picture); counters/sequence may advance while state is `Paused`. Test asserts paused state + format, not
+  frozen counters.
+- **Snapshot:** `video_take_snapshot` works with vmem active on both runtimes (PNG produced).
+- **xwindow runtime:** VLC 3.0.24 dev bundle lacks XCB/X11 video-output plugins (`fb/dummy/vmem/yuv` only;
+  xwindow playback logs `video output creation failed`), while VLC 4.0.0-dev creates the native output in the X11
+  window and logs window close on detach. The API attach/detach test passes on both.
+- **Lifecycle:** 100 open/close cycles leak check (`tests/output.rs`) passes; descriptor and RSS growth stay
+  within guard bounds on both runtimes.
+- **Volume/audio:** normalized volume up to 2.0 maps to libvlc gain 200; negative gain (no audio output) is left
+  alone; `AudioDeviceWatcher` polls snapshot/delta (no per-frame cost); device selection verified on both
+  runtimes.
+- **Inhibitor:** mock `dbus-daemon` tests verify refcount 0→1 Inhibit / 1→0 UnInhibit, cookie reuse, GNOME
+  fallback, freedesktop preference and no-bus behaviour.
+
+### Decisions and deviations
+
+- **Option A (`vmem`) chosen as primary**, Option B (`xwindow`) kept as X11 fallback/benchmark baseline: only a
+  wgpu texture composites inside the egui shell under Wayland and X11 with fit/rotation/crop/fullscreen in one
+  path; xwindow cannot embed into egui/Wayland and needs an X11 vout plugin in the libvlc runtime.
+- **Negotiate `BGRA`, not `RV32`** (reason: new VLC 4 runtime evidence; `RV32` is XRGB there). Same packed
+  32-bit cost on VLC 3.
+- **Crop padded buffers via track info** rather than forcing buffer dimensions in the format callback: the
+  callback cannot know the visible size, and libvlc offers aligned storage; UI crops top-left visible region.
+- **Pause redraw is allowed**: do not freeze the UI texture on pause state; keep displaying the held texture and
+  consume refreshed frames if published.
+- **`VideoPixelFormat` uses `Bgra8Unorm`/`Rgba8Unorm` (non-sRGB)** because egui's renderer samples user
+  textures as gamma-space colours.
+- **`DisplayRequestTracker` is delivered with tests but not yet wired to the player page** (P7-B10 owns the
+  play/pause/stop/drop lifecycle in the UI; P4-B5 plan lists it as `screenbox-app::platform::screen_saver`). Calls
+  are synchronous `zbus` blocking calls on the control path; errors are logged/swallowed.
+- **`AudioDeviceWatcher` is polling-based** (Linux/libvlc has no `DefaultAudioRenderDeviceChanged` equivalent);
+  libvlc's `MediaPlayerAudioDevice` event remains mapped to `PlayerEvent::AudioDeviceChanged`.
+- **`--aout=dummy` in bench/tests**: libvlc 3.0.24's dummy audio pins volume at 0 (known runtime quirk); volume
+  mapping unit tests cover the arithmetic and runtime tests cover selection/watcher.
+
+### Evidence
+
+- `cargo fmt --all -- --check` — clean.
+- `cargo clippy --workspace --all-targets --all-features -- -D warnings` — clean (33 lint classes fixed during the
+  batch: `manual_saturating_arithmetic`, `collapsible_if`/`collapsible_match` in the ring, bench and inhibitor,
+  `bool_assert_comparison`, plus `dead_code` for the not-yet-wired `DisplayRequestTracker` and the
+  `unused_dependencies` note for `screenbox-app`'s `screenbox-ui`/`screenbox-vlc` edges, which only the
+  `render_bench` example and the future shell use).
+- `cargo test --offline --workspace` — **974 passed, 0 failed, 3 ignored** across 33 test binaries. Includes the new
+  `screenbox-ui::video` (15), `screenbox-vlc::output` (10), `screenbox-vlc::services::audio_device` (4),
+  `screenbox-app::platform::screen_saver` (4 mock-D-Bus) and `screenbox-vlc::player` volume-mapping tests.
+- Gated libvlc suites (`--features libvlc-tests --test output -- --test-threads=1`, `DISPLAY=:5`):
+  **5/5 passed on VLC 3.0.24** (`$HOME/.local/share/screenbox-rs/dev/vlc3/root/usr/lib`, 16.0 s) and **5/5 on Cone
+  VLC 4.0.0-dev** (`$HOME/.local/share/cone-player/usr/lib`, 8.1 s): vmem frames + snapshot + seek + pause, solid-red
+  BGRA byte check, audio selection/volume/watch, 100 open/close cycles, xwindow attach/detach.
+- 100 open/close leak gate (`--nocapture`): fds `4 -> 4` on both runtimes; RSS 69.8 → 67.9 MB (Cone VLC 4) and
+  100.3 → 120.6 MB (VLC 3, +20 MB inside the 64 MB guard, the same libvlc decoder-pool growth seen in P4-B1).
+- `scripts/check-deps.sh` — OK, 7 crates / 32 forbidden edges / 3 single-owner rules respected.
+- `cargo deny check` — advisories, bans, licenses and sources all ok.
+- `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace` — clean.
+- `./scripts/ci.sh` — PASSED (fmt, clippy, dependency boundaries, workspace tests, release check, harness self-check,
+  harness unit tests, generated artefacts, cargo deny, rustdoc, release build).
+- Benchmarks (`render_bench`, release, 10 s per clip): vmem on VLC 3 and VLC 4 at 720p30/1080p30/1080p60/2160p30, plus
+  the xwindow baseline on both runtimes. Table and interpretation in `context/performance.md` § "P4-B5 video output
+  bridge benchmark".
+- Screenshots: 8 cases (fit, letterbox, rotation, crop, seek/pause, resize, fullscreen, xwindow) under the git-ignored
+  `tests/e2e/out/p4b5/`, each inspected for colour order, padding and geometry.
+
+### Follow-ups
+
+- **P4-B6**: `PlayQueueCoordinator`, `QueueService`, `PlayQueueContext` (receives `UpdateMediaOptionsMessage`,
+  publishes player into context, wires `MediaSourceFactory`).
+- **P7-B10**: wire `DisplayRequestTracker` into player page play/pause/stop/drop and connect `VmemOutput` +
+  `VideoSurface` to the real player page with visible-size crop; P7-B13 visualizer tap still open.
+- Runtime packaging facts: VLC 3.0.24 lacks matroska demuxer, renderer discoverers and X11/xcb vout plugin.

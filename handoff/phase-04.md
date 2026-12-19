@@ -7,8 +7,8 @@ Plan: `../plan/phase-04-playback-engine.md` · Active handoff: `CURRENT.md`
 | P4-B1 | libvlc FFI & safe bindings | DONE | 2026-12-18 |
 | P4-B2 | Engine-neutral contracts & buffer manager | DONE | 2026-12-18 |
 | P4-B3 | VlcMediaPlayer, items, tracks & dialogs | DONE | 2026-12-18 |
-| P4-B4 | PlayerService, metadata, renderer discovery & controls | PENDING | — |
-| P4-B5 | Video/audio output bridge & display integration | PENDING | — |
+| P4-B4 | PlayerService, metadata, renderer discovery & controls | DONE | 2026-12-18 |
+| P4-B5 | Video/audio output bridge & display integration | DONE | 2026-12-19 |
 | P4-B6 | PlayQueueCoordinator, QueueService & PlayQueueContext | PENDING | — |
 
 **Preserve ADR-0002/0003/0004 invariants:** no libvlc types outside `screenbox-vlc`; never call libvlc Stop/Play/Replay
@@ -133,20 +133,46 @@ measurements. See `handoff/CURRENT.md` and `plan/phase-04-playback-engine.md#p4-
 
 ## P4-B5 — Video/audio output bridge & display integration
 
-- **Status:** PENDING · **Plan:** ../plan/phase-04-playback-engine.md#p4-b5---videoaudio-output-bridge--display-integration
+- **Status:** DONE (2026-12-19) · **Plan:** ../plan/phase-04-playback-engine.md#p4-b5---videoaudio-output-bridge--display-integration
 
 ### What is being done
 Benchmark and choose the video output path (vmem → reusable wgpu texture ring vs native window underlay/xwindow),
 implement bridge + letterbox/aspect/crop/HiDPI/resize/surface-loss handling, `VideoSurface` widget contract, audio
 integration and D-Bus screen-saver inhibitor.
 
-### How it is being done
-Planned tasks T4.5.1–T4.5.4 (bench protocol for 720p/1080p60/4K: copy cost, CPU, latency, RSS); no per-frame allocs
-(instrumented via counting allocator); mock D-Bus inhibitor test.
+### How it was done
+Tasks T4.5.1–T4.5.4: `screenbox-vlc::output::{vmem,xwindow}` over new ABI callback/xwindow bindings in `handle.rs` +
+`abi/{types,v3,v4}.rs`; `screenbox-ui::video` layout math, `VideoTexture`, `VideoSurface`; volume gain mapping and
+`AudioDeviceWatcher` in `screenbox-vlc`; `DisplayRequestTracker` with mock `dbus-daemon` tests in
+`screenbox-app::platform::screen_saver`; `examples/render_bench.rs` for both bridges. vmem negotiates `BGRA` (VLC 3 and
+VLC 4 both yield `B,G,R,X`; VLC 4's `RV32` is XRGB), crops decoder-aligned padding from the top-left visible picture
+using track info, and uses a 3-slot zero-allocation ring. `vmem` is primary; `xwindow` is the X11 fallback/benchmark
+baseline (VLC 3 dev bundle lacks an XCB vout plugin; VLC 4 creates native output).
+
+### Outcome
+- **Bridge chosen: vmem → wgpu texture → egui**, `xwindow` kept as the X11 fallback/baseline. Durable reference in
+  `context/playback.md` §2e; measurements and screenshots in `context/performance.md` § "P4-B5 video output bridge
+  benchmark"; file-by-file detail in `context/batch-log.md#p4-b5`.
+- **Verified on both runtimes:** gated `tests/output.rs` 5/5 on VLC 3.0.24 (16.0 s) and Cone VLC 4.0.0-dev (8.1 s) —
+  vmem frames + snapshot + seek + pause, solid-red BGRA byte check, audio selection/volume/watch, 100 open/close leak
+  gate (fds 4→4 on both; RSS flat on VLC 4, +20 MB on VLC 3 inside the 64 MB guard), xwindow attach/detach.
+- **Measurements (release, 1280x720 window):** 720p30 holds source cadence (29.6 fps VLC 3 / 29.2 VLC 4, ≤2 dropped);
+  1080p60 software-decodes to 44 fps (VLC 3) / 11 fps (VLC 4) and 2160p30 to 6.6 / 3.0 fps on this 2-core Skylake-U with
+  no hardware decode — a decoder ceiling, not a ring limit (`frames_dropped` 0 for every 1080p/4K row). Upload copy
+  1.8–3.4 ms at 720p/1080p, 20–21 ms at 4K; UI p95 2.8–7.5 ms at 720p/1080p, 11–23 ms at 4K. RSS 270–286 MB (720p),
+  354–372 MB (1080p), 793–797 MB (4K) for the *bench* process; xwindow baseline 275/352/750 MB with `has_vout`=1.
+  These exceed the ≤220/≤300 MB playback budgets as measured, which P6-B1/P6-B2 and P9-B3 own (hardware decode,
+  UI baseline, allocator); no leak signature (peak == end RSS, flat 100-cycle gate).
+- **Tests:** workspace 974 passed / 0 failed / 3 ignored across 33 binaries; clippy `-D warnings`, `check-deps`,
+  `cargo deny`, rustdoc and `./scripts/ci.sh` all clean.
+- **Known limits documented:** VLC 3.0.24 bundle has no XCB/X11 vout (xwindow is API-only there) and no matroska
+  demuxer; VLC 3 `--aout=dummy` pins volume at 0; `DisplayRequestTracker` is delivered + tested but wired into the
+  player page in P7-B10; `screenbox-app` relaxes only `unused_dependencies` because `screenbox-ui`/`screenbox-vlc` are
+  used by the `render_bench` example and the future shell.
 
 ### What should be done next
-After P4-B3: run bridge benchmark, implement chosen bridge + fallback, verify visual correctness via screenshots and
-budgets, record numbers in `context/performance.md` and bridge format/ring in `context/playback.md`, promote P4-B6.
+P4-B6: `PlayQueueCoordinator`, `QueueService`, `PlayQueueContext` (receives `UpdateMediaOptionsMessage`, publishes
+player into context, wires `MediaSourceFactory`). See `handoff/CURRENT.md`.
 
 ---
 

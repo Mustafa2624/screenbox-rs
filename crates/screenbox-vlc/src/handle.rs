@@ -25,14 +25,16 @@
 
 use core::ffi::{c_char, c_int, c_uint, c_void};
 use core::ptr::NonNull;
+use std::any::Any;
 use std::ffi::CString;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use crate::abi::types::{
     LibvlcEvent, LibvlcEventManager, LibvlcInstance, LibvlcMedia, LibvlcMediaList, LibvlcMediaPlayer,
-    LibvlcRdDescription, LibvlcRendererDiscoverer, LibvlcRendererItem, MediaPlayerCbsV4,
+    LibvlcRdDescription, LibvlcRendererDiscoverer, LibvlcRendererItem, LibvlcVideoCleanupCb,
+    LibvlcVideoDisplayCb, LibvlcVideoFormatCb, LibvlcVideoLockCb, LibvlcVideoUnlockCb, MediaPlayerCbsV4,
     RendererDiscovererCbsV4, event,
 };
 use crate::abi::{Backend, TimeUnit};
@@ -981,6 +983,8 @@ pub struct MediaPlayer {
     v4: Option<Box<V4State>>,
     /// 3.x event state; `None` on 4.x or when no handler was installed.
     v3: Option<V3State>,
+    /// Keeps the vmem callback state alive until libvlc has finished with the player (dropped after release).
+    vmem_keepalive: Mutex<Option<Arc<dyn Any + Send + Sync>>>,
 }
 
 // SAFETY: libvlc media players are reference-counted and thread-safe; each wrapper owns one reference released in
@@ -1015,6 +1019,7 @@ impl MediaPlayer {
                     instance: Arc::clone(instance),
                     v4: None,
                     v3: None,
+                    vmem_keepalive: Mutex::new(None),
                 };
                 // 3.x has no constructor callbacks: the event manager is populated after creation.
                 if let Some(handler) = handler {
@@ -1047,6 +1052,7 @@ impl MediaPlayer {
                     instance: Arc::clone(instance),
                     v4: Some(boxed),
                     v3: None,
+                    vmem_keepalive: Mutex::new(None),
                 })
             }
         }
@@ -1116,6 +1122,122 @@ impl MediaPlayer {
     #[must_use]
     pub fn lib(&self) -> &'static Libvlc {
         self.lib
+    }
+
+    /// Keeps `context` alive until libvlc is done with this player, so vmem callbacks can borrow it.
+    ///
+    /// Returns `false` when a context is already installed: one video-output bridge per player.
+    pub(crate) fn keep_vmem_context(&self, context: Arc<dyn Any + Send + Sync>) -> bool {
+        let mut slot = self
+            .vmem_keepalive
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if slot.is_some() {
+            return false;
+        }
+        *slot = Some(context);
+        true
+    }
+
+    /// Install the vmem picture callbacks (`libvlc_video_set_callbacks`).
+    ///
+    /// `opaque` must stay valid until the player is released; [`Self::keep_vmem_context`] is how the output bridge
+    /// guarantees that.
+    pub(crate) fn set_vmem_callbacks(
+        &self,
+        lock: LibvlcVideoLockCb,
+        unlock: Option<LibvlcVideoUnlockCb>,
+        display: Option<LibvlcVideoDisplayCb>,
+        opaque: *mut c_void,
+    ) {
+        // SAFETY: the player is alive and `opaque` is kept alive by the context installed via
+        // `keep_vmem_context` until after `Drop` releases the player.
+        unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => (self.lib.v3().expect("v3 table").libvlc_video_set_callbacks)(
+                    self.as_ptr(),
+                    Some(lock),
+                    unlock,
+                    display,
+                    opaque,
+                ),
+                Backend::Vlc4 => (self.lib.v4().expect("v4 table").libvlc_video_set_callbacks)(
+                    self.as_ptr(),
+                    Some(lock),
+                    unlock,
+                    display,
+                    opaque,
+                ),
+            }
+        }
+    }
+
+    /// Install the vmem format negotiation callbacks (`libvlc_video_set_format_callbacks`).
+    pub(crate) fn set_vmem_format_callbacks(
+        &self,
+        setup: LibvlcVideoFormatCb,
+        cleanup: Option<LibvlcVideoCleanupCb>,
+    ) {
+        // SAFETY: the player is alive; both function pointers remain valid for the process lifetime and the same
+        // opaque pointer given to `set_vmem_callbacks` is used implicitly by libvlc for the format callbacks.
+        unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => {
+                    (self.lib.v3().expect("v3 table").libvlc_video_set_format_callbacks)(
+                        self.as_ptr(),
+                        Some(setup),
+                        cleanup,
+                    );
+                }
+                Backend::Vlc4 => {
+                    (self.lib.v4().expect("v4 table").libvlc_video_set_format_callbacks)(
+                        self.as_ptr(),
+                        Some(setup),
+                        cleanup,
+                    );
+                }
+            }
+        }
+    }
+
+    /// Embed the video output in the X11 window `drawable`, or pass `0` to detach
+    /// (`libvlc_media_player_set_xwindow`).
+    pub fn set_xwindow(&self, drawable: u32) {
+        // SAFETY: the player is alive; libvlc only stores the XID and opens its own X11 connection when the vout
+        // starts.
+        unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => {
+                    (self.lib.v3().expect("v3 table").libvlc_media_player_set_xwindow)(
+                        self.as_ptr(),
+                        drawable,
+                    );
+                }
+                Backend::Vlc4 => {
+                    (self.lib.v4().expect("v4 table").libvlc_media_player_set_xwindow)(
+                        self.as_ptr(),
+                        drawable,
+                    );
+                }
+            }
+        }
+    }
+
+    /// The X11 window id last given to libvlc, or `0` when none is set
+    /// (`libvlc_media_player_get_xwindow`).
+    #[must_use]
+    pub fn xwindow(&self) -> u32 {
+        // SAFETY: the player is alive and the call returns a plain integer.
+        unsafe {
+            match self.lib.backend() {
+                Backend::Vlc3 => {
+                    (self.lib.v3().expect("v3 table").libvlc_media_player_get_xwindow)(self.as_ptr())
+                }
+                Backend::Vlc4 => {
+                    (self.lib.v4().expect("v4 table").libvlc_media_player_get_xwindow)(self.as_ptr())
+                }
+            }
+        }
     }
 
     /// Replace the media the player will play.

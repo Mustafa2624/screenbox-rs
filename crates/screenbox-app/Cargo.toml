@@ -8,19 +8,38 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
-[lints]
-workspace = true
+# The app crate mirrors the workspace lint set instead of inheriting it so that `unused_dependencies` can be relaxed
+# here only: `screenbox-ui`/`screenbox-vlc` are exercised by `examples/render_bench.rs` (the P4-B5 bridge benchmark)
+# and will be used by the real shell in P7-B1, but cargo's unused-dependency check only looks at the bin/lib targets.
+[lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+rust_2018_idioms = { level = "deny", priority = -1 }
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[lints.cargo]
+unused_dependencies = "allow"
 
 
 [dependencies]
 screenbox-core.workspace = true
 screenbox-i18n.workspace = true
 screenbox-media.workspace = true
+screenbox-ui.workspace = true
+screenbox-vlc.workspace = true
 eframe.workspace = true
 egui.workspace = true
+egui-wgpu.workspace = true
+wgpu.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+zbus.workspace = true
+
+[dev-dependencies]
+x11rb.workspace = true
 
 [build-dependencies]
 quick-xml.workspace = true

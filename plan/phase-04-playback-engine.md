@@ -19,9 +19,9 @@ scenarios pass via injected input when shell exists (P4-B6 headless + later E2E)
 |---|---|---|---|
 | P4-B1 | libvlc FFI & safe bindings | P0-B2, P0-B4 | DONE |
 | P4-B2 | Engine-neutral contracts & buffer manager | P1-B1, P4-B1 | DONE |
-| P4-B3 | VlcMediaPlayer, items, tracks & dialogs | P4-B2 | IN_PROGRESS |
-| P4-B4 | PlayerService, metadata, renderer discovery & controls | P4-B3 | PENDING |
-| P4-B5 | Video/audio output bridge & display integration | P4-B3 | PENDING |
+| P4-B3 | VlcMediaPlayer, items, tracks & dialogs | P4-B2 | DONE |
+| P4-B4 | PlayerService, metadata, renderer discovery & controls | P4-B3 | DONE |
+| P4-B5 | Video/audio output bridge & display integration | P4-B3 | DONE |
 | P4-B6 | PlayQueueCoordinator, QueueService & PlayQueueContext | P4-B2, P4-B4 | PENDING |
 
 ---
@@ -92,7 +92,7 @@ scenarios pass via injected input when shell exists (P4-B6 headless + later E2E)
 
 ---
 
-## P4-B2 — Engine-neutral contracts & buffer manager
+## P4-B2 — Engine-neutral contracts & buffer manager — **DONE** (2026-12-18)
 
 - **Depends on:** P1-B1, P4-B1
 - **Source map:** `Screenbox.Core/Playback/{IMediaPlayer.cs, IPlaybackItem.cs, MediaTrack.cs, AudioTrack.cs,
@@ -139,7 +139,7 @@ scenarios pass via injected input when shell exists (P4-B6 headless + later E2E)
 
 ---
 
-## P4-B3 — VlcMediaPlayer, playback items, tracks & dialogs
+## P4-B3 — VlcMediaPlayer, playback items, tracks & dialogs — **DONE** (2026-12-18)
 
 - **Depends on:** P4-B2
 - **Source map:** `Screenbox.Core/Playback/{VlcMediaPlayer.cs (595 lines), VlcPlaybackItem.cs, VlcAudioTrackList.cs,
@@ -198,7 +198,7 @@ scenarios pass via injected input when shell exists (P4-B6 headless + later E2E)
 
 ---
 
-## P4-B4 — PlayerService, metadata, renderer discovery & playback controls
+## P4-B4 — PlayerService, metadata, renderer discovery & playback controls — **DONE** (2026-12-18)
 
 - **Depends on:** P4-B3
 - **Source map:** `Screenbox.Core/Services/{IPlayerService.cs, PlayerService.cs (219 lines),
@@ -245,7 +245,7 @@ scenarios pass via injected input when shell exists (P4-B6 headless + later E2E)
 
 ---
 
-## P4-B5 — Video/audio output bridge & display integration
+## P4-B5 — Video/audio output bridge & display integration — **DONE** (2026-12-19)
 
 - **Depends on:** P4-B3
 - **Source map:** `Screenbox.VideoView/{VideoView.cs, SwapChainPanelExtensions.cs}`,

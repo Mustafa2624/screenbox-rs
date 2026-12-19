@@ -33,3 +33,6 @@ screenbox-core.workspace = true
 libloading.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+x11rb.workspace = true

@@ -627,6 +627,34 @@ impl VlcMediaPlayer {
     }
 }
 
+/// Maps the public normalized volume (`0.0..=2.0`, boost up to 200%) to libvlc's integer percentage.
+#[allow(clippy::cast_possible_truncation)]
+fn gain_from_volume(volume: f64) -> i32 {
+    (volume * 100.0) as i32
+}
+
+/// Maps libvlc's integer percentage back to the public normalized volume.
+fn volume_from_gain(gain: i32) -> f64 {
+    f64::from(gain) / 100.0
+}
+
+#[cfg(test)]
+mod volume_mapping_tests {
+    use super::{gain_from_volume, volume_from_gain};
+
+    #[test]
+    fn volume_boost_maps_to_libvlc_gain_up_to_two_hundred_percent() {
+        assert_eq!(gain_from_volume(1.0), 100);
+        assert_eq!(gain_from_volume(0.5), 50);
+        assert_eq!(gain_from_volume(2.0), 200);
+        assert_eq!(gain_from_volume(1.25), 125);
+        assert_eq!(volume_from_gain(200), 2.0);
+        assert_eq!(volume_from_gain(125), 1.25);
+        assert_eq!(volume_from_gain(0), 0.0);
+        assert_eq!(volume_from_gain(-1), -0.01);
+    }
+}
+
 impl MediaPlayer for VlcMediaPlayer {
     fn can_pause(&self) -> bool {
         self.player.can_pause()
@@ -808,12 +836,11 @@ impl MediaPlayer for VlcMediaPlayer {
     }
 
     fn volume(&self) -> f64 {
-        f64::from(self.player.volume()) / 100.0
+        volume_from_gain(self.player.volume())
     }
 
-    #[allow(clippy::cast_possible_truncation)]
     fn set_volume(&self, volume: f64) {
-        let value = (volume * 100.0) as i32;
+        let value = gain_from_volume(volume);
         let current = self.player.volume();
         // No clamping: libvlc rejects an out-of-range value itself, and a negative current value means
         // "no audio output", where setting the volume is pointless.

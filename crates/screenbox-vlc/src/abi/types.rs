@@ -77,6 +77,40 @@ pub struct LibvlcMediaTrackList {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// Video output callbacks (vmem) — identical signatures on 3.x and 4.x
+// ---------------------------------------------------------------------------------------------------------------
+
+/// `libvlc_video_lock_cb`: reserve a picture buffer and write its plane address into `planes[0]`.
+///
+/// The returned pointer is the caller-defined picture identifier passed to the unlock and display callbacks; libvlc
+/// never dereferences it as memory.
+pub type LibvlcVideoLockCb =
+    unsafe extern "C" fn(opaque: *mut c_void, planes: *mut *mut c_void) -> *mut c_void;
+
+/// `libvlc_video_unlock_cb`: decoding into the reserved picture buffer finished.
+pub type LibvlcVideoUnlockCb =
+    unsafe extern "C" fn(opaque: *mut c_void, picture: *mut c_void, planes: *const *mut c_void);
+
+/// `libvlc_video_display_cb`: present the decoded picture at the playback clock time.
+pub type LibvlcVideoDisplayCb = unsafe extern "C" fn(opaque: *mut c_void, picture: *mut c_void);
+
+/// `libvlc_video_format_cb`: negotiate the pixel format and return the picture-buffer count (`0` = failure).
+///
+/// `chroma` is four bytes in/out; `width`, `height`, `pitches[4]` and `lines[4]` are in/out. The `opaque` parameter
+/// is `void **` because libvlc allows the callback to replace the private pointer (this port leaves it unchanged).
+pub type LibvlcVideoFormatCb = unsafe extern "C" fn(
+    opaque: *mut *mut c_void,
+    chroma: *mut c_char,
+    width: *mut c_uint,
+    height: *mut c_uint,
+    pitches: *mut c_uint,
+    lines: *mut c_uint,
+) -> c_uint;
+
+/// `libvlc_video_cleanup_cb`: the video output was destroyed; release format-scoped resources.
+pub type LibvlcVideoCleanupCb = unsafe extern "C" fn(opaque: *mut c_void);
+
+// ---------------------------------------------------------------------------------------------------------------
 // Track descriptions
 // ---------------------------------------------------------------------------------------------------------------
 

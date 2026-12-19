@@ -10,3 +10,9 @@ authors.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+egui.workspace = true
+egui-wgpu.workspace = true
+thiserror.workspace = true
+wgpu.workspace = true

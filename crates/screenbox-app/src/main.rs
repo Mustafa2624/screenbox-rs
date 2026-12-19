@@ -14,6 +14,7 @@ use screenbox_core::runtime::diagnostics::{LogHandle, LoggingOptions, init_loggi
 mod cli;
 mod e2e;
 mod manifest;
+mod platform;
 mod probe;
 mod services;
 
