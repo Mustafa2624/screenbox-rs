@@ -1100,12 +1100,12 @@ impl<S> std::fmt::Debug for PlayQueueContext<S> {
 ///
 /// `I` is the recent-item type (`IRecentItem` upstream, P5-B3). `MAX_RECENT_ITEMS` is upstream's
 /// `public const int MaxRecentItems = 100`; trimming a list to it is the coordinator's job, not the context's.
-pub struct RecentContext<I> {
+pub struct RecentContext<I: ?Sized> {
     recent: Property<Vec<Arc<I>>>,
     notifier: ContextNotifier,
 }
 
-impl<I: 'static> RecentContext<I> {
+impl<I: ?Sized + 'static> RecentContext<I> {
     /// The maximum number of items retained in the recent list (`MaxRecentItems`).
     pub const MAX_RECENT_ITEMS: usize = 100;
 
@@ -1159,7 +1159,7 @@ impl<I: 'static> RecentContext<I> {
     }
 }
 
-impl<I> std::fmt::Debug for RecentContext<I> {
+impl<I: ?Sized> std::fmt::Debug for RecentContext<I> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RecentContext")
             .field("recent", &self.recent.get().len())

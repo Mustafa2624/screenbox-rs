@@ -387,6 +387,8 @@ struct DatabaseState {
     progress: Vec<MediaPlaybackProgress>,
     playlists: HashMap<String, PlaylistRecordDto>,
     recent: Vec<RecentEntryDto>,
+    recent_load_calls: usize,
+    fail_recent_loads: usize,
 }
 
 impl MemoryDatabase {
@@ -412,6 +414,26 @@ impl MemoryDatabase {
     #[must_use]
     pub fn playlist_count(&self) -> usize {
         lock(&self.state).playlists.len()
+    }
+
+    /// How many times [`DatabaseService::load_recent_entries`] has been called.
+    #[must_use]
+    pub fn recent_load_count(&self) -> usize {
+        lock(&self.state).recent_load_calls
+    }
+
+    /// Makes the next [`DatabaseService::load_recent_entries`] call fail once.
+    pub fn fail_next_recent_load(&self) {
+        lock(&self.state).fail_recent_loads += 1;
+    }
+
+    /// Every stored recent entry, ordered the way [`DatabaseService::load_recent_entries`] returns them.
+    #[must_use]
+    pub fn recent_entries(&self) -> Vec<RecentEntryDto> {
+        let state = lock(&self.state);
+        let mut entries = state.recent.clone();
+        sort_recent(&mut entries);
+        entries
     }
 }
 
@@ -509,7 +531,14 @@ impl DatabaseService for MemoryDatabase {
     }
 
     fn load_recent_entries(&self, max_entries: usize) -> Result<Vec<RecentEntryDto>, DatabaseError> {
-        let state = lock(&self.state);
+        let mut state = lock(&self.state);
+        state.recent_load_calls += 1;
+        if state.fail_recent_loads > 0 {
+            state.fail_recent_loads -= 1;
+            return Err(DatabaseError::Unavailable(
+                "injected recent load failure".to_string(),
+            ));
+        }
         let mut entries = state.recent.clone();
         sort_recent(&mut entries);
         entries.truncate(max_entries);

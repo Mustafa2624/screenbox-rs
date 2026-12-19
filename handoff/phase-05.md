@@ -5,7 +5,7 @@ Plan: `../plan/phase-05-coordinators-collections.md` · Active handoff: `CURRENT
 | Batch | Name | Status | Completed |
 |---|---|---|---|
 | P5-B1 | LibraryService & LibraryCoordinator | DONE | 2026-12-19 |
-| P5-B2 | RecentMediaCoordinator | PENDING | — |
+| P5-B2 | RecentMediaCoordinator | DONE | 2026-12-19 |
 | P5-B3 | Collection ViewModels, factories & grouping | PENDING | — |
 
 ---
@@ -46,20 +46,35 @@ pumps `drain()`. Stop here per the plan's End Note.
 
 ## P5-B2 — RecentMediaCoordinator
 
-- **Status:** PENDING · **Plan:** ../plan/phase-05-coordinators-collections.md#p5-b2---recentmediacoordinator
+- **Status:** DONE (2026-12-19) · **Plan:** ../plan/phase-05-coordinators-collections.md#p5-b2---recentmediacoordinator
 
 ### What is being done
 Port recent-media tracking per `docs/RECENT_MEDIA_TRACKING.md`: 100-entry cap, ShowRecent gating, queue-session origin
 dedupe/replacement, 5 recent kinds with placeholder → deferred relinking, playlist change integration, atomic snapshot
 publication to `RecentContext`.
 
-### How it is being done
-Planned tasks T5.2.1–T5.2.3; read `RecentMediaCoordinator.cs` (699 lines) + doc tables; port
-`RecentMediaCoordinatorTests`/`RecentContextTests`; scenario matrix + concurrency tests with in-memory DB/fake clock.
+### How it was done
+Tasks T5.2.1–T5.2.3. `coordinators/recent.rs` provides `RecentMediaCoordinator<F>` over the `RecentItemFactory` seam
+(card traits `RecentItem`/`RecentMedia`/`RecentPlaylist`), a generation-guarded `begin_load`/`RecentLoadJob::run`/
+`apply_load` pump (`run` is `Send` for the blocking pool), `load(force)`, recording with live resolution,
+hydration/relinking defaults, playlist `Remove`/`Replace` observation with immediate/queued `drain()` and a
+subscription guard. `RecentContext<I>` is now `?Sized`-generic; `MemoryDatabase` gained recent-load count/failure
+hooks. `tests/recent_media_coordinator.rs` has 31 tests (upstream scenarios plus failure, stale/generation,
+coalescing, clear-in-flight, playlist, persistence and off-thread job cases).
+
+### Outcome
+Recent entries load, hydrate and relink across the five kinds, prune at 100, gate on `General/ShowRecent`, replace
+deferred upgrades in place, reflect playlist rename/delete, and publish immutable snapshots after every mutation.
+Port notes: no WinRT MRU/FutureAccess tokens on Linux (container token only; path/URI hydration), playlist rename is a
+same-id `CollectionChange::Replace`, and the coordinator is UI-thread-only with no lock across messenger dispatch.
+Tests: recent coordinator **31 passed**; workspace **1128 passed / 0 failed / 3 ignored**; fmt, clippy, docs,
+`scripts/check-deps.sh` and `cargo deny check` clean. Durable detail: `context/architecture.md` "Recent media
+tracking (P5-B2)", `context/persistence.md`, `context/batch-log.md#p5-b2`.
 
 ### What should be done next
-After P3-B4 + P4-B6: implement coordinator/context + tests incl. relink/placeholder/disable-enable/prune scenarios,
-verify no lock/messenger deadlock, update context, promote P5-B3.
+Promote P5-B3 (`Collection ViewModels, factories & grouping`); its view models must implement `RecentMedia`/
+`RecentPlaylist`/`RecentItem<Media>` and the `LibraryMediaEntity`/`LibraryAlbum`/`LibraryArtist`/
+`LibraryEntityFactory` traits to become the production `RecentItemFactory`. Stop here per the plan's End Note.
 
 ---
 

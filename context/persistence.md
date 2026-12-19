@@ -330,6 +330,15 @@ concurrency tests, and ported the two services above it.
   `max_entries > 0`**. Zero is the "do not prune" sentinel, not "keep none". All three steps roll back together.
 - `delete_recent_entry` and `clear_recent_entries` are single statements. `RecentContext::MAX_RECENT_ITEMS = 100`
   is the value the coordinator (P5-B2) passes; the cap is enforced by the query, not the context.
+- **Coordinator-side recent facts (P5-B2):** `RecentMediaCoordinator` is the single writer of `RecentContext`
+  and delegates persistence to `DatabaseService`. It loads at most `MAX_RECENT_ITEMS = 100` rows with no unsaved
+  state; hydration joins `media_records` only for single-media rows (using the record title when present, otherwise
+  the entry title). Each recorded session upserts with `last_played = now()` and `media_record = None`; an entry's
+  token is `origin.token` for container kinds and normally `None` for single media. Removal matches in-memory cards
+  by `Arc` pointer identity and then deletes by entry id; clear empties both in-memory state and the table. A failed
+  load logs and leaves state unchanged so a retry can succeed; a forced load uses a new generation so a superseded
+  stale result is never applied. The SQL transaction rules (replace only when non-empty and different, prune only
+  when `max_entries > 0`) remain as recorded above.
 - **Dedupe key** = `QueueOrigin::entry_id()`: `"{kind as int}|{NormalizeLocation(source_id or title)}"` — `source_id`
   when non-empty, else `title` (a loose multi-file collection has no path). `NormalizeLocation` returns `""` for
   empty, lowercases everything **except** an absolute URI whose scheme is not `file` (`https://Example.com/Track`

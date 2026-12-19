@@ -2699,3 +2699,66 @@ entity-trait seam.
 - **Later batch (schema change):** an mtime/size column on the cache rows would let a warm scan detect in-place edits
   without a watcher event. Deferred because the cache schema is golden-tested.
 - **P8-B3**: removable mounts are ordinary folders today; a mount watcher would need `udisks2`/udev.
+
+---
+
+## P5-B2 — RecentMediaCoordinator
+
+### What was done
+
+Ported recent-media tracking to `crates/screenbox-core/src/coordinators/recent.rs` (~830 lines with docs/tests seam),
+updated `RecentContext<I>` to allow `?Sized` item types, extended `MemoryDatabase` with recent-load counting/failure
+injection, and added `crates/screenbox-core/tests/recent_media_coordinator.rs` (31 tests). `PlaylistsContext` now
+documents shared `Arc<Playlist>` handles as element identity. Tasks T5.2.1–T5.2.3 complete.
+
+### Facts established
+
+- `RecentMediaCoordinator<F: RecentItemFactory>` owns `RecentContext<dyn RecentItem<F::Media>>`; `RecentItem<M>`,
+  `RecentMedia`, `RecentPlaylist` and `RecentItemFactory` isolate the P5-B3 view-model types. The factory provides
+  `resolve` and `hydrate` defaults implementing upstream's five-kind origin resolution and hydration rules.
+- Entry dedupe uses `QueueOrigin::entry_id()`; deferred upgrades pass `replaced_entry_id` (only used when non-empty
+  and different from the new id). An individually tracked origin without live media resolves to no entry.
+- Loading is a generation-guarded begin/run/apply pump: the job is `Send` for a blocking pool, stale outcomes are
+  ignored, failed loads leave `is_loaded` unchanged for retry, and the in-flight marker is cleared on drop.
+- Hydration reuses live media from `find_music_song` when the pointer matches, otherwise wraps it; single-media
+  records fall back through `media_from_entry`; collection cards reuse existing cards and refresh non-empty tokens;
+  playlists/albums/artists relink to live objects or fresh placeholders.
+- Playlist changes are observed via `PlaylistsContext` collection subscription: same-id `Replace` swaps the live
+  `Arc` card, `Remove` deletes matching playlist entries, immediate application or `drain()` queueing when the
+  coordinator is borrowed. `subscribe` returns a guard over two bus subscriptions and the playlist listener.
+
+### Decisions and deviations
+
+- **No WinRT MRU/FutureAccess tokens on Linux:** persisted tokens are origin tokens for containers (usually `None`
+  for single media); hydration performs path/URI resolution only, never applies a token to a single media, and does
+  not call `MostRecentlyUsedList.Clear()`.
+- **Playlist rename is modelled as `CollectionChange::Replace`:** `Named::name` returns `&str` and playlists are
+  shared `Arc` values, so a rename replaces the live handle under the same id; the coordinator swaps the card.
+- **UI-thread coordinator, optional worker load:** no internal lock is held across messenger dispatch; immutable
+  `Vec` snapshots are swapped atomically. The blocking-pool path is exposed as `begin_load`/`RecentLoadJob::run`/
+  `apply_load`, while `load(force)` is a synchronous convenience.
+- **Failed resolution is a no-op:** `record_session_started` resolves before mutating, returning `false` with no
+  state/DB change (unlike upstream's potential map/list inconsistency on a missing media object).
+- **No schema or settings changes:** six-table golden schema and 35-key `ALL_SETTINGS` remain untouched.
+
+### Evidence
+
+- `cargo fmt --all -- --check` — clean.
+- `cargo clippy --offline --workspace --all-targets --all-features -- -D warnings` — clean (collapsible-if and
+  test clippy fixes: `AtomicBool`/`Mutex` card test double, no `Arc` of non-`Send` items).
+- `cargo test --offline --workspace` — **1128 passed, 0 failed, 3 ignored** (up from 1097); recent coordinator
+  integration tests **31 passed**.
+- `RUSTDOCFLAGS="-D warnings" cargo doc --offline --no-deps --workspace` — clean.
+- `scripts/check-deps.sh` — OK (7 crates, 32 forbidden edges, 3 single-owner rules).
+- `cargo deny --offline check` — advisories, bans, licenses, sources ok.
+- `./scripts/ci.sh` — PASSED (fmt, clippy, tests, docs, deny, release build).
+
+### Follow-ups
+
+- **P5-B3:** implement the production `RecentItemFactory` over the concrete card types (`RecentMediaItemViewModel`,
+  `MediaCollectionViewModel`, `PlaylistViewModel`, `AlbumViewModel`, `ArtistViewModel`), satisfying
+  `RecentMedia`, `RecentPlaylist`, `RecentItem<Media>` and `LibraryMediaEntity`/`LibraryAlbum`/
+  `LibraryArtist`/`LibraryEntityFactory`; the coordinator's generic seam is ready.
+- **P7-B1:** wire `QueueSessionStartedMessage`/`Playlist` listeners at startup, run recent loads via
+  `begin_load`/`RecentLoadJob::run` on the blocking pool and apply via `apply_load`, and pump `drain()`.
+- No further work in P5-B2; stop here per the phase end note.

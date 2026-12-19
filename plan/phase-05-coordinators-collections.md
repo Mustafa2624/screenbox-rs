@@ -13,7 +13,7 @@ etc.); all core-only upstream tests green.
 | Batch | Name | Depends on | Status |
 |---|---|---|---|
 | P5-B1 | LibraryService & LibraryCoordinator | P2-B2, P2-B3, P3-B2, P3-B3, P4-B6 | DONE |
-| P5-B2 | RecentMediaCoordinator | P3-B4, P4-B6 | PENDING |
+| P5-B2 | RecentMediaCoordinator | P3-B4, P4-B6 | DONE |
 | P5-B3 | Collection ViewModels, factories & grouping | P5-B1, P5-B2 | PENDING |
 
 ---
@@ -108,7 +108,7 @@ library state", `context/batch-log.md#p5-b1`, numbers in `context/performance.md
 
 ---
 
-## P5-B2 — RecentMediaCoordinator
+## P5-B2 — RecentMediaCoordinator — **DONE** (2026-12-19)
 
 - **Depends on:** P3-B4, P4-B6
 - **Source map:** `Screenbox.Core/Coordinators/{IRecentMediaCoordinator.cs, RecentMediaCoordinator.cs (699 lines)}`,

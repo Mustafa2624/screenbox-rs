@@ -993,7 +993,77 @@ followed with a canonical visited set so a self-referencing link cannot loop; an
 one `LibraryScanError` and the walk continues; progress is reported every `PROBE_BATCH = 50` probed files and never
 on a pure cache hit.
 
-**Phase 5 is in progress.** P5-B1 is done; the next batch is P5-B2 (`RecentMediaCoordinator`).
+### Recent media tracking (P5-B2) — phase 5 in progress
+
+`crates/screenbox-core/src/coordinators/recent.rs` ports upstream `RecentMediaCoordinator`: load/persist up to 100
+recent origins through `DatabaseService`, hydrate each row against live library/playlist state (or placeholders),
+record each `QueueSessionStartedMessage` using `QueueOrigin::entry_id()` as the dedupe key, and publish an
+immutable snapshot to `RecentContext`.
+
+**The coordinator owns the context and is generic over a card-type factory seam.** `RecentMediaCoordinator<F:
+RecentItemFactory>` owns `RecentContext<dyn RecentItem<F::Media>>` (`context()`/`context_mut()`), plus the
+settings, shared `PlaylistsContext<Arc<F::Playlist>>`, `Arc<dyn DatabaseService>`, factory and `now()` clock.
+`RecentContext<I>` is `?Sized` so it stores trait-object cards. `RecentItem<M>: Named + 'static` exposes
+`kind()`, `media()`, `token()` and `set_token()` (interior mutability, because the collection token is refreshed
+through a shared `Arc`); `RecentMedia` exposes `details_loaded()` and `RecentPlaylist: Named` exposes `id()`.
+`RecentItemFactory` names the media/song/album/artist/playlist types, supplies the live-lookup and constructor
+primitives, and provides the shared `resolve()` and `hydrate()` algorithms. P5-B3 implements the factory for the
+real view models.
+
+**Loading is a generation-guarded three-step pump.** `begin_load(force)` gates on `General/ShowRecent`, coalesces
+when `!force` and a load is in flight or the list is loaded, and otherwise starts a numbered generation (setting an
+in-flight marker). `RecentLoadJob::run(self)` performs the synchronous DB read and is `Send` so the app can run it
+on its blocking pool. `apply_load(outcome)` discards stale generations, clears the marker, logs DB errors leaving
+the state (and `is_loaded`) unchanged so a later call retries, then hydrates rows, dedupes by item `Arc` pointer
+identity, caps at `MAX_RECENT_ITEMS = 100`, swaps the snapshot, sets `is_loaded = true` and publishes. A job dropped
+without running clears its marker via compare-exchange. `load(force)` is the synchronous begin+run+apply
+convenience. The coordinator is UI-thread-only and holds no lock across messenger dispatch, so a background load
+outcome and a recording call can never interleave a partial list.
+
+**Recording mirrors upstream's order, with explicit failure semantics.** `record_session_started(origin, media,
+replaced_entry_id)` checks `ShowRecent`; for individually tracked origins it requires `media` and converts the
+origin via `single_media_origin`; it ensures the list is loaded with `load(true)` when `!is_loaded || in_flight !=
+0` (a fresh sync read supersedes an in-flight background job); checks `ShowRecent` again; computes `entry_id` and
+normalizes `replaced_entry_id` (non-empty and different from `entry_id`); resolves the card **before** mutating the
+list, and if resolution fails returns `false` leaving state, snapshot and DB untouched. It removes the replaced id
+and any existing id, promotes an existing card (replacing a `SingleMedia` wrapper when the live media pointer
+differs; refreshing a `MediaCollection` token when non-empty), or inserts the new card at index 0, truncates to 100,
+publishes, upserts the `RecentEntryDto` with `last_played = now()` and `media_record = None`, and then calls
+`load_details` for a single-media card whose media is not loaded. `remove(item)` matches by `Arc::ptr_eq`, publishes
+if removed and deletes the DB row. `clear()` bumps the generation, clears any in-flight marker and queued playlist
+changes, empties the list, sets `is_loaded = true`, publishes and clears the DB.
+
+**Hydration and deferred relinking.** A persisted single-media entry reuses its existing card when
+`find_music_song(location)` returns the same live media pointer, or wraps the newly found live song; otherwise it
+hydrates through `media_from_entry` (path/URI plus optional `media_record`, title fallback) and wraps that. A
+media-collection entry with an empty source id resolves to `None`; otherwise it reuses the existing card (refreshing
+its token when non-empty) or creates one. Playlist, album and artist entries resolve to a live lookup when present and
+otherwise build fresh placeholders (never reusing an old placeholder as live). On music library changes,
+`handle_music_library_changed()` ignores the notification while the factory reports loading music, marks
+`is_loaded = false` when `ShowRecent` is disabled (so re-enabling reloads), ignores it when not loaded, and
+otherwise force-reloads. Playlist collection changes are observed on `PlaylistsContext`: `Remove` deletes matching
+playlist cards, `Replace` with the same id swaps the live `Arc` card, and a different id removes the old playlist's
+entries. The listener applies changes immediately through a `Weak` reference when possible and otherwise queues them
+for `drain()`, which returns `RecentDrainReport { playlist_changes, removed, refreshed }`. `subscribe(this, bus)`
+wires `QueueSessionStartedMessage`, `PropertyChangedMessage<MusicLibrary<...>>` and the playlist collection
+listener, returning a guard that unregisters all of them on `unsubscribe()` or drop.
+
+**Linux deviations.** WinRT MRU / `FutureAccessList` tokens do not exist: the persisted token is the origin token
+for container entries and normally `None` for single-media entries, and hydrating a single-media card never sets a
+token; file hydration is path/URI-only, and `MostRecentlyUsedList.Clear()` is absent. `PlaylistsContext` stores
+shared `Arc` playlist handles and `Named::name` returns `&str`, so a rename is observed as a same-id
+`CollectionChange::Replace` rather than in-place name mutation. The coordinator has no internal lock (upstream's
+`Lock`); it relies on UI-thread ownership plus immutable snapshot swaps, and the blocking-pool job API is optional.
+
+**Verified.** `crates/screenbox-core/tests/recent_media_coordinator.rs` has 31 tests covering the upstream scenario
+matrix (one album entry across replayed tracks, per-item origins, deferred URL upgrade replacing the original track,
+album/artist placeholders and playlist lookups, restart relink, ShowRecent disable/enable, prune at 100, library
+change during loading/disabled, force reload reuse/upgrades, snapshot atomicity) plus DB failure/retry, load
+coalescing/stale/drop, clear-in-flight, playlist rename/delete and queued drain, bus wiring/unsubscribe and
+off-thread job execution. Full workspace gate: 1128 passed, 0 failed, 3 ignored.
+
+**Phase 5 is in progress.** P5-B1 and P5-B2 are done; the next batch is P5-B3
+(collection view models, factories & grouping).
 
 ## 3. Files and tools for this area
 
