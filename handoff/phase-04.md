@@ -9,7 +9,7 @@ Plan: `../plan/phase-04-playback-engine.md` · Active handoff: `CURRENT.md`
 | P4-B3 | VlcMediaPlayer, items, tracks & dialogs | DONE | 2026-12-18 |
 | P4-B4 | PlayerService, metadata, renderer discovery & controls | DONE | 2026-12-18 |
 | P4-B5 | Video/audio output bridge & display integration | DONE | 2026-12-19 |
-| P4-B6 | PlayQueueCoordinator, QueueService & PlayQueueContext | PENDING | — |
+| P4-B6 | PlayQueueCoordinator, QueueService & PlayQueueContext | DONE | 2026-12-19 |
 
 **Preserve ADR-0002/0003/0004 invariants:** no libvlc types outside `screenbox-vlc`; never call libvlc Stop/Play/Replay
 synchronously from a libvlc callback (offload first, marshal synchronous UI updates only); canonical media entities
@@ -178,17 +178,36 @@ player into context, wires `MediaSourceFactory`). See `handoff/CURRENT.md`.
 
 ## P4-B6 — PlayQueueCoordinator, QueueService & PlayQueueContext
 
-- **Status:** PENDING · **Plan:** ../plan/phase-04-playback-engine.md#p4-b6---playqueuecoordinator-queueservice--playqueuecontext
+- **Status:** DONE (2026-12-19) · **Plan:** ../plan/phase-04-playback-engine.md#p4-b6---playqueuecoordinator-queueservice--playqueuecontext
 
 ### What is being done
 Port `QueueService` pure logic (buffer indices, session builders, shuffle/backup, collection resolution, neighbor
 enqueue) and the 1,072-line `PlayQueueCoordinator` message handlers + state machine over `PlayQueueContext` with
 per-slot `QueueItemViewModel` identity, prefetch, transport hooks, and `EndReached` advance/replay off callback thread.
 
-### How it is being done
-Planned tasks T4.6.1–T4.6.4. Port `PlayQueueCoordinatorTests`, `QueueServiceTests`, `QueueSessionTests`; add property
-tests for shuffle/repeat/duplicate-slot semantics; headless real-libvlc queue scenario + 1000-op leak check.
+### How it was done
+Tasks T4.6.1–T4.6.4, implemented against the compiler and tests from the first error. `screenbox-core::queue` gained
+`service.rs` (`QueueService<M>`, shuffle/restore/backup, playlist + collection resolution, neighboring merge,
+`MAX_QUEUE_SIZE`), `coordinator.rs` (`PlayQueueCoordinator<M>` — the single writer of `PlayQueueContext`, message
+wiring, deferred play, drain-based event application) and `transport.rs` (`MediaTransportControls` seam for MPRIS2).
+`view_models::queue_item` holds the `QueueItemViewModel<M>` slot with atomic badges. Two contract changes were needed
+along the way: `QueueMedia::options` returns `Vec<String>` and gained `set_options(&self, ..)` (options live behind a
+shared `Arc`), and `PlayerContext<P: ?Sized>` so the coordinator can hold `PlayerContext<dyn MediaPlayer>`.
+
+### Outcome
+The play queue is complete and is the single source of queue truth. Upstream semantics are preserved: in-place snapshot
+diff under 200 items, origin stamped once per session and carried through shuffle/enqueue/removal, shuffle backup
+only for a non-empty unshuffled session, `BroadcastSessionStarted` dedupe on `(session_id, entry_id)` with the
+placeholder-expansion `replaced_entry_id` upgrade, `UpdateMediaOptionsMessage` keeping only `:option` tokens and
+evicting buffered items except the current slot, repeat-one seeking vs repeat-all wrapping, and `previous()` restarting
+past five seconds. Player events (`MediaEnded`/`MediaFailed`/`PlaybackStateChanged`) are forwarded over a channel and
+applied by `drain()` on the UI thread, so nothing calls libvlc from a libvlc callback (ADR-0003); replacing the player
+drops the stale queue first. 61 queue unit tests + 3 slot tests pass; the gated headless scenario passes on VLC 3.0.24
+(20.1 s) and Cone VLC 4.0.0-dev (30.4 s), deadlock-free, with RSS flat across 1000 queue operations on both runtimes.
+Workspace tests are 1023 passed / 0 failed / 3 ignored. Durable detail: `context/playback.md` §2f, `context/batch-log.md#p4-b6`.
 
 ### What should be done next
-After P4-B2 + P4-B4: port QueueService + tests, then coordinator handlers + tests, run headless real-vlc scenario and
-deadlock guard, document queue/origin/transport-hook behavior in `context/playback.md`; Phase 4 complete → promote P5-B1.
+**Phase 4 is complete.** Promote P5-B1 (`LibraryService` & `LibraryCoordinator`) in `handoff/CURRENT.md`; P5-B3's
+`MediaViewModel` must implement `QueueMedia` to be the production slot media type, P8-B1 implements
+`MediaTransportControls` over MPRIS2, and P7-B10 wires the P4-B5 `DisplayRequestTracker` and video surface into the
+player page. Stop here per the plan's End Note.

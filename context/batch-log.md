@@ -2478,3 +2478,108 @@ redraw semantics, ring protocol, audio mapping/watcher and inhibitor backend pro
 - **P7-B10**: wire `DisplayRequestTracker` into player page play/pause/stop/drop and connect `VmemOutput` +
   `VideoSurface` to the real player page with visible-size crop; P7-B13 visualizer tap still open.
 - Runtime packaging facts: VLC 3.0.24 lacks matroska demuxer, renderer discoverers and X11/xcb vout plugin.
+
+## P4-B6 — PlayQueueCoordinator, QueueService & PlayQueueContext
+
+**Completed:** 2026-12-19 · **Plan:** `plan/phase-04-playback-engine.md#p4-b6---playqueuecoordinator-queueservice--playqueuecontext`
+**Commit:** this batch's commit (see `git log`).
+
+### What was done
+
+The play queue core: session building, shuffle bookkeeping, the coordinator that is the single writer of
+`PlayQueueContext`, per-slot identity with origin, and the transport seam MPRIS2 will implement. Phase 4 is complete.
+
+| File | Lines | Content |
+|---|---|---|
+| `crates/screenbox-core/src/queue/coordinator.rs` | 2843 | `PlayQueueCoordinator<M>`, config, `DeferredPlay`, event bridge (`PlayerEventSink`/`PlayerEventQueue`/`subscribe_player_events`), `expand_sub_items_for` + `SUB_ITEM_TIMEOUT`, message wiring (`CoordinatorSubscriptions`), 58 unit tests |
+| `crates/screenbox-core/src/queue/service.rs` | 741 | `QueueService<M>` (create/parse file/uri/media, collection resolve, playlist origin, neighboring merge), `shuffle`/`shuffle_with_rng`/`restore_from_shuffle`/`update_shuffle_backup`, `QueueRandom`/`DefaultQueueRandom` (seeded xorshift), `QueueMediaFactory`, `QueueSettings`/`StaticQueueSettings`, `MAX_QUEUE_SIZE` |
+| `crates/screenbox-core/src/queue/transport.rs` | 178 | object-safe `MediaTransportControls`, `TransportButton`, `TransportDisplay`, `NoopTransportControls`; 2 tests |
+| `crates/screenbox-core/src/queue/mod.rs` | 25 | module map + re-exports |
+| `crates/screenbox-core/src/view_models/queue_item.rs` | 154 | `QueueItemViewModel<M>` slot with atomic `is_media_active`/`is_playing`; 3 tests |
+| `crates/screenbox-core/src/view_models/mod.rs` | 7 | module declaration |
+| `crates/screenbox-core/src/playback/buffer.rs` | +~60 | `QueueMedia::options() -> Vec<String>` and `set_options(&self, Vec<String>)` (options are shared behind `Arc`, so they are replaced in place) |
+| `crates/screenbox-core/src/state/contexts.rs` | +~10 | `PlayerContext<P: ?Sized>` so the coordinator can hold `PlayerContext<dyn MediaPlayer>` |
+| `crates/screenbox-core/src/testing/player.rs` | +~20 | `TestMedia` stores options in a `Mutex`; `MemorySettingsStorage` re-export used by the gate |
+| `crates/screenbox-vlc/tests/queue.rs` | 598 | gated headless real-libvlc queue scenario (folder/next/prev/shuffle/repeat/remove/insert/neighbors/1000 ops) |
+
+`context/playback.md` §2f carries the durable reference: slot identity and origin, buffer window rule, shuffle
+backup rules, session-started dedupe, deadlock-safe advance, message wiring, deferred play and the transport seam.
+
+### Facts established (verified on both runtimes)
+
+- **Slot identity is `Arc::ptr_eq`, never media equality.** The same file queued twice is two slots with independent
+  badges; every diff/eviction/buffer lookup uses the slot pointer. `apply_queue_snapshot` diffs in place under 200
+  items (`sync_items_by`) and `replace_items` above that, so a large queue swap does not do O(n²) work.
+- **Origin stamping order matters:** `try_parse_queue` must drop the `start` handle before `set_origin`, because
+  `Arc::get_mut` requires unique ownership of the slot. Stamping a token afterwards (the recent-items path) copies
+  the origin with `with_token` instead.
+- **Shuffle backup rules:** a backup is stored only when shuffle turns on for a non-empty, not-yet-shuffled session;
+  `restore_from_shuffle` replays it and clears it; `update_shuffle_backup` keeps it in step while items change; turning
+  shuffle off without a backup drops the flag rather than inventing an order.
+- **Repeat-one seeks, repeat-all wraps:** `handle_media_ended` returns a navigation result for list repeat (wrap to 0)
+  and none for track repeat, where the coordinator seeks to `TimeSpan::ZERO`. `previous()` restarts the item instead of
+  navigating when playback is past 5 s — verified in the gated scenario, where `previous` after 11.8 s of playback
+  stayed on the same file and only navigated once the position was rewound.
+- **Single-file `next` does not grow the queue:** it crosses into the neighboring file and rebuilds the session as a
+  *new single-item* queue carrying the next file's own neighboring query (VLC3 run: `clip-h264-aac.mp4` →
+  `clip-multitrack.mkv`, queue length stays 1). The query is dropped on manual edits.
+- **`UpdateMediaOptionsMessage` evicts buffered items but not the playing one:** options are parsed to `:option`
+  tokens only, unchanged lists no-op, and `clean_playback_items` keeps the current slot's playback item so a settings
+  change never interrupts playback.
+- **Deferred play is replayed by `drain()`**, and replacing the player drops the previous `PlayerEventQueue` first, so a
+  stale `MediaEnded` cannot advance the new queue (unit-tested).
+- **Gated scenario, VLC 3.0.24:** 20.1 s, RSS 96.08 MB → 96.08 MB across 1000 queue operations. **Cone VLC 4.0.0-dev:**
+  30.4 s, RSS 63.0 MB → 58.3 MB. Both deadlock-free with `--vout=dummy --aout=dummy` and no X display.
+
+### Decisions and deviations
+
+- **Concrete slot type, not generic.** `PlayQueueCoordinator<M: QueueMedia>` over `Slot<M> = QueueItemViewModel<M>`
+  (upstream's slot is fixed too). An earlier `FromMedia`/`S: BufferQueueSlot` attempt produced a trait cycle and
+  dyn-compatibility errors; the concrete type removed both.
+- **`QueueMedia::options` returns `Vec<String>` and gained `set_options(&self, ...)`** so option updates can mutate
+  media shared behind `Arc` (upstream mutates `MediaViewModel.Options` on a shared object). `TestMedia` backs it with a
+  `Mutex`.
+- **Player events are bridged, not called in.** `subscribe_player_events` forwards only `MediaEnded`, `MediaFailed` and
+  `PlaybackStateChanged` over `std::sync::mpsc`; `drain()` applies them on the UI thread. No dispatcher enqueue exists
+  because every coordinator entry point is already UI-thread — upstream's `TryExecuteOrEnqueue` guards handlers that
+  can run on libvlc threads, which this port does not have.
+- **`IsPlaying` requires a current item.** A stale `Playing` notice after `clear()` must not resurrect the flag; the
+  check lives in `on_playback_state_changed` and is unit-tested.
+- **Transport is a trait, not D-Bus.** `MediaTransportControls` + `TransportDisplay { location, title, caption }` keeps
+  `screenbox-core` free of `zbus`; `NoopTransportControls` is the app/test default and P8-B1 supplies the MPRIS2 impl.
+- **`DefaultQueueRandom` is a seeded xorshift** instead of pulling in `rand`: the only requirement is a uniform index
+  and a reproducible seed for tests.
+- **Sub-item expansion runs off the UI thread.** `expand_sub_items_for` is a free function for the app's blocking pool
+  and `apply_expanded_sub_items` applies the result; `PlaybackItem::expand_sub_items` is synchronous and may block for
+  its whole 5 s `SUB_ITEM_TIMEOUT`.
+- **`PlayerContext<P: ?Sized>`** so the coordinator can hold `PlayerContext<dyn MediaPlayer>` without erasing the
+  context's own type.
+
+### Evidence
+
+- `cargo fmt --all -- --check` — clean.
+- `cargo clippy --workspace --all-targets --all-features -- -D warnings` — clean (fixed `while_let_loop` in `drain`
+  via a `next_player_event` helper, `collapsible_if` in `create_single_file_queue`, `ptr_arg` on `shuffle_list`,
+  an unused `mut`, an unused test helper and an unused import in the gated test).
+- `cargo test --offline --workspace` — **1023 passed, 0 failed, 3 ignored** across 34 test binaries, including
+  `screenbox-core` queue unit tests **61** and `view_models::queue_item` **3** (up from 974 in P4-B5).
+- Gated libvlc queue scenario (`--features libvlc-tests --test queue -- --test-threads=1`, no display, dummy outputs):
+  **1/1 passed on VLC 3.0.24** (20.1 s) and **1/1 on Cone VLC 4.0.0-dev** (30.4 s).
+- 1000-operation queue loop, RSS: VLC 3 `96,075,776 → 96,079,872` bytes; VLC 4 `62,992,384 → 58,339,328` bytes —
+  inside the 64 MB guard on both runtimes, and the queue/context are empty at the end.
+- `scripts/check-deps.sh` — OK, 7 crates / 32 forbidden edges / 3 single-owner rules respected (no new edges; the
+  queue lives entirely in `screenbox-core`).
+- `cargo deny check` — advisories, bans, licenses and sources ok.
+- `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace` — clean (fixed 8 broken/private intra-doc links in the
+  new module docs).
+- `./scripts/ci.sh` — PASSED (fmt, clippy, dependency boundaries, workspace tests, release check, harness self-check,
+  harness unit tests, generated artefacts, cargo deny, rustdoc, release build).
+
+### Follow-ups
+
+- **P5-B1**: `LibraryService` & `LibraryCoordinator` (first consumer of `QueueService`/`PlayQueueCoordinator`).
+- **P5-B3**: `MediaViewModel` must satisfy `QueueMedia` (`options`/`set_options`, `source`, `location`) — that is the
+  production slot media type.
+- **P7-B8**: play queue UI reads `PlayQueueContext` only; every mutation goes through the coordinator.
+- **P8-B1**: implement `MediaTransportControls` over MPRIS2 (`TransportDisplay` → metadata/artwork).
+- **P7-B10**: player page wiring of `DisplayRequestTracker` (P4-B5) and the video surface.

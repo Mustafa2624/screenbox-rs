@@ -653,7 +653,7 @@ impl PlayerService for TestPlayerService {
 #[derive(Debug)]
 pub struct TestMedia {
     source: Arc<dyn MediaSource>,
-    options: Vec<String>,
+    options: Mutex<Vec<String>>,
     location: String,
 }
 
@@ -664,14 +664,14 @@ impl TestMedia {
         let location = source.location().to_string();
         Self {
             source,
-            options: Vec::new(),
+            options: Mutex::new(Vec::new()),
             location,
         }
     }
 
     /// Adds libvlc options (`SetOptions`).
     pub fn set_options(&mut self, options: Vec<String>) {
-        self.options = options;
+        *self.options.get_mut().unwrap_or_else(PoisonError::into_inner) = options;
     }
 }
 
@@ -680,8 +680,15 @@ impl crate::playback::QueueMedia for TestMedia {
         &self.source
     }
 
-    fn options(&self) -> &[String] {
-        &self.options
+    fn options(&self) -> Vec<String> {
+        self.options
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn set_options(&self, options: Vec<String>) {
+        *self.options.lock().unwrap_or_else(PoisonError::into_inner) = options;
     }
 
     fn location(&self) -> &str {

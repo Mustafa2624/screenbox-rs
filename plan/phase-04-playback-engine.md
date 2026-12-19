@@ -22,7 +22,7 @@ scenarios pass via injected input when shell exists (P4-B6 headless + later E2E)
 | P4-B3 | VlcMediaPlayer, items, tracks & dialogs | P4-B2 | DONE |
 | P4-B4 | PlayerService, metadata, renderer discovery & controls | P4-B3 | DONE |
 | P4-B5 | Video/audio output bridge & display integration | P4-B3 | DONE |
-| P4-B6 | PlayQueueCoordinator, QueueService & PlayQueueContext | P4-B2, P4-B4 | PENDING |
+| P4-B6 | PlayQueueCoordinator, QueueService & PlayQueueContext | P4-B2, P4-B4 | DONE |
 
 ---
 
@@ -299,7 +299,7 @@ scenarios pass via injected input when shell exists (P4-B6 headless + later E2E)
 
 ---
 
-## P4-B6 — PlayQueueCoordinator, QueueService & PlayQueueContext
+## P4-B6 — PlayQueueCoordinator, QueueService & PlayQueueContext — **DONE** (2026-12-19)
 
 - **Depends on:** P4-B2, P4-B4 (uses buffer manager + playback controls; can integrate with TestMediaPlayer first)
 - **Source map:** `Screenbox.Core/Coordinators/{IPlayQueueCoordinator.cs, PlayQueueCoordinator.cs (1,072 lines)}`,

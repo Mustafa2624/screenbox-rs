@@ -71,7 +71,18 @@ pub trait QueueMedia: Send + Sync + 'static {
     fn source(&self) -> &Arc<dyn MediaSource>;
 
     /// The libvlc command-line options (`Media.Options`).
-    fn options(&self) -> &[String];
+    ///
+    /// Returned by value because options are read exactly once per playback-item creation and because
+    /// [`set_options`](Self::set_options) has to replace them behind a shared reference (a media handle is shared
+    /// by every queue slot that plays it, and `UpdateMediaOptionsMessage` mutates it in place).
+    fn options(&self) -> Vec<String>;
+
+    /// Replaces the libvlc options (`MediaViewModel.SetOptions`).
+    ///
+    /// Called by the queue coordinator for `UpdateMediaOptionsMessage`; implementations must make the change
+    /// visible to the next [`options`](Self::options) call. The already-created playback items are not updated —
+    /// the coordinator evicts the cached ones so the next play picks the new options up.
+    fn set_options(&self, options: Vec<String>);
 
     /// The display location shown in the failure notification (`Media.Location`).
     fn location(&self) -> &str;
@@ -234,9 +245,10 @@ impl<S: BufferQueueSlot> PlayQueueBufferManager<S> {
         }
 
         let media = queue_item.media();
+        let options = media.options();
         match self
             .player_service
-            .create_playback_item(player, media.source(), media.options())
+            .create_playback_item(player, media.source(), &options)
         {
             Ok(item) => {
                 self.buffered.push((Arc::clone(queue_item), Arc::clone(&item)));

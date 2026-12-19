@@ -268,6 +268,13 @@ impl QueueOrigin {
         }
     }
 
+    /// Returns this origin with a new access token (`origin with { Token = token }`).
+    #[must_use]
+    pub fn with_token(mut self, token: Option<String>) -> Self {
+        self.token = token;
+        self
+    }
+
     /// True when this origin refers to the same container as `kind`/`source_id` (`Matches`).
     ///
     /// Individually tracked origins never match: there is no container to re-enter.

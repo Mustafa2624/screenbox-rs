@@ -20,12 +20,14 @@ pub mod messaging;
 pub mod models;
 pub mod playback;
 pub mod playback_control;
+pub mod queue;
 pub mod runtime;
 pub mod services;
 pub mod settings;
 pub mod state;
 pub mod testing;
 pub mod time;
+pub mod view_models;
 
 /// Crate-wide result type. Domain code never panics on bad input; it returns [`Error`].
 pub type Result<T, E = Error> = core::result::Result<T, E>;

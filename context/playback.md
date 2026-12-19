@@ -522,6 +522,73 @@ is absent) and verify refcounting, cookie use, fallback order and no-bus behavio
 into the player page lifecycle (play/resume → active, pause/stop/drop → release) belongs to the player UI batch
 (P7-B10); P4-B5 delivers and verifies the tracker itself.
 
+### 2f. Play queue: `QueueService`, `PlayQueueCoordinator` & transport seam (P4-B6, verified 2026-12-19)
+
+`screenbox-core::queue` is the play queue. Three files, one owner per concern: `service.rs` builds and reshapes
+sessions (pure), `coordinator.rs` is the **single writer** of `PlayQueueContext` and the only place that turns queue
+state into player calls, `transport.rs` is the seam MPRIS2 plugs into in P8-B1. Slots are
+`QueueItemViewModel<M>` (`view_models::queue_item`), the concrete type upstream also fixes; `M` is any `QueueMedia`
+(`TestMedia` in tests, `MediaViewModel` in P5-B3).
+
+**Slot identity and origin.** `QueueSession<Slot<M>>` keys everything by `Arc::ptr_eq` on the slot, never by media:
+the same file twice is two independent slots with independent `is_media_active`/`is_playing` flags (both `AtomicBool`,
+so badges can be read without a borrow). `QueueOrigin { kind, source, token, entry_id }` is stamped once when a
+session is built and travels with the slot through shuffle, enqueue and removal; a slot's origin is `None` for a
+plain file and `Some` for a collection entry. `QueueService::try_parse_queue` deliberately drops the `start` handle
+before `session.set_origin(..)`, because `Arc::get_mut` needs unique ownership of the slot.
+
+**Buffer window rule** (ported in P4-B2, reused here). `QueueService::get_media_buffer_indices(current, count,
+repeat)` is the exact upstream window: current ± 2, clamped to five entries, wrapping only under
+`MediaPlaybackAutoRepeatMode::List`. The coordinator feeds it to `PlayQueueBufferManager` on every queue/current
+change; eviction is by slot identity, so a re-ordered queue does not recreate playback items it already has.
+
+**Shuffle.** `QueueService::shuffle` permutes in place with a `QueueRandom` (default: seeded xorshift, no `rand`
+dependency) and stores the pre-shuffle order as a `ShuffleBackup` **only when the session is non-empty and has no
+backup yet**; `restore_from_shuffle` replays it and clears the backup; `update_shuffle_backup` keeps the backup in
+step when items are added/removed while shuffled. Turning shuffle off with no backup drops the shuffle flag instead
+of inventing an order (`session_without_shuffle`). The coordinator re-derives the current index after every shuffle
+so the playing slot stays current.
+
+**Session and origin semantics.** `BroadcastSessionStarted(origin, media, replaced_entry_id)` is deduped on
+`(session_id, entry_id)` unless `replaced_entry_id` is set — that is the placeholder-expansion upgrade path
+(`apply_expanded_sub_items`), which replaces the placeholder slot in place and re-broadcasts with the real entry id
+so recent-items tracking records the playable entry, not the placeholder. Collection origins are recorded on the
+first play only; single-media origins are recorded every time. `OnCollectionChanged` (any enqueue/remove/insert)
+updates the shuffle backup, the buffer window and the total duration, **clears the session when the queue becomes
+empty**, and drops the neighboring-files query on manual edits (the query only survives for a single-file queue that
+has not been edited).
+
+**Deadlock-safe advance (ADR-0003).** `MediaEnded`, `MediaFailed` and `PlaybackStateChanged` arrive on libvlc native
+threads. `subscribe_player_events` forwards exactly those three over `std::sync::mpsc`; `PlayQueueCoordinator::drain()`
+applies them on the UI thread. The callback therefore only ever sends — no libvlc call, no lock held across a player
+call, and no `Task.Run` equivalent (upstream's offload exists only to escape the callback thread). `drain()` returns
+the number of notices applied, so a UI loop can cheaply no-op. Repeat-one is handled by seeking to zero on the
+player, repeat-all by `PlaybackControlService::handle_media_ended` wrapping to index 0.
+
+**Message wiring.** `PlayQueueCoordinator::subscribe(&Rc<RefCell<Self>>, &Rc<MessageBus>)` returns a
+`CoordinatorSubscriptions` guard (drop = unsubscribe) for: `PlayMediaMessage` (clear unless `existing`; `existing`
+reuses the matching slot and expands it), `SetQueueMessage` (adopts the session as given — the caller must not keep
+mutating it; `should_play` is downgraded when the session has no current item or no player exists yet),
+`ClearQueueMessage`, `UpdateMediaOptionsMessage` (keeps only `:option` tokens, no-ops when unchanged, replaces the
+options on the shared media handle in place, and evicts every buffered playback item for that media **except the
+current slot**, which is playing with the old options), `QueueRequestMessage` and
+`QueuePlaybackStateRequestMessage` (request/response snapshots), and
+`PropertyChangedMessage<Option<Arc<dyn MediaPlayer>>>`.
+
+**Deferred play.** Until `PlayerContext` publishes a player, play requests are kept in `DeferredPlay`
+(`Media { media, existing }` or `CurrentItem`) and replayed by `drain()` after `on_player_changed` runs
+`process_media_player_ready` — upstream's `_delayPlay`. Replacing the player drops the old event queue (and therefore
+its subscription) first, so a stale `MediaEnded` from a torn-down player cannot advance the new queue.
+
+**Transport seam.** `MediaTransportControls` is object-safe and `Send + Sync`: `update_display(Option<TransportDisplay>)`,
+`set_playback_state`, `set_auto_repeat_mode`, `set_shuffle_enabled`, `clear`. `TransportDisplay { location, title,
+caption }` carries only what SMTC/MPRIS needs, so `screenbox-core` never names D-Bus. `NoopTransportControls` is the
+test/app placeholder; P8-B1 implements it over `org.mpris.MediaPlayer2`. `clear()` closes the transport session, which
+is what stops a stale now-playing entry outliving the queue.
+
+**Size limits.** `MAX_QUEUE_SIZE = 10_000` (upstream `MaxQueueSize`) caps every builder; `QueueService` never returns a
+session larger than that, and `add_neighboring_files` truncates at the cap.
+
 ## 3. Platform substitute facts
 
 - **Media transport:** Windows SMTC → **MPRIS2** `org.mpris.MediaPlayer2.screenbox` via `zbus` (P8-B1): root + Player
@@ -561,7 +628,8 @@ into the player page lifecycle (play/resume → active, pause/stop/drop → rele
   libvlc log callback deferred from P4-B1. — **done**: §2d (log callback deliberately not bridged; `--aout=winstore`/
   `--d3d11-upscale-mode` dropped; 3.0.24 lists 0 discoverers, 4.0.0-dev lists 4; audio enum works on both).
 - [x] P4-B5: chosen output bridge + measured numbers; inhibitor API details. — **done**: §2e (`vmem` BGRA primary; xwindow fallback; padded-info crop; pause redraw; audio watcher/volume; DisplayRequestTracker mock D-Bus tests; bench numbers in `context/performance.md`).
-- [ ] P4-B6: shuffle backup/restore, origin session rules, transport trait shape (buffer window indices are done,
-  §2b).
+- [x] P4-B6: shuffle backup/restore, origin session rules, transport trait shape. — **done**: §2f (backup only when
+  non-empty and unset; origin stamped once per session; transport is object-safe `MediaTransportControls`; advance is
+  drain-based, never on the callback thread).
 - [ ] P8-B1/B3/B4: MPRIS metadata fields, network schemes, cast capabilities.
 - [ ] P7-B13: audio tap mechanism + visualizer approach.

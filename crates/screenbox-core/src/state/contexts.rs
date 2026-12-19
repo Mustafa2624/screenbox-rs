@@ -605,12 +605,12 @@ macro_rules! settings_context {
 /// One property, `media_player`, marked `[NotifyPropertyChangedRecipients]`: recipients of
 /// `PropertyChangedMessage<Option<Arc<P>>>` react to the engine being replaced or torn down. Equality is by handle
 /// (`Arc::ptr_eq`), as upstream compares an `IMediaPlayer` reference.
-pub struct PlayerContext<P> {
+pub struct PlayerContext<P: ?Sized> {
     media_player: Property<Option<Arc<P>>>,
     notifier: ContextNotifier,
 }
 
-impl<P: 'static> PlayerContext<P> {
+impl<P: ?Sized + 'static> PlayerContext<P> {
     /// Creates the context with no player, attached to an optional bus.
     #[must_use]
     pub fn new(bus: Option<Rc<MessageBus>>) -> Self {
@@ -659,7 +659,7 @@ impl<P: 'static> PlayerContext<P> {
     }
 }
 
-impl<P> std::fmt::Debug for PlayerContext<P> {
+impl<P: ?Sized> std::fmt::Debug for PlayerContext<P> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PlayerContext")
             .field("has_player", &self.media_player.get().is_some())
