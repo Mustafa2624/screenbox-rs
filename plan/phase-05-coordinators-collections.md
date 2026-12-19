@@ -14,7 +14,7 @@ etc.); all core-only upstream tests green.
 |---|---|---|---|
 | P5-B1 | LibraryService & LibraryCoordinator | P2-B2, P2-B3, P3-B2, P3-B3, P4-B6 | DONE |
 | P5-B2 | RecentMediaCoordinator | P3-B4, P4-B6 | DONE |
-| P5-B3 | Collection ViewModels, factories & grouping | P5-B1, P5-B2 | PENDING |
+| P5-B3 | Collection ViewModels, factories & grouping | P5-B1, P5-B2 | DONE |
 
 ---
 
@@ -156,7 +156,7 @@ library state", `context/batch-log.md#p5-b1`, numbers in `context/performance.md
 
 ---
 
-## P5-B3 — Collection ViewModels, factories & grouping
+## P5-B3 — Collection ViewModels, factories & grouping — **DONE** (2026-12-19)
 
 - **Depends on:** P5-B1, P5-B2
 - **Source map:** `Screenbox.Core/ViewModels/*` (49 files, 8,761 lines; exclude UI-transient dialogs/pages that

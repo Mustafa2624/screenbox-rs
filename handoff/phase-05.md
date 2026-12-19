@@ -80,7 +80,7 @@ Promote P5-B3 (`Collection ViewModels, factories & grouping`); its view models m
 
 ## P5-B3 — Collection ViewModels, factories & grouping
 
-- **Status:** PENDING · **Plan:** ../plan/phase-05-coordinators-collections.md#p5-b3---collection-viewmodels-factories--grouping
+- **Status:** DONE (2026-12-19) · **Plan:** ../plan/phase-05-coordinators-collections.md#p5-b3---collection-viewmodels-factories--grouping
 
 ### What is being done
 Port canonical `MediaViewModel` entity (no clone), thin container wrappers (`QueueItemViewModel`,
@@ -92,6 +92,19 @@ Planned tasks T5.3.1–T5.3.4. Port `MediaViewModelTests`, options tests, `Media
 `PlaylistViewModelTests`, `HomePageViewModelTests`, `AlbumsPageViewModelTests`, `SongsPageViewModelTests`,
 `SelectionViewModelTests`, `PropertyViewModelTests`, `ContainerPlaybackStateTests`, `MediaViewModelFactoryTests`.
 
+### Outcome
+Canonical entities, containers, factories and testable page view models are ported. `MediaViewModel` is the shared
+`Arc` entity (no clone); `QueueItemViewModel` keeps per-slot badges and container origins; `PlaylistItemViewModel`,
+`RecentMediaItemViewModel`, `MediaCollectionViewModel`, `PlaylistViewModel`, `AlbumViewModel` and
+`ArtistViewModel` implement the `RecentItem`/`RecentPlaylist`/`RecentMedia` and library entity traits;
+`MediaViewModelFactory` dedupes by normalized location against the live snapshot and also implements
+`QueueMediaFactory`; `helpers::grouping` gained `KeyedGroup`/`sync_keyed_groups`. The 11 upstream suites are
+ported as 10 integration test files (92 tests) plus the 10k-entity shared-identity bound. Deferred to P7 as UI-bound
+with no upstream tests: `NotificationViewModel`, `VolumeViewModel`, `PlaybackSessionViewModel`.
+Gate: workspace **1223 passed / 0 failed / 3 ignored**; fmt, clippy (`-D warnings`), docs (`-D warnings`),
+`scripts/check-deps.sh`, `cargo deny check` and `./scripts/ci.sh` all clean. Durable detail:
+`context/architecture.md` "P5-B3 view models", `context/batch-log.md#p5-b3`.
+
 ### What should be done next
-After P5-B1 + P5-B2: implement entities/containers/factories, port state + tests, verify dedupe/badge isolation and 10k
-entity memory bound; record mapping in context; Phase 5 complete → promote P6-B1.
+Phase 5 is complete. Promote P6-B1 (design tokens, typography, icons & theme); see `handoff/CURRENT.md`. Stop here
+per the plan's End Note.

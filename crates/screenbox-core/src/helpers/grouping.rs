@@ -483,3 +483,253 @@ mod tests {
         assert_eq!(target.as_slice()[1].key(), "B");
     }
 }
+// ---------------------------------------------------------------------------
+// Concrete group wrappers (ObservableAlbumGroup, ObservableMediaGroup, ...)
+// ---------------------------------------------------------------------------
+//
+// Upstream's group classes are `BulkObservableCollection<T>` subclasses with a `Key` property and a `ToString()`
+// returning the key. The port's [`ObservableGroup`] already holds the live item collection behind an `Rc`, so the
+// wrappers below are newtypes over it: cloning or syncing them preserves group identity, and the items stay the
+// same live collection a UI binds to. They live here rather than in `view_models` because the pages import them
+// from `Helpers` upstream, and the grouping helpers are already in this module.
+
+use std::sync::Arc;
+
+use crate::view_models::{AlbumViewModel, ArtistViewModel, MediaViewModel};
+
+/// An album group (`ObservableAlbumGroup`).
+pub type ObservableAlbumGroup = KeyedGroup<Arc<AlbumViewModel>>;
+
+/// A song/media group (`ObservableMediaGroup`).
+pub type ObservableMediaGroup = KeyedGroup<Arc<MediaViewModel>>;
+
+/// An artist group (`ObservableArtistGroup`).
+pub type ObservableArtistGroup = KeyedGroup<Arc<ArtistViewModel>>;
+
+/// A group keyed by a string with a live item collection: the shared shape of the three observable group classes.
+#[derive(Clone, Debug)]
+pub struct KeyedGroup<T> {
+    inner: ObservableGroup<String, T>,
+}
+
+impl<T> PartialEq for KeyedGroup<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.inner == other.inner
+    }
+}
+
+impl<T> Eq for KeyedGroup<T> {}
+
+impl<T> KeyedGroup<T> {
+    /// Creates an empty group (`new ObservableAlbumGroup(key)`).
+    #[must_use]
+    pub fn new(key: impl Into<String>) -> Self {
+        Self {
+            inner: ObservableGroup::new(key.into()),
+        }
+    }
+
+    /// Creates a group from its key and items (`new ObservableAlbumGroup(key, list)`).
+    #[must_use]
+    pub fn with_items(key: impl Into<String>, items: impl IntoIterator<Item = T>) -> Self {
+        Self {
+            inner: ObservableGroup::with_items(key.into(), items),
+        }
+    }
+
+    /// Builds a group from a [`ListGrouping`] (`new ObservableAlbumGroup(group)`).
+    #[must_use]
+    pub fn from_grouping(grouping: ListGrouping<String, T>) -> Self {
+        Self {
+            inner: ObservableGroup::from(grouping),
+        }
+    }
+
+    /// The group key (`Key`).
+    #[must_use]
+    pub fn key(&self) -> &str {
+        self.inner.key()
+    }
+
+    /// The live item collection (`Items` upstream; the wrapper *is* the collection there).
+    #[must_use]
+    pub fn items(&self) -> std::cell::Ref<'_, crate::collections::BulkObservableCollection<T>> {
+        self.inner.items()
+    }
+
+    /// Borrows the item collection mutably.
+    #[must_use]
+    pub fn items_mut(&self) -> std::cell::RefMut<'_, crate::collections::BulkObservableCollection<T>> {
+        self.inner.items_mut()
+    }
+
+    /// The number of items the group holds.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.inner.len()
+    }
+
+    /// Whether the group is empty.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.inner.is_empty()
+    }
+
+    /// A copy of the group's items.
+    #[must_use]
+    pub fn to_vec(&self) -> Vec<T>
+    where
+        T: Clone,
+    {
+        self.inner.items().as_slice().to_vec()
+    }
+}
+
+impl<T> KeyedGroup<T>
+where
+    T: Clone + PartialEq,
+{
+    /// Synchronises the group's items in place (`SyncItems`), emitting the minimal events.
+    pub fn sync_items(&self, reference: &[T]) {
+        self.inner.sync_items(reference);
+    }
+}
+
+impl<T: Clone> KeyedGroup<T> {
+    /// Synchronises the group's items in place comparing with `eq` (`SyncItems(..., comparer)`).
+    pub fn sync_items_by(&self, reference: &[T], eq: &impl Fn(&T, &T) -> bool) {
+        crate::collections::sync_items_by(&mut *self.inner.items_mut(), reference, eq);
+    }
+}
+
+impl<T> From<ListGrouping<String, T>> for KeyedGroup<T> {
+    fn from(grouping: ListGrouping<String, T>) -> Self {
+        Self::from_grouping(grouping)
+    }
+}
+
+impl<T: Clone> IntoIterator for &KeyedGroup<T> {
+    type Item = T;
+    type IntoIter = std::vec::IntoIter<T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.to_vec().into_iter()
+    }
+}
+
+impl<T> std::fmt::Display for KeyedGroup<T> {
+    /// `ToString()` returns the key.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.key())
+    }
+}
+
+impl<T> StringKey for KeyedGroup<T> {
+    fn key(&self) -> &str {
+        self.key()
+    }
+}
+
+/// A group of an album's songs keyed by the album (`AlbumMediaGroup`).
+#[derive(Clone, Debug)]
+pub struct AlbumMediaGroup {
+    key: Arc<AlbumViewModel>,
+    items: Vec<Arc<MediaViewModel>>,
+}
+
+impl AlbumMediaGroup {
+    /// Creates an empty group.
+    #[must_use]
+    pub fn new(key: Arc<AlbumViewModel>) -> Self {
+        Self {
+            key,
+            items: Vec::new(),
+        }
+    }
+
+    /// Creates a group from `key` and `items`.
+    #[must_use]
+    pub fn with_items(
+        key: Arc<AlbumViewModel>,
+        items: impl IntoIterator<Item = Arc<MediaViewModel>>,
+    ) -> Self {
+        Self {
+            key,
+            items: items.into_iter().collect(),
+        }
+    }
+
+    /// The album (`Key`).
+    #[must_use]
+    pub fn key(&self) -> &Arc<AlbumViewModel> {
+        &self.key
+    }
+
+    /// The songs.
+    #[must_use]
+    pub fn items(&self) -> &[Arc<MediaViewModel>] {
+        &self.items
+    }
+
+    /// The number of songs.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    /// Whether the group has no songs.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+}
+
+impl std::fmt::Display for AlbumMediaGroup {
+    /// `"{Year} - {Name}"` (`ToString`).
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let year = self.key.year().unwrap_or(0);
+        write!(formatter, "{year} - {}", self.key.name())
+    }
+}
+/// Synchronises a [`KeyedGroup`] list and its items in place, comparing items with `eq`
+/// (`SyncObservableGroups` for the concrete group wrappers).
+///
+/// The pages' groups hold `Arc` entity handles, and entity equality must be *identity*, not value: two handles for
+/// the same path are different library entries. This is the same two-step algorithm as
+/// [`sync_observable_groups`], with the item comparison supplied by the caller.
+pub fn sync_keyed_groups<T>(
+    target: &mut crate::collections::BulkObservableCollection<KeyedGroup<T>>,
+    reference: &[ListGrouping<String, T>],
+    eq: impl Fn(&T, &T) -> bool,
+) where
+    T: Clone,
+{
+    let mut existing: Vec<(String, KeyedGroup<T>)> = Vec::with_capacity(target.len());
+    for group in target.as_slice() {
+        let key = group.key().to_string();
+        if !existing.iter().any(|(candidate, _)| *candidate == key) {
+            existing.push((key, group.clone()));
+        }
+    }
+
+    let mut unified: Vec<KeyedGroup<T>> = Vec::with_capacity(reference.len());
+    let mut to_sync: Vec<(KeyedGroup<T>, Vec<T>)> = Vec::new();
+    for group in reference {
+        match existing.iter().find(|(key, _)| *key == *group.key()) {
+            Some((_, existing_group)) => {
+                to_sync.push((existing_group.clone(), group.items().to_vec()));
+                unified.push(existing_group.clone());
+            }
+            None => unified.push(KeyedGroup::with_items(
+                group.key().clone(),
+                group.items().to_vec(),
+            )),
+        }
+    }
+
+    crate::collections::sync_items_by(target, &unified, |left, right| left == right);
+
+    for (group, items) in to_sync {
+        group.sync_items_by(&items, &eq);
+    }
+}

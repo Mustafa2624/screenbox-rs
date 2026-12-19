@@ -1062,8 +1062,57 @@ change during loading/disabled, force reload reuse/upgrades, snapshot atomicity)
 coalescing/stale/drop, clear-in-flight, playlist rename/delete and queued drain, bus wiring/unsubscribe and
 off-thread job execution. Full workspace gate: 1128 passed, 0 failed, 3 ignored.
 
-**Phase 5 is in progress.** P5-B1 and P5-B2 are done; the next batch is P5-B3
-(collection view models, factories & grouping).
+**Phase 5 is complete.** P5-B1, P5-B2 and P5-B3 are done; the next batch is P6-B1
+(design tokens, typography, icons & theme).
+
+## P5-B3 view models (canonical entities, containers, pages)
+
+**Canonical entity (ADR-0004).** `MediaViewModel` is the one shared entity: `Arc`-shared, **not `Clone`**,
+`Send + Sync`, with interior mutability (atomics for the playback/availability flags; `RwLock` for album/artist
+handles, options, date added, thumbnail and the loaded `MediaInfo`). It implements `Located`, `Named`,
+`QueueMedia`, `LibraryMediaEntity<Album = AlbumViewModel, Artist = ArtistViewModel>` and `MediaRecordSource`.
+Identity is the `Arc` pointer; every container and library snapshot holds a handle to the same entity. Upstream
+property setters that raise `PropertyChanged` become plain setters here: the UI layer subscribes in P7 through the
+message bus, not through per-property events.
+
+**Containers.** `QueueItemViewModel<M>` keeps per-slot `IsMediaActive`/`IsPlaying` (never shared between two
+slots wrapping the same media) and a container-only `Origin`. `PlaylistItemViewModel` is a container over the
+canonical media; its badges fall through to the media. `RecentMediaItemViewModel` has independent card badges,
+updated by an external `bind_playback(bus, card)` subscription (only when the queue tracks items individually).
+`MediaCollectionViewModel` is a path/token handle that resolves a live queue on play. `PlaylistViewModel` is a
+durable, shareable playlist with a thumbnail state machine. `AlbumViewModel`/`ArtistViewModel` are pure
+`Send + Sync` state (`LibraryAlbum`/`LibraryArtist`) with interior mutability; playback badges are bound
+externally with `bind_playback`, and commands take `&MessageBus`.
+
+**Factories.** `MediaViewModelFactory` deduplicates by normalized location against the live library snapshot
+(case-insensitive; first match wins), creates a source for unknown locations, stamps expanded playlist entries with
+their title and both tag-set durations, and builds collage items grouped by album key. `AlbumViewModelFactory`,
+`ArtistViewModelFactory` and `StorageItemViewModelFactory` build the relational and folder entities.
+
+**Pages and grouping.** `AlbumsPageViewModel`/`SongsPageViewModel` filter songs and containers by genre and
+group by sort order: groups are synced in place below `SYNC_LIMIT = 5000` (identity by `Arc::ptr_eq`) and replaced
+wholesale above it, a missing genre is cleared only after loading finishes, and a 5 s debounce refreshes while the
+library is loading. `SelectionViewModel` implements the UWP `ItemIndexRange` algebra. `PropertyViewModel`
+merges source tags with a buffered or temporary playback probe. `HomePageViewModel` drives recent cards through
+the `RecentItem` seam. `helpers::grouping` provides `ObservableGroup`, `KeyedGroup` and the
+`ObservableAlbumGroup`/`ObservableMediaGroup`/`ObservableArtistGroup`/`AlbumMediaGroup` aliases plus
+`sync_keyed_groups`.
+
+**Linux deviations.** Sources are path-based (`FileMediaSource` has no WinRT `StorageFile` cache); the core has
+no async runtime, so upstream `async` methods are synchronous state machines with explicit resume hooks
+(`resume_thumbnail`) driven by `TimerQueue`/`TestClock` in tests; the core does not decode images, so a
+thumbnail is a handle carrying the encoded bytes and dimensions. `QueueService.media_for_file` creates a
+`FileMediaSource` directly, so a playlist file reached through a folder is not expanded (upstream routes it
+through the media factory's source factory).
+
+**Deferred to P7 (UI-bound, no upstream unit tests).** `NotificationViewModel` (notification flyout state and
+auto-dismiss timer), `VolumeViewModel` and `PlaybackSessionViewModel` (player/settings-bound page state). Their
+pure state is thin and only meaningful with the UI wiring; the P7 batches own them.
+
+**Verified.** Ported suites: `media_view_model` 11, `media_view_model_factory` 10 (including the 10k-entity
+shared-identity bound), `media_collection_view_model` 6, `selection_view_model` 9,
+`container_playback_state` 13, `albums_page_view_model` 8, `songs_page_view_model` 8, `property_view_model` 5,
+`home_page_view_model` 9, `playlist_view_model` 13.
 
 ## 3. Files and tools for this area
 

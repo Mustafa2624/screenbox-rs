@@ -13,6 +13,7 @@ pub mod collections;
 pub mod coordinators;
 pub mod dispatch;
 pub mod enums;
+pub mod factories;
 pub mod helpers;
 pub mod library;
 pub mod media_source;

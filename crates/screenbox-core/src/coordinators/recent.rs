@@ -84,6 +84,65 @@ pub trait RecentItem<M>: Named + 'static {
 
     /// Replaces the card's token (`MediaCollectionViewModel.Token`).
     fn set_token(&self, token: Option<String>);
+
+    /// Whether this card is the queue's active item (`RecentMediaItemViewModel.IsMediaActive`).
+    ///
+    /// Only the single-media card answers `true`; the containers report through their own commands.
+    fn is_media_active(&self) -> bool {
+        false
+    }
+
+    /// Whether this card can be played (`CanPlayItem`).
+    ///
+    /// A container with no items (an album whose library entry vanished, a playlist not yet loaded) is shown as a
+    /// recent card but cannot be played or queued.
+    fn can_play(&self) -> bool {
+        true
+    }
+
+    /// Plays this card, or toggles pause when it is already the active queue (`HomePageViewModel.PlayAsync`).
+    fn play_card(&self, _bus: &MessageBus) {}
+
+    /// The card as a shared album handle, when it is an album card (`item is AlbumViewModel`).
+    ///
+    /// The `Arc<Self>` receiver lets a concrete card hand back its own handle through the trait object, which a
+    /// plain `&self` method cannot; the home page uses it to reach the playlist/album/artist operations without
+    /// the coordinator naming the view-model types.
+    fn to_album(self: Arc<Self>) -> Option<Arc<crate::view_models::AlbumViewModel>> {
+        let _ = self;
+        None
+    }
+
+    /// The card as a shared artist handle, when it is an artist card.
+    fn to_artist(self: Arc<Self>) -> Option<Arc<crate::view_models::ArtistViewModel>> {
+        let _ = self;
+        None
+    }
+
+    /// The card as a shared playlist handle, when it is a playlist card.
+    fn to_playlist(self: Arc<Self>) -> Option<Arc<crate::view_models::PlaylistViewModel>> {
+        let _ = self;
+        None
+    }
+
+    /// The card as a shared collection handle, when it is a folder/playlist-file card.
+    fn to_collection(self: Arc<Self>) -> Option<Arc<crate::view_models::MediaCollectionViewModel>> {
+        let _ = self;
+        None
+    }
+
+    /// The card as a shared single-media handle, when it is a single-media card.
+    fn to_media_card(self: Arc<Self>) -> Option<Arc<crate::view_models::RecentMediaItemViewModel>> {
+        let _ = self;
+        None
+    }
+
+    /// Expands the card into queue slots (`HomePageViewModel.ResolveQueueItemsAsync`).
+    fn queue_items(
+        &self,
+    ) -> Vec<Arc<crate::view_models::QueueItemViewModel<crate::view_models::MediaViewModel>>> {
+        Vec::new()
+    }
 }
 
 /// Creates recent cards, hydrates persisted entries, and bridges to the live library/playlist state.

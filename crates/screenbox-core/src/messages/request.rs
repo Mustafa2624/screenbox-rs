@@ -158,7 +158,7 @@ impl<S: crate::models::QueueSlot> QueueRequestMessage<S> {
 }
 
 /// A snapshot of the active queue session and its playback state (`QueuePlaybackState` upstream record).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct QueuePlaybackState<M> {
     /// The active session id, or [`SessionId::EMPTY`] when the queue is cleared.
     pub session_id: SessionId,
@@ -168,6 +168,18 @@ pub struct QueuePlaybackState<M> {
     pub current_item: Option<std::sync::Arc<M>>,
     /// Whether the current item is playing.
     pub is_playing: bool,
+}
+
+impl<M> Clone for QueuePlaybackState<M> {
+    /// The current item is an `Arc`, so cloning the snapshot does not require `M: Clone`.
+    fn clone(&self) -> Self {
+        Self {
+            session_id: self.session_id,
+            origin: self.origin.clone(),
+            current_item: self.current_item.clone(),
+            is_playing: self.is_playing,
+        }
+    }
 }
 
 impl<M> QueuePlaybackState<M> {

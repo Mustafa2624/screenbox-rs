@@ -29,9 +29,15 @@ pub mod humanizer;
 pub mod language;
 pub mod media_grouping;
 pub mod media_info_ext;
+pub mod messenger_extensions;
+mod stable_text;
 mod string_key;
 pub mod system_info;
 pub mod touchpad;
 
 pub use cancellation::CancellationToken;
+pub use grouping::{
+    AlbumMediaGroup, KeyedGroup, ObservableAlbumGroup, ObservableArtistGroup, ObservableMediaGroup,
+};
+pub use stable_text::StableText;
 pub use string_key::StringKey;
