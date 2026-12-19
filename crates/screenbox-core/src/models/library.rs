@@ -188,6 +188,25 @@ impl<S: Located, A, R> MusicLibrary<S, A, R> {
     }
 }
 
+impl<S, A, R> MusicLibrary<S, A, R> {
+    /// The empty library with caller-supplied placeholders.
+    ///
+    /// [`Self::empty`] needs `Default` entities; a caller that already has the factory's unknown album/artist (the
+    /// library coordinator, P5-B1) uses this instead so the empty snapshot carries the *same* placeholder handles a
+    /// later non-empty snapshot will, and identity comparisons keep working across the swap.
+    #[must_use]
+    pub fn with_placeholders(unknown_album: Arc<A>, unknown_artist: Arc<R>) -> Self {
+        Self::new(
+            Vec::new(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            Vec::new(),
+            unknown_album,
+            unknown_artist,
+        )
+    }
+}
+
 impl<S: Default, A: Default, R: Default> MusicLibrary<S, A, R> {
     /// The empty library (`MusicLibrary.Empty`).
     ///

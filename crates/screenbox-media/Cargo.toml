@@ -19,3 +19,6 @@ tracing.workspace = true
 lofty = { workspace = true }
 mp4parse = { workspace = true }
 image = { workspace = true }
+notify = { version = "8", default-features = false }
+serde_json.workspace = true
+

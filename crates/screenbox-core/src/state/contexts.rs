@@ -690,13 +690,31 @@ impl<MusicHandle, VideosHandle, S: Default + 'static, A: Default + 'static, R: D
     /// (`Music = MusicLibrary.Empty`, `Videos = VideosLibrary.Empty`).
     #[must_use]
     pub fn new(bus: Option<Rc<MessageBus>>) -> Self {
+        Self::with_libraries(bus, MusicLibrary::empty(), VideosLibrary::empty())
+    }
+}
+
+impl<MusicHandle, VideosHandle, S: 'static, A: 'static, R: 'static, V: 'static>
+    LibraryContext<MusicHandle, VideosHandle, S, A, R, V>
+{
+    /// Creates the context with caller-supplied empty snapshots.
+    ///
+    /// [`Self::new`] builds them with `Default` entities, which only exists for a placeholder type. The library
+    /// coordinator (P5-B1) instead hands in snapshots carrying its factory's unknown album/artist, so the empty
+    /// state already points at the same placeholder handles a later snapshot will use.
+    #[must_use]
+    pub fn with_libraries(
+        bus: Option<Rc<MessageBus>>,
+        music: MusicLibrary<S, A, R>,
+        videos: VideosLibrary<V>,
+    ) -> Self {
         Self {
             music_storage_library: Property::new(None),
             videos_storage_library: Property::new(None),
             is_loading_videos: Property::new(false),
             is_loading_music: Property::new(false),
-            music: Property::new(MusicLibrary::empty()),
-            videos: Property::new(VideosLibrary::empty()),
+            music: Property::new(music),
+            videos: Property::new(videos),
             notifier: ContextNotifier::new(bus),
         }
     }

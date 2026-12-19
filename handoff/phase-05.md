@@ -4,7 +4,7 @@ Plan: `../plan/phase-05-coordinators-collections.md` · Active handoff: `CURRENT
 
 | Batch | Name | Status | Completed |
 |---|---|---|---|
-| P5-B1 | LibraryService & LibraryCoordinator | PENDING | — |
+| P5-B1 | LibraryService & LibraryCoordinator | DONE | 2026-12-19 |
 | P5-B2 | RecentMediaCoordinator | PENDING | — |
 | P5-B3 | Collection ViewModels, factories & grouping | PENDING | — |
 
@@ -12,20 +12,35 @@ Plan: `../plan/phase-05-coordinators-collections.md` · Active handoff: `CURRENT
 
 ## P5-B1 — LibraryService & LibraryCoordinator
 
-- **Status:** PENDING · **Plan:** ../plan/phase-05-coordinators-collections.md#p5-b1---libraryservice--librarycoordinator
+- **Status:** DONE (2026-12-19) · **Plan:** ../plan/phase-05-coordinators-collections.md#p5-b1---libraryservice--librarycoordinator
 
 ### What is being done
 Port library scanning/model building (music+videos), cache-aware incremental scan, grouping/sorting (albums/artists/
 songs/videos, unknown placeholders), and `LibraryCoordinator` watchers/debounce/rescan scheduling/status context.
 
-### How it is being done
-Planned tasks T5.1.1–T5.1.4. Replace UWP StorageLibrary/indexer/removable storage with configured SQLite folders,
-cache+filesystem scan (`UseIndexer` semantics documented), `notify` watchers, Linux mount watching for removable
-storage; ported tests + fixture tree scan + 10k benchmark.
+### How it was done
+Tasks T5.1.1–T5.1.4. `screenbox-core::library` holds the contracts and behaviour: `records`, `entities` (entity
+traits + factory seam), `folders` (`LibraryFoldersStorage`, `LibraryHandle`, `MemoryLibraryFolders`), `grouping`
+(`album_key`/`artist_key`/`split_artist_names`/`extract_genres`/`AlbumGrouping`/`ArtistGrouping`), `scanner` (scan
+contracts, `LibraryWatcher`), `service` (records → entities → snapshots) and `coordinator` (two-phase fetch jobs,
+`drain()` pump, 1 s debounce, settings wiring). `screenbox-media::library` holds the Linux half: `FsLibraryScanner`
+(sorted recursive walk, hidden/trash exclusions, symlink loop protection, probe batching, cache round-trip),
+`JsonLibraryFolders` (`$XDG_CONFIG_HOME/screenbox/library.json`, atomic write, corrupt quarantine) and
+`NotifyLibraryWatcher` (`notify` 8, recursive, extension-filtered). UWP `StorageLibrary`/indexer/removable storage
+were replaced by the configured folder list, cache-trust vs deep rescan, and a documented no-op respectively.
+
+### Outcome
+Fixture tree scan yields 8 songs / 4 videos with tags, albums, artists and unknown placeholders; a warm cache performs
+**zero** metadata probes (379k files/s on the 10k-file benchmark vs the 500 files/s budget), and 90 watcher paths
+probe exactly 90 files. Cancellation is checked before the walk and between batches and leaves no partial snapshot.
+Tests: 32 core library unit, 21 coordinator, 15 media unit, 13 media integration; workspace 1097 passed / 0 failed.
+Durable detail: `context/architecture.md` "Library scanning & library state", `context/batch-log.md#p5-b1`,
+`context/performance.md` "P5-B1 library scan".
 
 ### What should be done next
-After P2-B2/B3 + P3-B2/B3 + P4-B6: implement scanner + coordinator, verify fixture counts/grouping/watcher/cancellation,
-benchmark scan throughput/RSS, record Linux folder/indexer decisions in context, promote P5-B2.
+Promote P5-B2 (`RecentMediaCoordinator`); P5-B3's view models must satisfy `LibraryMediaEntity`/`LibraryAlbum`/
+`LibraryArtist`/`LibraryEntityFactory`; P7-B1 calls `ensure_watching()`, runs the fetch jobs on the blocking pool and
+pumps `drain()`. Stop here per the plan's End Note.
 
 ---
 

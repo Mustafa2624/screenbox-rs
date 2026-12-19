@@ -421,9 +421,14 @@ own `JsonSerializationTests` produces.
 |---|---|
 | DB | `$XDG_DATA_HOME/screenbox/screenbox.db` (default `~/.local/share/screenbox/`) |
 | Settings | `$XDG_CONFIG_HOME/screenbox/settings.json` (`~/.config/screenbox/`) |
+| Configured library folders | `$XDG_CONFIG_HOME/screenbox/library.json` (`{"music":[..],"videos":[..]}`; corrupt file quarantined as `library.json.corrupt`) |
 | Playlist collage cache | `$XDG_CACHE_HOME/screenbox/PlaylistThumbnails/` (`~/.cache/screenbox/`) |
 | Frame capture default | `XDG_PICTURES_DIR` / `~/Pictures` (overridable via `General/FrameCaptureFolderToken` path value) |
 | Network locations (if persisted separately) | decision in P8-B3 (prefer `$XDG_CONFIG_HOME/screenbox/network-locations.json`) |
+
+`library.json` is user configuration, not cache: the `library_folders` table stays the cache's copy of the folder
+list and is replaced wholesale by `save_music_cache`/`save_video_cache` (ADR-0001, `context/architecture.md`
+"Library scanning & library state").
 
 WinRT storage tokens/MRU are replaced by path-based resolution (P2-B2); the `token` column stays in the schema for
 compatibility but Linux never requires tokens to resolve files. Copying an upstream Windows `screenbox.db` is

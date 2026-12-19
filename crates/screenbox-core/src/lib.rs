@@ -14,6 +14,7 @@ pub mod coordinators;
 pub mod dispatch;
 pub mod enums;
 pub mod helpers;
+pub mod library;
 pub mod media_source;
 pub mod messages;
 pub mod messaging;

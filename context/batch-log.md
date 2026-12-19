@@ -2583,3 +2583,119 @@ backup rules, session-started dedupe, deadlock-safe advance, message wiring, def
 - **P7-B8**: play queue UI reads `PlayQueueContext` only; every mutation goes through the coordinator.
 - **P8-B1**: implement `MediaTransportControls` over MPRIS2 (`TransportDisplay` → metadata/artwork).
 - **P7-B10**: player page wiring of `DisplayRequestTracker` (P4-B5) and the video surface.
+
+## P5-B1 — LibraryService & LibraryCoordinator
+
+**Completed:** 2026-12-19 · **Plan:** `plan/phase-05-coordinators-collections.md#p5-b1---libraryservice--librarycoordinator`
+**Commit:** this batch's commit (see `git log`).
+
+### What was done
+
+The library subsystem: the scan pipeline (walk → probe → cache round-trip), snapshot assembly with upstream's
+album/artist grouping, the configured-folder store, the `notify` watcher, and the coordinator that is the single
+writer of `LibraryContext`. Phase 5 is now in progress (P5-B2 next).
+
+| File | Lines | Content |
+|---|---|---|
+| `crates/screenbox-core/src/library/coordinator.rs` | 861 | `LibraryCoordinator<F>`, `LibraryState<F>`, `LibraryCoordinatorConfig`, `MusicFetchJob`/`VideoFetchJob` (Send, `run()`), `MusicFetchOutcome`/`VideoFetchOutcome`, `FetchReport`, `FetchKind`, `REFRESH_DEBOUNCE = 1 s`, bus wiring, `empty_music_library`/`empty_videos_library` |
+| `crates/screenbox-core/src/library/service.rs` | 228 | `LibraryService<F>` (records → entities → snapshots), `FactoryMusicLibrary<F>`/`FactoryVideosLibrary<F>`, cache-row builders |
+| `crates/screenbox-core/src/library/grouping.rs` | 371 | `album_key`, `artist_key`, `split_artist_names`, `album_display_artist`, `extract_genres`, `AlbumGrouping<S>`, `ArtistGrouping<S>`, `song_identity` |
+| `crates/screenbox-core/src/library/folders.rs` | 291 | `LibraryFolderKind`, `LibraryFolders`, `LibraryFoldersStorage`, `LibraryHandle`, `MemoryLibraryFolders`, `handle_for`/`shared_handle_for` |
+| `crates/screenbox-core/src/library/scanner.rs` | 259 | scan contracts: `LibraryScanRequest`, `MusicScanSnapshot`/`VideoScanSnapshot`, `LibraryScanService`, `LibraryWatcher`/`LibraryWatchGuard`, `LibraryError`, `NoopLibraryWatcher`, `ScanProgress`, `SharedLibraryScanner` |
+| `crates/screenbox-core/src/library/entities.rs` | 147 | `LibraryMediaEntity`, `LibraryAlbum<S>`, `LibraryArtist<S>`, `LibraryEntityFactory` |
+| `crates/screenbox-core/src/library/records.rs` | 125 | `LibrarySongRecord`, `LibraryVideoRecord` + `unprobed` constructors |
+| `crates/screenbox-core/src/library/tests.rs` | 700 | 32 unit tests: grouping keys, artist splitting, genres, unknown placeholders, album year/date rules, service assembly, cache rows |
+| `crates/screenbox-core/tests/library_coordinator.rs` | 857 | 21 tests: prepare/run/apply, cancellation, loading flags, debounce via `TestClock`, watcher refresh on settings change, superseded fetches |
+| `crates/screenbox-media/src/library/scanner.rs` | 805 | `FsLibraryScanner`, `walk_folders`, `PROBE_BATCH = 50`, probe + record conversion, cache load/validate/save |
+| `crates/screenbox-media/src/library/folders.rs` | 324 | `JsonLibraryFolders` (`library.json`, atomic write, corrupt quarantine), `library_folders_path` |
+| `crates/screenbox-media/src/library/watcher.rs` | 247 | `NotifyLibraryWatcher` (`notify` 8, recursive, extension-filtered), `LibraryWatchers` |
+| `crates/screenbox-media/tests/library.rs` | 577 | 13 integration tests over the tracked fixtures: counts/tags/grouping, warm cache = 0 probes, deep rescan, changed paths, folder-list change, cancellation, unreadable folder, cache-save failure, JSON round-trip |
+| `crates/screenbox-media/examples/library_bench.rs` | 286 | 10k-file cold/warm/incremental/deep scan benchmark with RSS and probe counts |
+
+`context/architecture.md` carries the durable reference: the folder document vs the cache table, first-run empty,
+`UseIndexer` semantics, the removable-storage no-op, the three-step coordinator pump, the grouping rules and the
+entity-trait seam.
+
+### Facts established
+
+- **A warm scan probes nothing and does not touch tags.** With a valid cache and no changed paths the scan is a
+  directory walk plus a path-set comparison: 9,000 songs in 23.7 ms (≈379k files/s) with `probes = 0`. The path-set
+  comparison is what replaces `StorageLibraryChangeTracker` for additions and removals.
+- **Changed paths re-probe exactly those paths.** 90 watcher paths → 90 probes, 43 ms total, cache rebuilt and
+  re-saved. A vanished path is dropped without a probe; a new path is probed even when it was never in the cache.
+- **The folder list is part of cache validity.** A cached record set whose `folder_paths` differ from the current
+  configured list is ignored entirely (upstream's `AreLibraryPathsChanged`), so adding a folder forces a full scan
+  instead of merging stale rows.
+- **Cancellation is checked before the walk starts and between probe batches.** A superseded job returns
+  `MusicFetchOutcome { snapshot: None, error: None }` and probes nothing further; the successor already set
+  `IsLoadingMusic`, so the flag is left set and the successor clears it.
+- **A scan-wide failure is not a per-file error.** An unreadable folder becomes one `LibraryScanError` in the
+  snapshot and the rest of the walk continues (test: one bogus folder + the fixture tree still yields 8 songs);
+  only a failure of the cache layer itself surfaces as `LibraryError::Cache`.
+- **Folder documents survive a real round trip.** `JsonLibraryFolders::open` + `add_folder` + reopen preserves the
+  list; blank and relative paths are dropped on load, duplicates are dropped case-insensitively keeping the first,
+  and a corrupt file is quarantined rather than silently discarded.
+- **Grouping is reference-keyed.** Songs map to albums/artists by `Arc` pointer identity, so the same album name with
+  a different album artist is a different album, and the unknown album/artist are real entities that also appear in
+  the snapshot's maps.
+- **Album metadata merges the way upstream does:** a new album takes the song's year, an existing album only fills a
+  missing year (`Year ??=`), and the earliest non-default `DateAdded` wins across the album's songs.
+- **The `notify` watcher is extension-filtered and recursive**, so a burst of writes in a music folder produces one
+  debounce window rather than one per file, and a non-media write never reaches the coordinator.
+
+### Decisions and deviations
+
+- **Configured folders live in `library.json`, not in `library_folders`.** That table is the cache's copy of the
+  folder list and is replaced wholesale by `save_music_cache`/`save_video_cache` (ADR-0001), so it cannot hold user
+  configuration. No schema change, no new settings key: the six-table golden test and the 35-key `ALL_SETTINGS`
+  parity table are untouched.
+- **First run starts empty** rather than adopting `XDG_MUSIC_DIR`/`XDG_VIDEOS_DIR`; adding a folder is the only way
+  in, and the picker opens at the XDG directory.
+- **`UseIndexer` = cache-trust, `false` = deep rescan**, with the watcher's changed-path list as the incremental
+  path. Documented deviation: a content change with no watcher event keeps cached tags until a deep rescan, because
+  the cache schema has no mtime column and adding one is a schema change.
+- **`SearchRemovableStorage` composes to `false`** (`setting && is_xbox()`, and `is_xbox()` is always false); the
+  subscription is still wired so the shape matches upstream, and removable scanning is not ported.
+- **The coordinator is two-phase instead of async**: `begin_*_fetch` on the UI thread, `*FetchJob::run` on the
+  blocking pool reporting over `mpsc`, `apply_*_fetch` on the UI thread. `drain()` never blocks.
+- **`drain()` counts events per library before arming the timer.** `Timer::debounce(..)` installs its own callback,
+  which would overwrite the due-flag callback, so the timers use `start(REFRESH_DEBOUNCE)` and a separate due flag.
+  Re-arming only on new events matters: re-arming on every drain while paths are pending would push the deadline out
+  forever.
+- **Jobs check `token.is_cancelled()` before scanning**, so a superseded job returns the cancelled outcome instead of
+  scanning a library nobody is waiting for.
+- **`LibraryContext::with_libraries` + `MusicLibrary::with_placeholders`** let the coordinator build the context from
+  the factory's unknown placeholders without requiring `Default` on the entity types.
+
+### Evidence
+
+- `cargo fmt --all -- --check` — clean.
+- `cargo clippy --workspace --all-targets --all-features -- -D warnings` — clean (fixed `type_complexity` by
+  introducing `LibraryState<F>`/`FactoryMusicLibrary<F>`/`FactoryVideosLibrary<F>` aliases, `manual_is_multiple_of`
+  in the scanner, `ptr_arg` on the watcher's `interested`, `bool_comparison` and `assertions_on_constants` in tests,
+  and three unused test helpers).
+- `cargo test --offline --workspace` — **1097 passed, 0 failed, 0 ignored** across 36 test binaries (up from 1023),
+  including `screenbox-core` library unit tests **32**, coordinator tests **21**, media library unit tests **15** and
+  media library integration tests **13**.
+- `screenbox-media` 10k-file benchmark (`cargo run --release -p screenbox-media --example library_bench`):
+  cold music 9,000 files **496.9 ms (18,111 files/s, 9,000 probes)**; warm **23.7 ms (379,220 files/s, 0 probes)**;
+  warm + 90 changed paths **43.0 ms (90 probes)**; deep rescan **529.7 ms**; RSS after the warm scan 20.9 MB, growth
+  across the cold scan 4.3 MB. Budget is ≥ 500 files/s warm — **≈758× the budget** with zero probes.
+- `scripts/check-deps.sh` — OK, 7 crates / 32 forbidden edges / 3 single-owner rules respected (media → core only;
+  `notify`/`serde_json` added to `screenbox-media` only).
+- `cargo deny check` — advisories, bans, licenses and sources ok (`notify 8.2.1`, `inotify 0.11.5`,
+  `walkdir 2.5.1`).
+- `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace` — clean (fixed two broken intra-doc links in the
+  folder store and service module docs).
+- `./scripts/ci.sh` — PASSED.
+
+### Follow-ups
+
+- **P5-B2**: `RecentMediaCoordinator` (next batch).
+- **P5-B3**: `MediaViewModel`/`AlbumViewModel`/`ArtistViewModel` must satisfy `LibraryMediaEntity`/`LibraryAlbum`/
+  `LibraryArtist` and `LibraryEntityFactory`; that is the production factory the coordinator is generic over.
+- **P7-B1**: call `ensure_watching()` at startup, run `*FetchJob::run` on the blocking pool, and pump `drain()` from
+  the frame loop.
+- **Later batch (schema change):** an mtime/size column on the cache rows would let a warm scan detect in-place edits
+  without a watcher event. Deferred because the cache schema is golden-tested.
+- **P8-B3**: removable mounts are ordinary folders today; a mount watcher would need `udisks2`/udev.

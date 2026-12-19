@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 pub mod files;
+pub mod library;
 pub mod metadata;
 pub mod playlist_thumbnails;
 pub mod search;

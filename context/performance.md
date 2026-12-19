@@ -312,6 +312,41 @@ Checked by eye for colour/layout: no BGRA/RGBA channel swap (red/green/yellow/bl
 expected order), no padded bottom/right strips visible (effective crop applied), and the rotation/crop/letterbox cases
 match the requested parameters.
 
+### P5-B1 library scan (measured 2026-12-19)
+
+Command: `cargo run --release -p screenbox-media --example library_bench`. The example generates a 10,000-file tree
+(9,000 audio across 100 album folders, 1,000 video across 20 show folders) by copying the tracked fixtures, so every
+cold probe parses real tags, then times the four scan modes against a `MemoryDatabase` cache. RSS is
+`VmRSS` from `/proc/self/status` around each measurement.
+
+| Scan | Files | Time | Throughput | Metadata probes | From cache |
+|---|---|---|---|---|---|
+| music, cold (empty cache) | 9,000 | **496.9 ms** | 18,111 files/s | 9,000 | no |
+| videos, cold | 1,000 | 711.4 ms | 1,406 files/s | 1,000 | no |
+| music, warm (valid cache) | 9,000 | **23.7 ms** | **379,220 files/s** | **0** | yes |
+| videos, warm | 1,000 | 1.7 ms | 601,887 files/s | 0 | yes |
+| music, warm + 90 changed paths | 9,000 | 43.0 ms | 209,542 files/s | 90 | no |
+| music, deep rescan | 9,000 | 529.7 ms | 16,991 files/s | 9,000 | no |
+| music, warm again (no probes) | 9,000 | 18.6 ms | 484,092 files/s | 0 | yes |
+
+Interpretation:
+
+- **≈758× the 500 files/s warm budget, with zero metadata probes.** The warm path is a recursive walk plus a
+  path-set comparison; the number is bounded by `readdir` and `stat`, not by tag parsing. This is the gate the plan
+  asks for ("warm cache skips probe", counted with an instrumented `SourceMetadataService` in the tests and with
+  `FsLibraryScanner::probe_count()` here).
+- **Cold and deep rescan are the probe cost, not the walk.** 9,000 files in ~0.5 s matches the P2-B3 metadata
+  throughput (≈0.05 ms per audio file); the walk itself is a few milliseconds of the total.
+- **Changed paths cost exactly what they touch.** 90 watcher paths → 90 probes → 43 ms, i.e. the incremental path
+  scales with the burst, not the library.
+- **Videos are the slow half** (1,000 files in 711 ms): each probe reads an mp4/EBML header, which is the same
+  finding as P2-B3. Still far inside budget.
+- **RSS growth is bounded.** Cold music scan of 9,000 records grew the process by 4.3 MB (3.5 MB → 7.8 MB); the
+  later high-water marks (~31 MB) are the two snapshots and the benchmark's own copy of the file bytes, not a leak —
+  the final warm scan leaves RSS lower than the peak.
+- **The snapshot is built twice per measurement** (once to measure, once to save the cache), so the numbers include
+  snapshot assembly and SQLite cache writes, not just the walk.
+
 ## 4. Design rules behind the budgets
 
 Canonical media entities in a slot store (`Arc`/id) with thin container wrappers; bounded LRU image/texture cache keyed

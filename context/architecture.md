@@ -913,6 +913,88 @@ character before collecting chars.
 
 **Phase 3 is complete.** P3-B1 through P3-B5 are done; the next batch is P4-B1 (libvlc FFI and safe bindings).
 
+### Library scanning & library state (P5-B1) — phase 5 in progress
+
+Upstream's library is built on Windows StorageLibrary: `StorageLibrary.Folders` is the folder list,
+`StorageFileQueryResult` pages the files, `StorageLibraryChangeTracker` says what changed, and
+`LibraryService.FetchMusicAsync` assembles `MusicLibrary`/`VideosLibrary`. None of that exists on Linux, so the port
+splits the pipeline along the crate boundary and keeps the assembly half where it can be tested without a filesystem.
+
+| Module | Contents |
+|---|---|
+| `crates/screenbox-core/src/library/records.rs` | `LibrarySongRecord`, `LibraryVideoRecord` (cache-row shaped, `unprobed` constructors) |
+| `crates/screenbox-core/src/library/scanner.rs` | `LibraryScanRequest` (`use_cache`, `changed_paths`, `deep()`), `MusicScanSnapshot`/`VideoScanSnapshot` (`from_cache`, `probed`, `errors`), `LibraryScanService` + `LibraryWatcher`/`LibraryWatchGuard` traits, `LibraryError`/`LibraryScanError`, `NoopLibraryWatcher`, `ScanProgress` |
+| `crates/screenbox-core/src/library/entities.rs` | `LibraryMediaEntity` (`Located + Named`), `LibraryAlbum<S>`, `LibraryArtist<S>`, `LibraryEntityFactory` |
+| `crates/screenbox-core/src/library/grouping.rs` | `album_key`, `artist_key`, `split_artist_names`, `album_display_artist`, `extract_genres`, `AlbumGrouping<S>`, `ArtistGrouping<S>`, `song_identity` |
+| `crates/screenbox-core/src/library/service.rs` | `LibraryService<F>` (records → entities → `FactoryMusicLibrary<F>`/`FactoryVideosLibrary<F>`), cache-row builders |
+| `crates/screenbox-core/src/library/folders.rs` | `LibraryFolderKind`, `LibraryFolders`, `LibraryFoldersStorage`, `LibraryHandle` (the `StorageLibrary` stand-in), `MemoryLibraryFolders` |
+| `crates/screenbox-core/src/library/coordinator.rs` | `LibraryCoordinator<F>`, `LibraryState<F>`, `MusicFetchJob`/`VideoFetchJob`, `MusicFetchOutcome`/`VideoFetchOutcome`, `FetchReport`, `REFRESH_DEBOUNCE`, bus wiring |
+| `crates/screenbox-media/src/library/scanner.rs` | `FsLibraryScanner` (walk + probe + cache round-trip), `walk_folders`, `PROBE_BATCH = 50`, record conversion |
+| `crates/screenbox-media/src/library/folders.rs` | `JsonLibraryFolders` (`library.json`), `library_folders_path` |
+| `crates/screenbox-media/src/library/watcher.rs` | `NotifyLibraryWatcher` (`notify` 8, recursive, extension-filtered), `LibraryWatchers` |
+
+**Configured folders are a JSON document, not a table.** `library_folders` in SQLite is the *cache's* copy of the
+folder list and `save_music_cache`/`save_video_cache` replace it wholesale (ADR-0001), so it cannot hold user
+configuration. The user's folders live in `$XDG_CONFIG_HOME/screenbox/library.json`
+(`{"music":["/abs"],"videos":["/abs"]}`), written atomically (temp + fsync + rename + directory fsync) and
+quarantined to `library.json.corrupt` when unreadable, exactly like `settings.json`. No schema change and no new
+settings key, so the six-table golden test and the 35-key `ALL_SETTINGS` parity table stay untouched.
+
+**First run is empty.** Upstream starts with the OS Music/Videos libraries; the port starts with no folders, so
+`MusicLibrary::is_empty` holds and no scan runs until the user adds one. The "Add folder" picker opens at the XDG
+directory. Automatically adopting `XDG_MUSIC_DIR` would index a directory the user never chose.
+
+**`UseIndexer` means cache-trust vs deep rescan.** There is no Windows Search indexer to consult. With
+`UseIndexer = true` a valid cache (folder list unchanged) is trusted and validated by comparing its path set against
+the directory listing — additions and removals are caught, tags are not re-read. With `UseIndexer = false` every
+file is probed. The change-tracker path is replaced by that path-set comparison plus the watcher's changed-path
+list, which forces a re-probe of exactly those records.
+
+**Documented deviation — in-place edits without an event.** A file whose *contents* changed while no watcher event
+arrived (watcher disabled, inotify overflow, or a tool that preserves the path) keeps its cached tags until a deep
+rescan. Upstream's change tracker reports the modification. The cache schema has no mtime column and it is
+golden-tested, so closing the gap means a schema change, deferred to a later batch rather than smuggled in here.
+
+**`SearchRemovableStorage` composes to `false`.** Upstream's removable-storage scan runs only when
+`SearchRemovableStorage && SystemInformation.IsXbox`; `is_xbox()` is always `false` on Linux, so the composed value
+is always `false`. The setting stays visible for parity, the coordinator still subscribes to its changes, and the
+removable scan and portable-device watcher are not ported. Mounts under `/run/media/$USER` are ordinary folders the
+user can add.
+
+**The coordinator is a three-step pump, not an async task.** `begin_music_fetch` (UI thread: cancel the previous
+fetch, set `IsLoadingMusic`, build the request and a `Send` job) → `MusicFetchJob::run` (blocking pool: scan, push
+record batches over `mpsc`) → `apply_music_fetch` (UI thread: build the snapshot, swap it in, clear the flag).
+`drain()` is the UI-thread pump: it folds watcher paths in, arms the 1 s debounce (`REFRESH_DEBOUNCE`), polls the
+timer queue, applies intermediate snapshots and reports which fetches are due. Nothing blocks and no context is
+written off the UI thread — the same rule the play queue follows for libvlc callbacks (ADR-0003). A superseded
+fetch leaves `IsLoadingMusic` set because its successor already set it, which is upstream's `finally` rule.
+
+**Grouping rules are ported exactly.** Album key `"{trim(lower(album))};{trim(lower(album_artist))}"` with an empty
+album name mapping to the unknown album; `Year ??=` on an existing album; the earliest non-default `DateAdded`
+wins; artist keys are trimmed lowercase, split on `,`/`;`, with upstream's single-name-prepend special case; genres
+are split, de-duplicated case-insensitively (first spelling wins) and sorted lowercase-then-original. Songs map to
+albums and artists by `Arc` pointer identity (`song_identity`), which is upstream's reference-keyed dictionary.
+
+**Entity types are traits because snapshots are generic.** `MusicLibrary<S, A, R>` cannot name the entity types the
+scanner produces, so `LibraryEntityFactory` is the seam: the coordinator owns a concrete factory, the pipeline is
+generic over it, and `AlbumGrouping`/`ArtistGrouping` work through the `LibraryMediaEntity`/`LibraryAlbum`/
+`LibraryArtist` traits. P5-B3 supplies `MediaViewModel`/`AlbumViewModel`/`ArtistViewModel`; every trait bound is
+`Send + Sync + 'static` so a fetch job can run on a worker and hand its snapshot to the UI thread.
+
+**Watchers report paths, the coordinator debounces.** `notify` runs its own thread and delivers through an
+`mpsc::Sender`, filtered to the library's supported extensions, so a `.txt` write never wakes the coordinator.
+Debouncing lives in the coordinator because the timer must tick on the UI thread; coalescing in both places would
+add latency. A watcher that cannot be created is logged and non-fatal — the next fetch is a full path-set comparison
+anyway.
+
+**Scanning rules (verified by the media tests):** folders are walked depth-first in sorted name order (readdir order
+is not stable across filesystems); hidden names, `lost+found` and trash directories are skipped; symlinks are
+followed with a canonical visited set so a self-referencing link cannot loop; an unreadable or missing folder becomes
+one `LibraryScanError` and the walk continues; progress is reported every `PROBE_BATCH = 50` probed files and never
+on a pure cache hit.
+
+**Phase 5 is in progress.** P5-B1 is done; the next batch is P5-B2 (`RecentMediaCoordinator`).
+
 ## 3. Files and tools for this area
 
 - Source graph: `graphify query "<symbol/question>"`, `graphify explain "<symbol>"`, `graphify path "A" "B"` in

@@ -12,13 +12,13 @@ etc.); all core-only upstream tests green.
 
 | Batch | Name | Depends on | Status |
 |---|---|---|---|
-| P5-B1 | LibraryService & LibraryCoordinator | P2-B2, P2-B3, P3-B2, P3-B3, P4-B6 | PENDING |
+| P5-B1 | LibraryService & LibraryCoordinator | P2-B2, P2-B3, P3-B2, P3-B3, P4-B6 | DONE |
 | P5-B2 | RecentMediaCoordinator | P3-B4, P4-B6 | PENDING |
 | P5-B3 | Collection ViewModels, factories & grouping | P5-B1, P5-B2 | PENDING |
 
 ---
 
-## P5-B1 — LibraryService & LibraryCoordinator
+## P5-B1 — LibraryService & LibraryCoordinator — **DONE** (2026-12-19)
 
 - **Depends on:** P2-B2, P2-B3, P3-B2, P3-B3, P4-B6 (P4-B6 only for playback coordination hooks used by VM tests)
 - **Source map:** `Screenbox.Core/Services/{ILibraryService.cs, LibraryService.cs (755 lines)}`,
@@ -88,6 +88,17 @@ etc.); all core-only upstream tests green.
 - Fixture tree scan produces expected counts/metadata/album/artist grouping; watcher triggers debounce rescan;
   cancellation safe; warm cache avoids metadata probing (instrument counter); ported tests pass; benchmark numbers
   recorded in `context/performance.md`.
+
+### Outcome (2026-12-19)
+
+Ported as `screenbox-core::library` (contracts, grouping, service, coordinator) + `screenbox-media::library`
+(`FsLibraryScanner`, `JsonLibraryFolders`, `NotifyLibraryWatcher`). Gate results: fixture scan 8 songs / 4 videos with
+tags and unknown placeholders; warm cache 0 probes at 379k files/s on the 10k-file benchmark (budget ≥ 500);
+90 changed paths → 90 probes; cancellation leaves no partial snapshot; 32 core unit + 21 coordinator + 15 media unit +
+13 media integration tests pass; workspace 1097 passed / 0 failed. Configured folders live in
+`$XDG_CONFIG_HOME/screenbox/library.json` (not the cache table); `UseIndexer` maps to cache-trust vs deep rescan;
+`SearchRemovableStorage` composes to false on Linux. Durable detail: `context/architecture.md` "Library scanning &
+library state", `context/batch-log.md#p5-b1`, numbers in `context/performance.md`.
 
 ### Handoff & context updates
 - `context/architecture.md` + `context/persistence.md`: library scan/cache flow, Linux indexer/removable
