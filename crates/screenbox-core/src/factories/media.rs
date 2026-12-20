@@ -37,7 +37,7 @@ use crate::library::entities::{LibraryAlbum, LibraryArtist, LibraryEntityFactory
 use crate::library::records::{LibrarySongRecord, LibraryVideoRecord};
 use crate::media_source::{
     DefaultMediaSourceFactory, ExpandedMediaItem, FileMediaSource, MediaSource, MediaSourceError,
-    MediaSourceFactory, PlaylistReader,
+    MediaSourceFactory, PlaylistReader, local_path_for,
 };
 use crate::models::library::{MusicLibrary, VideosLibrary};
 use crate::models::{MediaFile, MediaInfo, MusicInfo, PlaylistThumbnailItem, VideoInfo};
@@ -367,6 +367,23 @@ impl MediaViewModelFactory {
         self.get_or_create_location(file.path())
     }
 
+    /// The canonical item for a URI, or a new one (`GetOrCreate(Uri)`).
+    ///
+    /// File URIs normalize to their local path for the library lookup (upstream's `uri.IsFile ? uri.LocalPath :
+    /// uri.OriginalString`); other URIs look up the original string. A miss creates the source through
+    /// [`Self::create_uri`], so a `file:` URI naming a playlist becomes an expandable playlist source.
+    ///
+    /// # Errors
+    ///
+    /// Returns the source factory's error when `uri` is empty, malformed or not absolute.
+    pub fn get_or_create_uri(&self, uri: &str) -> Result<Arc<MediaViewModel>, MediaSourceError> {
+        let location = local_path_for(uri)?;
+        match self.find_in_library(&location) {
+            Some(existing) => Ok(existing),
+            None => self.create_uri(uri),
+        }
+    }
+
     /// Looks `location` up and reports whether it was found (`TryGetOrCreate`).
     ///
     /// On a hit the existing source's alternative caption is refreshed from the resolved file, which is all
@@ -476,13 +493,20 @@ pub fn build_collage(
 }
 
 impl crate::queue::QueueMediaFactory<MediaViewModel> for MediaViewModelFactory {
-    /// Wraps a source in a canonical handle, without a library lookup (the queue service's media factory).
-    ///
-    /// The queue service builds sources itself (a file it parsed, a URI it was handed), so there is nothing to look
-    /// up: the queue's items are the entities it created, and deduplication happens at the call site that already has
-    /// a library location.
     fn create(&self, source: Arc<dyn MediaSource>) -> Arc<MediaViewModel> {
         MediaViewModelFactory::create(self, source)
+    }
+
+    fn create_expanded(&self, item: &ExpandedMediaItem) -> Arc<MediaViewModel> {
+        MediaViewModelFactory::create_expanded(self, item)
+    }
+
+    fn get_or_create_file(&self, file: &MediaFile) -> Result<Arc<MediaViewModel>, MediaSourceError> {
+        MediaViewModelFactory::get_or_create_file(self, file)
+    }
+
+    fn get_or_create_uri(&self, uri: &str) -> Result<Arc<MediaViewModel>, MediaSourceError> {
+        MediaViewModelFactory::get_or_create_uri(self, uri)
     }
 }
 

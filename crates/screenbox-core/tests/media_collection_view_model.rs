@@ -153,6 +153,20 @@ fn service(files: Arc<dyn FilesService>) -> Rc<QueueService<screenbox_core::view
     ))
 }
 
+#[allow(clippy::arc_with_non_send_sync)] // same UI-thread-confined factory
+fn service_with_reader(
+    reader: Arc<MemoryPlaylistReader>,
+    files: Arc<dyn FilesService>,
+) -> Rc<QueueService<screenbox_core::view_models::MediaViewModel>> {
+    Rc::new(QueueService::new(
+        Arc::new(screenbox_core::factories::MediaViewModelFactory::detached(reader)),
+        files,
+        Some(Arc::new(screenbox_core::queue::StaticQueueSettings {
+            show_recent: true,
+        })),
+    ))
+}
+
 #[test]
 fn constructor_detects_folder_versus_playlist_file_path() {
     let files = Arc::new(FakeFolders::default());
@@ -261,6 +275,86 @@ fn play_resolves_a_live_folder_into_its_files_and_stamps_the_collection_origin()
     let origin = origin.expect("origin");
     assert_eq!(origin.kind, RecentItemKind::MediaCollection);
     assert_eq!(origin.source_id, r"C:\Music\Rock");
+
+    // Once the card is active, playing again toggles instead of rebuilding the queue.
+    collection.apply_playback_state(&QueuePlaybackState::new(
+        SessionId::new(),
+        Some(origin),
+        Some(support::media("track1")),
+        true,
+    ));
+    collection.play(&bus);
+    assert!(toggled.load(std::sync::atomic::Ordering::Acquire));
+}
+
+#[test]
+fn play_resolves_a_live_playlist_into_its_entries_and_toggles_when_active() {
+    let bus = MessageBus::new();
+    let reader = Arc::new(MemoryPlaylistReader::new());
+    reader.insert(
+        "/music/playlist.m3u8",
+        "#EXTINF:60,Track One\n/music/track1.mp3\n#EXTINF:90,Track Two\n/music/track2.mp3\n"
+            .as_bytes()
+            .to_vec(),
+    );
+    let queue = service_with_reader(reader, Arc::new(FakeFolders::default()));
+    let collection = MediaCollectionViewModel::new("Rock", "/music/playlist.m3u8", Some(queue), None);
+
+    let sent = Arc::new(Mutex::new(None));
+    let recorder = Arc::clone(&sent);
+    let _guard = bus.subscribe(
+        move |message: &mut SetQueueMessage<
+            screenbox_core::view_models::QueueItemViewModel<screenbox_core::view_models::MediaViewModel>,
+        >| {
+            let entries = message
+                .value
+                .items()
+                .iter()
+                .map(|slot| {
+                    let media = slot.media();
+                    (
+                        media.location().to_string(),
+                        media.name().to_string(),
+                        media.media_info().music_properties.duration,
+                    )
+                })
+                .collect::<Vec<_>>();
+            let origin = message
+                .value
+                .current_item()
+                .and_then(|slot| slot.origin())
+                .cloned();
+            *recorder.lock().expect("lock") = Some((message.should_play, entries, origin));
+        },
+    );
+    let toggled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let toggled_recorder = Arc::clone(&toggled);
+    let _toggle_guard = bus.subscribe(move |_message: &mut TogglePlayPauseMessage| {
+        toggled_recorder.store(true, std::sync::atomic::Ordering::Release);
+    });
+
+    collection.play(&bus);
+
+    let (should_play, entries, origin) = sent.lock().expect("lock").clone().expect("a queue was sent");
+    assert!(should_play);
+    assert_eq!(
+        entries,
+        vec![
+            (
+                "/music/track1.mp3".to_string(),
+                "Track One".to_string(),
+                screenbox_core::time::TimeSpan::from_secs(60),
+            ),
+            (
+                "/music/track2.mp3".to_string(),
+                "Track Two".to_string(),
+                screenbox_core::time::TimeSpan::from_secs(90),
+            ),
+        ]
+    );
+    let origin = origin.expect("origin");
+    assert_eq!(origin.kind, RecentItemKind::MediaCollection);
+    assert_eq!(origin.source_id, "/music/playlist.m3u8");
 
     // Once the card is active, playing again toggles instead of rebuilding the queue.
     collection.apply_playback_state(&QueuePlaybackState::new(

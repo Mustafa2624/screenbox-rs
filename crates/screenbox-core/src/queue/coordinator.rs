@@ -1102,7 +1102,7 @@ impl<M: QueueMedia> PlayQueueCoordinator<M> {
         items
             .iter()
             .map(|item| {
-                let media = self.media_factory.create(Arc::clone(&item.source));
+                let media = self.media_factory.create_expanded(item);
                 Arc::new(QueueItemViewModel::new(media, origin.clone()))
             })
             .collect()
@@ -1370,6 +1370,28 @@ mod tests {
             let media = Arc::new(TestMedia::new(source));
             self.created.lock().unwrap().push(Arc::clone(&media));
             media
+        }
+
+        fn create_expanded(&self, item: &ExpandedMediaItem) -> Arc<TestMedia> {
+            self.create(Arc::clone(&item.source))
+        }
+
+        fn get_or_create_file(&self, file: &MediaFile) -> Result<Arc<TestMedia>, MediaSourceError> {
+            use crate::media_source::MediaSourceFactory as _;
+            let reader: Arc<dyn crate::media_source::PlaylistReader> =
+                Arc::new(crate::testing::MemoryPlaylistReader::new());
+            let factory = crate::media_source::DefaultMediaSourceFactory::new(reader);
+            let source = factory.create(file.path())?;
+            Ok(self.create(source))
+        }
+
+        fn get_or_create_uri(&self, uri: &str) -> Result<Arc<TestMedia>, MediaSourceError> {
+            use crate::media_source::MediaSourceFactory as _;
+            let reader: Arc<dyn crate::media_source::PlaylistReader> =
+                Arc::new(crate::testing::MemoryPlaylistReader::new());
+            let factory = crate::media_source::DefaultMediaSourceFactory::new(reader);
+            let source = factory.create_uri(uri)?;
+            Ok(self.create(source))
         }
     }
 
@@ -1869,7 +1891,9 @@ mod tests {
     #[test]
     fn parse_uri_creates_a_single_item_queue() {
         let service = queue_service(Files::default());
-        let session = service.parse_uri("https://example.com/stream.mp3");
+        let session = service
+            .parse_uri("https://example.com/stream.mp3")
+            .expect("session");
         assert_eq!(session.items().len(), 1);
         assert_eq!(session.current_index(), 0);
         assert_eq!(

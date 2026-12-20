@@ -101,6 +101,34 @@ impl QueueMediaFactory<TestMedia> for MediaFactory {
     fn create(&self, source: Arc<dyn MediaSource>) -> Arc<TestMedia> {
         Arc::new(TestMedia::new(source))
     }
+
+    fn create_expanded(&self, item: &screenbox_core::media_source::ExpandedMediaItem) -> Arc<TestMedia> {
+        self.create(Arc::clone(&item.source))
+    }
+
+    fn get_or_create_file(
+        &self,
+        file: &MediaFile,
+    ) -> Result<Arc<TestMedia>, screenbox_core::media_source::MediaSourceError> {
+        use screenbox_core::media_source::MediaSourceFactory as _;
+        let reader: Arc<dyn screenbox_core::media_source::PlaylistReader> =
+            Arc::new(screenbox_core::testing::MemoryPlaylistReader::new());
+        let factory = screenbox_core::media_source::DefaultMediaSourceFactory::new(reader);
+        let source = factory.create(file.path())?;
+        Ok(self.create(source))
+    }
+
+    fn get_or_create_uri(
+        &self,
+        uri: &str,
+    ) -> Result<Arc<TestMedia>, screenbox_core::media_source::MediaSourceError> {
+        use screenbox_core::media_source::MediaSourceFactory as _;
+        let reader: Arc<dyn screenbox_core::media_source::PlaylistReader> =
+            Arc::new(screenbox_core::testing::MemoryPlaylistReader::new());
+        let factory = screenbox_core::media_source::DefaultMediaSourceFactory::new(reader);
+        let source = factory.create_uri(uri)?;
+        Ok(self.create(source))
+    }
 }
 
 #[derive(Debug)]

@@ -62,5 +62,5 @@ Context (important facts from each batch) → `context/batch-log.md` + domain fi
 | P10-B1 | Release builds, packaging & distribution | P10 | P9 | release binaries, flatpak/AppImage/AUR/deb | PENDING |
 | P10-B2 | Documentation, migration notes & closeout | P10 | P10-B1 | final docs, parity sign-off | PENDING |
 
-**Currently active:** P6-B1 (Phase 5 complete 2026-12-19).
+**Currently active:** P6-B1 (Phase 5 complete 2026-12-19; P5-B3 reopened and fixed 2026-12-20).
 **Next after that:** P6-B1.

@@ -6,7 +6,7 @@ Plan: `../plan/phase-05-coordinators-collections.md` · Active handoff: `CURRENT
 |---|---|---|---|
 | P5-B1 | LibraryService & LibraryCoordinator | DONE | 2026-12-19 |
 | P5-B2 | RecentMediaCoordinator | DONE | 2026-12-19 |
-| P5-B3 | Collection ViewModels, factories & grouping | PENDING | — |
+| P5-B3 | Collection ViewModels, factories & grouping | DONE (reopened/fixed) | 2026-12-20 |
 
 ---
 
@@ -80,7 +80,7 @@ Promote P5-B3 (`Collection ViewModels, factories & grouping`); its view models m
 
 ## P5-B3 — Collection ViewModels, factories & grouping
 
-- **Status:** DONE (2026-12-19) · **Plan:** ../plan/phase-05-coordinators-collections.md#p5-b3---collection-viewmodels-factories--grouping
+- **Status:** DONE (reopened & fixed 2026-12-20) · **Plan:** ../plan/phase-05-coordinators-collections.md#p5-b3---collection-viewmodels-factories--grouping
 
 ### What is being done
 Port canonical `MediaViewModel` entity (no clone), thin container wrappers (`QueueItemViewModel`,
@@ -101,9 +101,15 @@ Canonical entities, containers, factories and testable page view models are port
 `QueueMediaFactory`; `helpers::grouping` gained `KeyedGroup`/`sync_keyed_groups`. The 11 upstream suites are
 ported as 10 integration test files (92 tests) plus the 10k-entity shared-identity bound. Deferred to P7 as UI-bound
 with no upstream tests: `NotificationViewModel`, `VolumeViewModel`, `PlaybackSessionViewModel`.
-Gate: workspace **1223 passed / 0 failed / 3 ignored**; fmt, clippy (`-D warnings`), docs (`-D warnings`),
-`scripts/check-deps.sh`, `cargo deny check` and `./scripts/ci.sh` all clean. Durable detail:
-`context/architecture.md` "P5-B3 view models", `context/batch-log.md#p5-b3`.
+**Reopened 2026-12-20** because `QueueService` bypassed `MediaSourceFactory`, leaving M3U/M3U8 playlists
+unexpanded and dropping entry metadata. Fixed by routing file/URI resolution through `QueueMediaFactory`
+(`get_or_create_file`/`get_or_create_uri`), expanding entries through `create_expanded` (fresh handles with title
+and both durations; canonical library identity preserved), and propagating source errors without a silent
+`FileMediaSource` fallback. Real-factory coverage: `tests/queue_service_playlist.rs` and restored playlist-card
+scenario in `tests/media_collection_view_model.rs`. Gate after fix: workspace **1237 passed / 0 failed / 3 ignored**;
+fmt, clippy (`-D warnings`), docs (`-D warnings`), `scripts/check-deps.sh`, `cargo deny check` and
+`./scripts/ci.sh` all clean. Durable detail: `context/architecture.md` "P5-B3 view models" and
+`context/batch-log.md#p5-b3-fix--queueservice-playlist-resolution-2026-12-20`.
 
 ### What should be done next
 Phase 5 is complete. Promote P6-B1 (design tokens, typography, icons & theme); see `handoff/CURRENT.md`. Stop here

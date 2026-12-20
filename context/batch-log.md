@@ -771,5 +771,28 @@ shared `tests/support` double module. Tasks T5.3.1–T5.3.4 complete.
 - **P6-B1:** design tokens, typography, icons & theme (next batch; stop here per the phase end note).
 - **P7:** wire the playback bindings at startup, expose the page commands to the Fluent UI, and port the deferred
   player/notification view models with their pages.
-- Optional later: route `QueueService::media_for_file` through the source factory so playlist files inside folders
-  expand like upstream.
+Reopened and fixed **2026-12-20**: `QueueService::media_for_file` bypassed `MediaSourceFactory`/`MediaViewModelFactory`, so playlist files did not expand and expanded entries lost metadata (see next section).
+
+### P5-B3 fix — QueueService playlist resolution (2026-12-20)
+
+Reopened P5-B3 because `QueueService::media_for_file` bypassed `MediaSourceFactory`/`MediaViewModelFactory`, so
+M3U/M3U8 playlists reached through files, folders, file URIs, collection resolution or neighbor lists never expanded,
+expanded entries lost playlist title/durations, and malformed URIs silently fell back to `FileMediaSource`.
+
+- **What changed:** `QueueMediaFactory` gained `create_expanded`, `get_or_create_file` and `get_or_create_uri`.
+  `MediaViewModelFactory` implements the lookups against the canonical library snapshot (file URIs normalize to
+  local paths; remote URIs match original strings) and `create_expanded` always returns a fresh handle with the
+  entry's title and both durations so library entities are not mutated. `QueueService::parse_file`/`parse_uri`
+  return `Result<_, MediaSourceError>` and route through the factory; `append_storage_file` propagates errors, with
+  `try_parse_queue`, `try_resolve_collection_queue`, `create_single_file_queue` and neighbor parsing mapping failure
+  to `None` (no silent file fallback). `QueueCoordinator::items_for_expanded` uses `create_expanded`.
+- **Tests:** new `crates/screenbox-core/tests/queue_service_playlist.rs` covers ordinary folder files, folder
+  M3U/M3U8 expansion with ordering/titles/both durations, empty playlist fallback, direct file/collection
+  resolution, `file:` URI playlists, remote URI single-item semantics, invalid/empty/missing locations,
+  `expand_playlists=false` neighbors, and canonical identity vs fresh expanded entries via the real
+  `MediaViewModelFactory`/`DefaultMediaSourceFactory`. Restored a real-factory playlist-based
+  `MediaCollectionViewModel` scenario (entries + collection origin + active-toggle) and added
+  `get_or_create_uri` factory tests.
+- **Evidence (2026-12-20):** workspace **1237 passed / 0 failed / 3 ignored**; `cargo fmt --all -- --check`,
+  `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc
+  --workspace --no-deps`, `scripts/check-deps.sh`, `cargo deny check` and `./scripts/ci.sh` all clean (offline).

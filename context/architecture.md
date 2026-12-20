@@ -1101,9 +1101,13 @@ the `RecentItem` seam. `helpers::grouping` provides `ObservableGroup`, `KeyedGro
 **Linux deviations.** Sources are path-based (`FileMediaSource` has no WinRT `StorageFile` cache); the core has
 no async runtime, so upstream `async` methods are synchronous state machines with explicit resume hooks
 (`resume_thumbnail`) driven by `TimerQueue`/`TestClock` in tests; the core does not decode images, so a
-thumbnail is a handle carrying the encoded bytes and dimensions. `QueueService.media_for_file` creates a
-`FileMediaSource` directly, so a playlist file reached through a folder is not expanded (upstream routes it
-through the media factory's source factory).
+thumbnail is a handle carrying the encoded bytes and dimensions. `QueueService` resolves files and URIs through
+`QueueMediaFactory` (`MediaViewModelFactory` → `MediaSourceFactory`), never building a `FileMediaSource` itself:
+`get_or_create_file`/`get_or_create_uri` perform canonical library lookup (file URIs normalize to local paths) and
+route `.m3u`/`.m3u8` (case-insensitive) to `M3uPlaylistMediaSource`; expanded entries are fresh handles stamped
+with title and both durations by `create_expanded` (no library mutation). Direct file/URI resolution and
+`try_create_queue` propagate `MediaSourceError`; collection resolution and neighboring-folder parsing map errors to
+`None` without a silent file-source fallback. `QueueCoordinator` likewise expands via `create_expanded`.
 
 **Deferred to P7 (UI-bound, no upstream unit tests).** `NotificationViewModel` (notification flyout state and
 auto-dismiss timer), `VolumeViewModel` and `PlaybackSessionViewModel` (player/settings-bound page state). Their

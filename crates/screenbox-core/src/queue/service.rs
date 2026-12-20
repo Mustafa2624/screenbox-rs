@@ -22,7 +22,7 @@ use crate::enums::MediaPlaybackAutoRepeatMode;
 use crate::helpers::CancellationToken;
 use crate::helpers::files::is_supported_playlist;
 use crate::media_source::{
-    ExpandedMediaItem, FileMediaSource, MediaSource, UriMediaSource, is_non_file_uri, path,
+    ExpandedMediaItem, FileMediaSource, MediaSource, MediaSourceError, is_non_file_uri, path,
 };
 use crate::models::{
     MediaFile, NeighboringFilesQuery, QueueOrigin, QueueSession, ShuffleBackup, StorageItem,
@@ -34,13 +34,34 @@ use crate::view_models::QueueItemViewModel;
 /// The queue cap upstream enforces while walking folders (`MaxQueueSize`).
 pub const MAX_QUEUE_SIZE: usize = 10_000;
 
-/// Creates media handles for the queue (`MediaViewModelFactory`).
+/// Creates and resolves media handles for the queue (`MediaViewModelFactory`).
 ///
-/// The only operation the queue needs is "wrap this source in a handle"; the real factory caches by location, which
-/// is why the queue never assumes two calls return the same handle.
+/// The queue never constructs media sources itself: file and URI entry points resolve through the factory's
+/// `MediaSourceFactory` and library lookup (`GetOrCreate`), while playlist expansion wraps each entry through
+/// `Create(ExpandedMediaItem)`. Implementations must not substitute a plain file source when resolution fails.
 pub trait QueueMediaFactory<M: QueueMedia> {
-    /// Wraps `source` in a media handle (`Create`).
+    /// Wraps `source` in a fresh media handle (`Create(IMediaSource)`).
     fn create(&self, source: Arc<dyn MediaSource>) -> Arc<M>;
+
+    /// Creates a handle for an expanded playlist entry (`Create(ExpandedMediaItem)`).
+    ///
+    /// The entry's title and duration override the source's defaults; the handle is always fresh rather than a
+    /// library lookup, mirroring upstream.
+    fn create_expanded(&self, item: &ExpandedMediaItem) -> Arc<M>;
+
+    /// Returns the canonical handle for a file (`GetOrCreate(StorageFile)`).
+    ///
+    /// # Errors
+    ///
+    /// Returns the source factory's error when the file's path cannot be made into a source.
+    fn get_or_create_file(&self, file: &MediaFile) -> Result<Arc<M>, MediaSourceError>;
+
+    /// Returns the canonical handle for a URI (`GetOrCreate(Uri)`).
+    ///
+    /// # Errors
+    ///
+    /// Returns the source factory's error when the URI cannot be made into a source.
+    fn get_or_create_uri(&self, uri: &str) -> Result<Arc<M>, MediaSourceError>;
 }
 
 /// The one setting the queue reads (`GeneralSettingsContext.ShowRecent`).
@@ -217,7 +238,7 @@ impl<M: QueueMedia> QueueService<M> {
     /// Folders are walked breadth-first through a pending-batch queue, playlists expand in place, and the walk stops
     /// at [`MAX_QUEUE_SIZE`]. `play_next` selects which file the session starts on (and forces its expansion);
     /// `expand_playlists == false` skips expandable files that are not the selected one, which is how neighboring
-    /// folders keep `.m3u` entries as one item.
+    /// folders keep `.m3u` entries as one item. A file resolution error abandons the parse and returns `None`.
     #[must_use]
     pub fn try_parse_queue(
         &self,
@@ -245,8 +266,15 @@ impl<M: QueueMedia> QueueService<M> {
                 match item {
                     StorageItem::File(file) if file.is_supported() => {
                         let is_play_next = play_next.is_some_and(|target| target == file);
-                        let target =
-                            self.append_storage_file(file, &mut queue, is_play_next, expand_playlists);
+                        let target = match self.append_storage_file(
+                            file,
+                            &mut queue,
+                            is_play_next,
+                            expand_playlists,
+                        ) {
+                            Ok(target) => target,
+                            Err(_) => return None,
+                        };
                         if next.is_none() {
                             next = target;
                         }
@@ -299,24 +327,30 @@ impl<M: QueueMedia> QueueService<M> {
     }
 
     /// Creates a session from a file, expanding it when it is a playlist (`ParseQueueAsync(StorageFile)`).
-    #[must_use]
-    pub fn parse_file(&self, file: &MediaFile) -> QueueSession<QueueItemViewModel<M>> {
-        let media = self.media_for_file(file);
-        self.parse_media(&media)
+    ///
+    /// # Errors
+    ///
+    /// Returns the source factory's error when the file cannot be resolved into a media source.
+    pub fn parse_file(
+        &self,
+        file: &MediaFile,
+    ) -> Result<QueueSession<QueueItemViewModel<M>>, MediaSourceError> {
+        let media = self.factory.get_or_create_file(file)?;
+        Ok(self.parse_media(&media))
     }
 
     /// Creates a session from a URI (`ParseQueueAsync(Uri)`).
     ///
-    /// An unparseable URI yields a single-item session over a file source, mirroring upstream's fallback where
-    /// `MediaSourceFactory` decides.
-    #[must_use]
-    pub fn parse_uri(&self, uri: &str) -> QueueSession<QueueItemViewModel<M>> {
-        let source: Arc<dyn MediaSource> = match UriMediaSource::new(uri) {
-            Ok(source) => Arc::new(source),
-            Err(_) => Arc::new(FileMediaSource::new(uri)),
-        };
-        let media = self.factory.create(source);
-        self.parse_media(&media)
+    /// File URIs resolve to their local path, so a `file:` URI naming a playlist expands like the playlist file
+    /// itself. Empty and non-absolute URIs return the source factory's error instead of falling back to a file
+    /// source.
+    ///
+    /// # Errors
+    ///
+    /// Returns the source factory's error when `uri` is empty, malformed or not absolute.
+    pub fn parse_uri(&self, uri: &str) -> Result<QueueSession<QueueItemViewModel<M>>, MediaSourceError> {
+        let media = self.factory.get_or_create_uri(uri)?;
+        Ok(self.parse_media(&media))
     }
 
     /// Resolves a saved folder or playlist origin into a live session (`TryResolveCollectionQueueAsync`).
@@ -340,10 +374,10 @@ impl<M: QueueMedia> QueueService<M> {
                 .try_get_file_from_token(token)
                 .or_else(|| self.files.try_get_file_from_path(source_path));
             if let Some(file) = file {
-                return Some(self.parse_file(&file));
+                return self.parse_file(&file).ok();
             }
             if is_non_file_uri(source_path) {
-                return Some(self.parse_uri(source_path));
+                return self.parse_uri(source_path).ok();
             }
             return None;
         }
@@ -557,7 +591,7 @@ impl<M: QueueMedia> QueueService<M> {
         mut neighboring: Option<Arc<dyn NeighboringFilesQuery>>,
         cancellation_token: &CancellationToken,
     ) -> Option<QueueSession<QueueItemViewModel<M>>> {
-        let mut session = self.parse_file(file);
+        let mut session = self.parse_file(file).ok()?;
         let current_origin = session.current_item().and_then(|slot| slot.origin()).cloned();
         if session.items().len() == 1 && current_origin.is_none() {
             if neighboring.is_none() {
@@ -581,42 +615,38 @@ impl<M: QueueMedia> QueueService<M> {
         queue: &mut Vec<Arc<QueueItemViewModel<M>>>,
         is_play_next: bool,
         expand_playlists: bool,
-    ) -> Option<Arc<QueueItemViewModel<M>>> {
-        let media = self.media_for_file(file);
+    ) -> Result<Option<Arc<QueueItemViewModel<M>>>, MediaSourceError> {
+        let media = self.factory.get_or_create_file(file)?;
         let Some(expandable) = media.source().as_expandable() else {
             queue.push(Arc::new(QueueItemViewModel::new(media, None)));
-            return is_play_next.then(|| Arc::clone(queue.last().expect("just pushed")));
+            return Ok(is_play_next.then(|| Arc::clone(queue.last().expect("just pushed"))));
         };
 
         if !expand_playlists && !is_play_next {
-            return None;
+            return Ok(None);
         }
 
         let expanded = expandable.expand(&CancellationToken::new()).unwrap_or_default();
         if expanded.is_empty() {
             let slot = Arc::new(QueueItemViewModel::new(media, None));
             queue.push(Arc::clone(&slot));
-            return is_play_next.then_some(slot);
+            return Ok(is_play_next.then_some(slot));
         }
 
         let slots = self.slots_for_expanded(&expanded);
         let first = slots.first().cloned();
         queue.extend(slots);
-        is_play_next.then_some(first).flatten()
+        Ok(is_play_next.then_some(first).flatten())
     }
 
     fn slots_for_expanded(&self, items: &[ExpandedMediaItem]) -> Vec<Arc<QueueItemViewModel<M>>> {
         items
             .iter()
             .map(|item| {
-                let media = self.factory.create(Arc::clone(&item.source));
+                let media = self.factory.create_expanded(item);
                 Arc::new(QueueItemViewModel::new(media, None))
             })
             .collect()
-    }
-
-    fn media_for_file(&self, file: &MediaFile) -> Arc<M> {
-        self.factory.create(Arc::new(FileMediaSource::new(file.path())))
     }
 
     fn track_in_recent_if_enabled(&self, item: &StorageItem) -> Option<String> {
@@ -731,7 +761,7 @@ impl<M: QueueMedia> crate::playback_control::NeighboringQueueParser<QueueItemVie
     for QueueService<M>
 {
     fn parse_queue(&self, file: &MediaFile) -> Option<QueueSession<QueueItemViewModel<M>>> {
-        let session = self.parse_file(file);
+        let session = self.parse_file(file).ok()?;
         if session.current_item().is_some() {
             Some(session)
         } else {

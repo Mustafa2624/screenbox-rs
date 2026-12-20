@@ -4,7 +4,7 @@ mod support;
 
 use std::sync::Arc;
 
-use screenbox_core::media_source::{MediaSource, UriMediaSource};
+use screenbox_core::media_source::{FileMediaSource, MediaSource, MediaSourceError, UriMediaSource};
 use screenbox_core::models::MediaInfo;
 use screenbox_core::models::library::{MusicLibrary, VideosLibrary};
 use screenbox_core::view_models::{AlbumViewModel, ArtistViewModel, MediaViewModel};
@@ -137,6 +137,57 @@ fn create_expanded_stamps_the_title_and_both_durations() {
         media.media_info().video_properties.duration,
         screenbox_core::time::TimeSpan::from_secs(90)
     );
+}
+
+#[test]
+fn get_or_create_uri_matches_library_entries_by_their_normalized_location() {
+    let remote = create_media("https://example.com/Music/Track01.mp3");
+    let factory = snapshot_factory(music_with(Arc::clone(&remote)), VideosLibrary::empty());
+
+    let resolved = factory
+        .get_or_create_uri("https://example.com/music/track01.mp3")
+        .expect("remote hit");
+    assert!(Arc::ptr_eq(&resolved, &remote));
+
+    let source: Arc<dyn MediaSource> = Arc::new(FileMediaSource::new("/music/track01.mp3"));
+    let local = Arc::new(MediaViewModel::new(source));
+    let factory = snapshot_factory(music_with(Arc::clone(&local)), VideosLibrary::empty());
+
+    let resolved = factory
+        .get_or_create_uri("file:///music/track01.mp3")
+        .expect("file URI hit");
+    assert!(Arc::ptr_eq(&resolved, &local));
+}
+
+#[test]
+fn get_or_create_uri_creates_fresh_media_through_the_source_factory() {
+    let factory = snapshot_factory(empty_music(), VideosLibrary::empty());
+
+    let remote = factory
+        .get_or_create_uri("https://example.com/Music/New.mp3")
+        .expect("remote miss");
+    assert_eq!(remote.location(), "https://example.com/Music/New.mp3");
+    assert!(remote.source().as_uri().is_some());
+
+    let playlist = factory
+        .get_or_create_uri("file:///music/list.m3u8")
+        .expect("file URI miss");
+    assert_eq!(playlist.location(), "/music/list.m3u8");
+    assert!(playlist.source().as_expandable().is_some());
+}
+
+#[test]
+fn get_or_create_uri_rejects_empty_and_invalid_uris() {
+    let factory = snapshot_factory(empty_music(), VideosLibrary::empty());
+
+    assert!(matches!(
+        factory.get_or_create_uri(""),
+        Err(MediaSourceError::EmptyLocation)
+    ));
+    assert!(matches!(
+        factory.get_or_create_uri("not a uri"),
+        Err(MediaSourceError::InvalidUri(_))
+    ));
 }
 
 #[test]

@@ -1,14 +1,15 @@
 # CURRENT HANDOFF — Active Batch
 
-**Updated:** 2026-12-19
+**Updated:** 2026-12-20
 **Project:** Screenbox → Linux (Rust) port, workspace `/home/zain/Projects/screenbox-rs`
 **Reference source:** `/home/zain/Projects/screenbox` @ `e267e222` (GPL-3.0, read-only)
 **Knowledge graph:** `/home/zain/Projects/screenbox/graphify-out/`
 **Active batch:** **P6-B1 — Design tokens, typography, icons & theme**
 **Plan:** `plan/phase-06-ui-foundation.md#p6-b1---design-tokens-typography-icons--theme`
-**Previous work:** Phases 0–5 complete; P5-B3 was the last batch (committed at its end, see `git log` and
-`context/batch-log.md#p5-b3`). P4-B1 `9957e54`, P4-B2 `0f503b0`, P4-B3 `7e7c18d`, P4-B4 `0cb0119`,
-P4-B5 `ebce087`, P4-B6 `1015bb2`, P5-B1 `4208a28`, P5-B2 `8b1ed4d`.
+**Previous work:** Phases 0–5 complete; P5-B3 was the last batch, reopened and fixed on 2026-12-20 (see `git log`,
+`context/batch-log.md#p5-b3` and `#p5-b3-fix--queueservice-playlist-resolution-2026-12-20`). P4-B1 `9957e54`,
+P4-B2 `0f503b0`, P4-B3 `7e7c18d`, P4-B4 `0cb0119`, P4-B5 `ebce087`, P4-B6 `1015bb2`, P5-B1 `4208a28`,
+P5-B2 `8b1ed4d`.
 **Phase 6 is in progress (batch 1 of 4).**
 
 ---
@@ -96,10 +97,13 @@ Upstream sources (read-only reference, `e267e222`):
     loading finishes; `SelectedGenre` setters re-filter directly.
   - `MediaViewModelFactory` dedupes by normalized location against the live snapshot and implements
     `QueueMediaFactory`; grouping helpers `KeyedGroup`/`sync_keyed_groups` live in `helpers::grouping`.
-  - `QueueService::media_for_file` bypasses the source factory, so playlist files inside folders do not expand
-    (documented deviation; optional follow-up).
-  - Workspace at P5-B3: **1223 passed / 0 failed / 3 ignored**; fmt, clippy `-D warnings`, docs `-D warnings`,
-    `scripts/check-deps.sh`, `cargo deny check` and `./scripts/ci.sh` passed.
+  - `QueueService` resolves files and URIs through `QueueMediaFactory` → `MediaViewModelFactory` →
+    `MediaSourceFactory`: M3U/M3U8 files, file URIs and folder playlists expand, expanded entries keep title and
+    both durations via `create_expanded` (fresh handles, canonical library identity preserved), remote URIs stay
+    single `UriMediaSource`s, and source errors propagate instead of falling back to `FileMediaSource`. (P5-B3 was
+    reopened and fixed 2026-12-20; see `context/batch-log.md`.)
+  - Workspace after the P5-B3 fix: **1237 passed / 0 failed / 3 ignored**; fmt, clippy `-D warnings`, docs
+    `-D warnings`, `scripts/check-deps.sh`, `cargo deny check` and `./scripts/ci.sh` passed.
 - **Crate boundaries:** only `screenbox-app` depends on `screenbox-vlc`/`screenbox-ui`; only `screenbox-vlc`
   contains `unsafe` and `libloading`; run `scripts/check-deps.sh`.
 - `tests/fixtures/` and `tests/e2e/out/` are regenerated/ignored; tracked fixtures live under

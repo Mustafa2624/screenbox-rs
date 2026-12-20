@@ -156,7 +156,7 @@ library state", `context/batch-log.md#p5-b1`, numbers in `context/performance.md
 
 ---
 
-## P5-B3 — Collection ViewModels, factories & grouping — **DONE** (2026-12-19)
+## P5-B3 — Collection ViewModels, factories & grouping — **DONE** (2026-12-19; reopened & fixed 2026-12-20)
 
 - **Depends on:** P5-B1, P5-B2
 - **Source map:** `Screenbox.Core/ViewModels/*` (49 files, 8,761 lines; exclude UI-transient dialogs/pages that
@@ -220,6 +220,13 @@ library state", `context/batch-log.md#p5-b1`, numbers in `context/performance.md
 - All ported ViewModel/Factory tests green; container playback badge behavior verified (duplicate media in queue/
   playlist does not leak badges across wrappers); canonical identity/dedupe tests; memory bounded for 10k entity
   creation test; `check-deps` green.
+
+**2026-12-20 fix:** `QueueService` now resolves files/URIs through `QueueMediaFactory`/`MediaViewModelFactory` and
+`MediaSourceFactory` (no direct `FileMediaSource` construction), expands M3U/M3U8 files and file URIs, preserves
+playlist entry title/durations via `create_expanded`, keeps canonical library identity for lookups and fresh handles
+for expanded entries, and propagates source errors (no silent file fallback). Real-factory tests live in
+`crates/screenbox-core/tests/queue_service_playlist.rs`; the playlist-based `MediaCollectionViewModel` scenario was
+restored in `tests/media_collection_view_model.rs`.
 
 ### Handoff & context updates
 - `context/architecture.md`: canonical entity/container wrapper mapping, factory dedupe rules.
