@@ -796,3 +796,106 @@ expanded entries lost playlist title/durations, and malformed URIs silently fell
 - **Evidence (2026-12-20):** workspace **1237 passed / 0 failed / 3 ignored**; `cargo fmt --all -- --check`,
   `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc
   --workspace --no-deps`, `scripts/check-deps.sh`, `cargo deny check` and `./scripts/ci.sh` all clean (offline).
+
+## P6-B1 — Design tokens, typography, icons & theme
+
+- **Date:** 2026-12-20
+- **Status:** DONE
+- **Plan:** `plan/phase-06-ui-foundation.md#p6-b1---design-tokens-typography-icons--theme`
+- **Objective:** build the Fluent design foundation of `screenbox-ui`: tokens, type ramp, bundled fonts, the 117-icon
+  set, the light/dark/system theme engine with portal appearance, DPI primitives, and a visual gallery.
+
+### What was done
+
+1. **Tokens (`crates/screenbox-ui/src/tokens.rs`).** `Rgba` (straight alpha, `#RRGGBBAA` serde, WCAG
+   luminance/contrast helpers), `PaletteTokens` (light/dark/high-contrast, 23 fields each, `with_accent` derives the
+   accent family), `RadiusTokens`, `ElevationTokens`, `LayoutTokens` (27 fields), `FocusTokens`, `MotionTokens` +
+   `Easing` + `MotionPreferences`, `BreakpointTokens` with `MainPaneMode`/`PropertiesLayout` classifiers, and the
+   `DesignTokens`/`DESIGN_TOKENS` bundle.
+2. **Typography (`typography.rs`).** `TextRole`/`TextStyle`/`TYPE_RAMP` for the seven Fluent roles, `FontId`/`RichText`/
+   `TextFormat` helpers carrying the ramp line height, and `apply_text_styles` mapping egui's built-ins plus four named
+   styles onto the ramp.
+3. **Fonts (`fonts.rs`).** Four embedded faces: Inter variable at `wght` 400/500/600/700 as four named families
+   (`Inter Regular/Medium/SemiBold/Bold`, regular also prepended to egui's proportional family) and the three icon
+   fonts as separate families so PUA codepoints cannot collide; `install(ctx)` plus `OnceLock`-cached family lookups.
+4. **Icons (`icons.rs`).** `Icon` enum with 117 variants generated from the active upstream glyph extraction, each with
+   `font()`, `glyph()`, `upstream()` and `family()`; `Icon::ALL`/`COUNT`.
+5. **Theme (`theme.rs`).** `Theme` ↔ `ElementTheme` integer mapping, `ColorScheme`/`Contrast`/`SystemAppearance`,
+   `ThemeTokens::resolve` (Copy, allocation-free, high-contrast and accent aware, motion zeroed when reduced/disabled),
+   `read_portal_appearance()` over `zbus` (never panics; missing bus/key → defaults) and a `PortalAppearanceWatcher`
+   polling thread with a drained channel.
+6. **Scaling (`scale.rs`).** `Scale` (sanitising, DPI ↔ factor), logical/physical point/size/rect conversions,
+   `ScaleChange` and `ScaleTracker::observe`.
+7. **Gallery (`examples/tokens_gallery.rs`) and snapshot tool (`examples/tokens_json.rs`).** Swatches, type ramp and all
+   117 icons with theme/contrast/motion/page switching by key or button, `P6B1_GALLERY`/`P6B1_GALLERY_SCALE` markers,
+   and a JSON dump used to generate the doc snapshot.
+8. **Assets.** `assets/fonts/{ScreenboxFluentIcons,ScreenboxMDL2Assets,InterVariable,FluentSystemIcons-Regular}.ttf`
+   plus both open-font licences; provenance, licences and SHA-256s recorded in `THIRD_PARTY.md`.
+9. **Tests.** `tokens::tests` (serde, WCAG AA/AAA, accent, motion, easing, breakpoints), `typography::tests`,
+   `scale::tests`, `theme::tests` (mapping, portal parsing/fallbacks, resolution, high contrast, watcher),
+   `tests/icons_fonts.rs` (pure-Rust `cmap` parser over the embedded fonts: every glyph present, counts 55/1/61,
+   unique upstream codepoints, no needless fallback, distinct families), `tests/tokens_snapshot.rs` (doc JSON equals
+   `DESIGN_TOKENS`), and app-side `crates/screenbox-app/tests/p6_b1_theme.rs` bridging `General/Theme`.
+10. **Docs.** `context/ui-design.md` §1 rewritten with the token JSON snapshot, palette/radius/layout/motion tables,
+    the type ramp, the icon coverage table, portal keys, scaling/high-contrast parity and the exact verification
+    commands; `context/assets.md`, `THIRD_PARTY.md`, `handoff/*`, `BATCH_INDEX.md` updated.
+
+### Facts established
+
+- Upstream style sources are only 7 files under `Screenbox/Styles` (2,455 lines); `Screenbox.UI/Themes` holds just
+  `Generic.xaml`. The upstream app consumes WinUI resource dictionaries from the Windows App SDK and overrides a few
+  keys, so non-overridden values are the standard Fluent 2/WinUI 3 reference values for the same resource key.
+- Active glyph set is **117** codepoints (not 118): `E714` sits inside a commented-out `MenuFlyoutSubItem`
+  (`PlayerControls.xaml:258-263`); `E622`, `E623`, `EE95`, `F353`, `E8B9` are likewise inactive. `E7F4`/`E7F5` are
+  active via `RendererGlyphConverter.cs:13`.
+- Coverage: 55 glyphs in `ScreenboxFluentIcons` (52 shared with MDL2 plus `F003F`, `F00B8`, `F00BA`), 1 MDL2-only
+  (`F00AB`), 61 from Fluent System Icons (54 unique fallback codepoints because rewind/fast-forward/add/chevron-down/
+  speaker-2 are shared). Font cmaps: Fluent 59 codepoints, MDL2 53, Fluent System Icons 10,426.
+- Portal on this machine (Hyprland, 2026-12-20): `color-scheme = 1` (→ Dark under `System`), `contrast = 0`,
+  `accent-color` → `Requested setting not found`. `System` therefore resolves dark here, and the Fluent accent is used.
+- There is no freedesktop portal key for reduced motion; `MotionPreferences` is passed in by the shell and can be
+  overridden with `SCREENBOX_REDUCE_MOTION` / `SCREENBOX_DISABLE_ANIMATIONS`.
+- egui 0.38 font API: `FontDefinitions { font_data: BTreeMap<String, Arc<FontData>>, families: BTreeMap<FontFamily,
+  Vec<String>> }`, `FontData::from_static(..).tweak(FontTweak { coords: VariationCoords::new([(b"wght", 400.0)]),
+  .. })`, `FontFamily::Name(Arc<str>)`; `zbus` 5 blocking `Connection::call_method(..).body().deserialize::<OwnedValue>()`
+  with nested variants unwrapped by hand.
+- One icon font per egui family is mandatory: the three faces share PUA ranges, so a single family would silently draw
+  the wrong glyph.
+
+### Evidence
+
+- Goldens in `tests/golden/p6-b1/`: `light-100.png`, `dark-100.png`, `icons-light-100.png`, `icons-dark-100.png`,
+  `high-contrast-100.png` and the same five at `-200`, captured on headless Xwayland displays `:7` (1280x720,
+  `WINIT_X11_SCALE_FACTOR=1`) and `:8` (2560x1440, `WINIT_X11_SCALE_FACTOR=2`); the 200 % run logs `scale=2.000`.
+  Visual check: palette swatches show the documented hex values, all seven type roles render in Inter at the right
+  weights, all 117 icons render as glyphs (no `.notdef` boxes), light/dark/high-contrast are visually distinct.
+- Injected input on Xwayland: `1`/`2`/`h`/`i` and the on-screen theme/contrast/motion/page buttons each produced the
+  expected `P6B1_GALLERY` marker and screenshot. Native Wayland starts and logs the same markers but the headless
+  Weston has no screen-capture protocol (`grim` refuses), so native Wayland is verified from markers only.
+- Workspace: **1275 passed / 0 failed / 3 ignored**; `cargo fmt --all -- --check`,
+  `cargo clippy --offline --workspace --all-targets --all-features -- -D warnings`, `scripts/check-deps.sh`
+  (7 crates, 32 forbidden edges, 3 single-owner rules) all clean.
+
+### Decisions and deviations
+
+- `screenbox-ui` cannot depend on `screenbox-core`, so the theme controller is a pure UI type and the
+  `General/Theme` ↔ `Theme` bridge is tested app-side instead of inside the UI crate.
+- The UI face is Inter (OFL) rather than a Segoe UI Variable clone: closest open metric match; parity is documented
+  rather than pixel-identical, and line heights come from the ramp.
+- The 61 uncovered glyphs use Fluent System Icons semantics (`ic_fluent_*_24_regular`, nearest size when 24 is
+  absent), validated against both `icons.json` and the font's `cmap`.
+- High contrast is a dedicated fixed dark palette (opaque, white strokes/text, yellow accent/focus, cyan link) that
+  ignores the user accent and the light scheme; divergences from the Windows HC themes are documented in
+  `context/ui-design.md` §1.8.
+- Reduced motion is an explicit `MotionPreferences` input, not a portal read, because no portal key exists.
+
+### Follow-ups
+
+- **P6-B2:** consume `ThemeTokens` in the widget library (buttons, inputs, NavigationView, dialogs, collections) and
+  extend the gallery into the component gallery; keep `ThemeTokens::resolve` per-frame and allocation-free.
+- **P6-B3/B4:** the shell should feed `GeneralSettingsContext::theme()` and `PortalAppearanceWatcher` into `ThemeState`
+  once, then call `ThemeTokens::resolve` per frame; wire `ScaleTracker` to winit scale-factor events.
+- **P7-B9 (settings page):** expose the Light/Dark/System control writing `ElementTheme` through
+  `GeneralSettingsContext::set_theme`.
+- Consider a `cargo deny` entry for the four bundled font files (all MIT/OFL-1.1, already allowed for
+  `epaint_default_fonts`; the assets themselves are not crates).

@@ -7,9 +7,12 @@
 #![forbid(unsafe_code)]
 
 pub mod fonts;
+pub mod icons;
 pub mod input;
+pub mod scale;
 pub mod shell;
 pub mod theme;
 pub mod tokens;
+pub mod typography;
 pub mod video;
 pub mod widgets;

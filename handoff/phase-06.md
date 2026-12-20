@@ -4,7 +4,7 @@ Plan: `../plan/phase-06-ui-foundation.md` · Active handoff: `CURRENT.md`
 
 | Batch | Name | Status | Completed |
 |---|---|---|---|
-| P6-B1 | Design tokens, typography, icons & theme | PENDING | — |
+| P6-B1 | Design tokens, typography, icons & theme | DONE | 2026-12-20 |
 | P6-B2 | Fluent component library (egui/wgpu) | PENDING | — |
 | P6-B3 | Input system, accelerators & gestures | PENDING | — |
 | P6-B4 | Navigation shell, page stack & window modes | PENDING | — |
@@ -13,21 +13,24 @@ Plan: `../plan/phase-06-ui-foundation.md` · Active handoff: `CURRENT.md`
 
 ## P6-B1 — Design tokens, typography, icons & theme
 
-- **Status:** PENDING · **Plan:** ../plan/phase-06-ui-foundation.md#p6-b1---design-tokens-typography-icons--theme
+- **Status:** DONE 2026-12-20 · **Plan:** ../plan/phase-06-ui-foundation.md#p6-b1---design-tokens-typography-icons--theme
 
-### What is being done
-Extract upstream Fluent tokens (palette, radii, elevation, control sizes, focus, animation durations, breakpoints),
-type ramp and icon glyph set; bundle Fonts (`ScreenboxFluentIcons.ttf`, `ScreenboxMDL2Assets.ttf`, open UI font);
-implement live Light/Dark/System theme engine (portal color-scheme) and DPI primitives with token/icon gallery (no
-RTL work — English only).
+### What was done
+Fluent token set (`tokens.rs`: palette light/dark/high-contrast, radii, elevation, layout, focus, motion, breakpoints),
+type ramp + Inter families (`typography.rs`, `fonts.rs`), the 117-icon enum with a bundled-font cmap gate
+(`icons.rs`, `tests/icons_fonts.rs`), the light/dark/system theme engine with the freedesktop portal reader and
+watcher (`theme.rs`), DPI/logical-vs-physical primitives (`scale.rs`), the token gallery + JSON snapshot examples and
+goldens in `tests/golden/p6-b1/` (light/dark/high-contrast, 100 % and 200 %). Token snapshot lives in
+`context/ui-design.md` §1.1 and is diff-tested.
 
-### How it is being done
-Planned tasks T6.1.1–T6.1.5; token JSON dump + source line refs; icon glyph-existence test; gallery golden screenshots
-light/dark/100%/200%.
+### How it was done
+Tasks T6.1.1–T6.1.5 in one batch; `screenbox-ui` stayed free of internal workspace dependencies, so the
+`General/Theme` bridge is an app-side test (`crates/screenbox-app/tests/p6_b1_theme.rs`). Verification used the
+headless Xwayland harness (`scripts/headless_x.sh`, `screenshot_x11.py`, `input_inject.py`) with injected keys and
+clicks; native Wayland was verified from log markers only (no capture protocol, no XTEST).
 
-### What should be done next
-After P0-B2 (UI stack ADR): copy/license fonts, implement tokens/theme/icons, run glyph snapshot + theme switching tests
-and injected-input smoke on Wayland/X11, record token tables in `context/ui-design.md`, promote P6-B2.
+### What was done next
+P6-B2 consumes `ThemeTokens` in the widget library and extends the gallery into the component gallery.
 
 ---
 

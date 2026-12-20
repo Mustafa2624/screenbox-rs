@@ -224,6 +224,20 @@ Planned/required scenarios (created batch-by-batch): `shell_startup` (P7-B1), `h
 ## 6. Open items
 
 - [ ] P0-B2: UI spikes receive injected key/mouse via `scripts/input_inject.py` (record exact window-focus steps).
+
+### P6-B1 verification notes (2026-12-20)
+
+- **Xwayland focus without a WM:** on the headless displays `wmctrl -l` fails (no `_NET_CLIENT_LIST`), so
+  `input_inject.py focus-window "<title>"` falls back to `XRaiseWindow` + `XSetInputFocus`; that fallback works.
+  Keys injected without a prior click reach the focused window; on-screen buttons need a `click x y`.
+- **Park the pointer** with `input_inject.py move <root_w-6> <root_h-6>` before `screenshot_x11.py`, otherwise a
+  hover tooltip from the last click ends up in the golden.
+- **200 % scale** is obtained natively with `WINIT_X11_SCALE_FACTOR=2` on a 2560x1440 headless display
+  (`scripts/headless_x.sh start 8 2560x1440`); the app logs `P6B1_GALLERY_SCALE … dpi=192.0` and the window is
+  2560x1440 physical for the same 1280x720 logical layout.
+- **Native Wayland:** `WAYLAND_DISPLAY=screenbox-hl-wl WINIT_UNIX_BACKEND=wayland` starts and renders, but headless
+  Weston has no `wlr-screencopy`/XDG capture protocol (`grim` refuses) and there is no `wtype`/`ydotool`, so
+  pixel goldens and injected input stay Xwayland-only. Wayland runs are verified from stdout markers.
 - [ ] P0-B4: create remaining harness scripts + app hooks contract; prove end-to-end probe; document fixture inventory.
 - [ ] P2-B2: `files` pickers under XDG portal/rfd test notes.
 - [ ] P8: MPRIS test tool (`gdbus`/`busctl`/`playerctl` availability to verify), D-Bus private bus harness.

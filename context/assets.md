@@ -7,12 +7,16 @@ the consuming batch copies it and updates `THIRD_PARTY.md` in the same commit.
 
 Sizes are on-disk sizes at the audited commit.
 
-## 1. Icon fonts (needed by P6-B1)
+## 1. Icon fonts (copied by P6-B1)
 
 | File | Size | Upstream path | Terms | Port plan |
 |---|---|---|---|---|
-| `ScreenboxFluentIcons.ttf` | 16,060 B | `Screenbox/Assets/Fonts/` | Generated icon font; Fluent System Icons are MIT (Microsoft) | Embed via `egui` font data; glyph codepoints become `Icon` enum constants |
-| `ScreenboxMDL2Assets.ttf` | 11,156 B | `Screenbox/Assets/Fonts/` | Generated subset of Segoe MDL2 Assets glyphs; MIT (Windows UI Library) | Embed as a second icon face for the glyphs Fluent Icons lacks |
+| `ScreenboxFluentIcons.ttf` | 16,060 B | `Screenbox/Assets/Fonts/` | Generated icon font; Fluent System Icons are MIT (Microsoft) | **Copied** to `assets/fonts/`; embedded via `egui` font data; covers 55 of the 117 `Icon` variants |
+| `ScreenboxMDL2Assets.ttf` | 11,156 B | `Screenbox/Assets/Fonts/` | Generated subset of Segoe MDL2 Assets glyphs; MIT (Windows UI Library) | **Copied** to `assets/fonts/`; second icon face for the one glyph Fluent Icons lacks (`F00AB`) |
+
+P6-B1 also copies two open fonts that are **not** from the upstream repo (licences and hashes in `THIRD_PARTY.md`):
+`InterVariable.ttf` (SIL OFL 1.1, the UI face) and `FluentSystemIcons-Regular.ttf` (MIT, Microsoft; fallback for the
+61 upstream codepoints the two Screenbox fonts do not cover).
 
 The `.ufo` sources (`assets/fonts/*.ufo`, 130 files, 324 KB) are the FontForge generation inputs and are **not**
 copied: only the compiled `.ttf` outputs are needed at runtime. `assets/fonts/README.md` documents the regeneration
@@ -108,7 +112,7 @@ Store and has no Linux equivalent. The `.desktop` `Comment=` comes from `Manifes
 
 | Batch | Copies | From |
 |---|---|---|
-| P6-B1 | `ScreenboxFluentIcons.ttf`, `ScreenboxMDL2Assets.ttf` | `Screenbox/Assets/Fonts/` |
+| P6-B1 (done) | `ScreenboxFluentIcons.ttf`, `ScreenboxMDL2Assets.ttf` → `assets/fonts/` (+ `InterVariable.ttf`, `FluentSystemIcons-Regular.ttf` from their upstream releases) | `Screenbox/Assets/Fonts/`, Inter and Fluent System Icons releases |
 | P6-B2 | `AnimatedPlayingVisualSource.json` (or a procedural reimplementation) | `assets/animations/` |
 | P7-B13 | `shaders/tunnel.frag` (as a porting reference, not a copy) | `Screenbox/Assets/Visualizers/Music Tunnel/` |
 | P8-B2 | `Square44x44Logo.targetsize-*` PNGs → hicolor tree; `DefaultAudioVisual.png` | `Screenbox/Assets/`, `Screenbox/Assets/Icons/` |

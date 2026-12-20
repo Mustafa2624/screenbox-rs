@@ -14,6 +14,30 @@ Everything in this file is copied or derived from the upstream Screenbox reposit
 The `.ufo` sources under `assets/fonts/` are the generation inputs and are **not** copied into this port; only the
 compiled `.ttf` outputs are needed at runtime.
 
+### Fonts bundled in `assets/fonts/` (P6-B1)
+
+| File | Origin | Licence | Notes |
+|---|---|---|---|
+| `ScreenboxFluentIcons.ttf` | `Screenbox/Assets/Fonts/` (upstream `e267e222`) | MIT — Fluent System Icons © Microsoft Corporation; the upstream generated font is © Screenbox Project Authors | Copied verbatim (16,060 B). Glyphs for the 55 icons covered by the upstream custom font. |
+| `ScreenboxMDL2Assets.ttf` | `Screenbox/Assets/Fonts/` (upstream `e267e222`) | MIT — MDL2 glyphs from the Windows UI Library (© Microsoft Corporation); generated font © Screenbox Project Authors | Copied verbatim (11,156 B). Glyphs for the single MDL2-only icon (`F00AB`). |
+| `InterVariable.ttf` | Inter 4.x variable release, `https://github.com/rsms/inter` (obtained from the local `/tmp/opencode/fonts` cache) | SIL Open Font License 1.1 — Copyright (c) 2016 The Inter Project Authors | Bundled UI face; full licence text alongside as `Inter-LICENSE.txt`. |
+| `FluentSystemIcons-Regular.ttf` | Fluent System Icons, `https://github.com/microsoft/fluentui-system-icons` (local cache `/tmp/opencode/fsi`) | MIT — Copyright (c) 2020 Microsoft Corporation | Fallback icon face for the 61 codepoints the upstream fonts do not cover; licence text alongside as `FluentSystemIcons-LICENSE.txt`. |
+
+All four files are embedded at compile time by `crates/screenbox-ui/src/fonts.rs` (`include_bytes!`) and are not
+modified. SHA-256 of the copied files:
+
+| File | SHA-256 |
+|---|---|
+| `ScreenboxFluentIcons.ttf` | `97cfd485ec5ebc195fd91fb667acfcb33f413a045f67d1b913427636d6aefad8` |
+| `ScreenboxMDL2Assets.ttf` | `6abb8054d8456d77675a70e98046a85bad980c90992107b8ead0aea6df3abd28` |
+| `InterVariable.ttf` | `4989b125924991b90d05b2d16e0e388c48f7d5bb8b30539bbf9c755278d0ccaf` |
+| `FluentSystemIcons-Regular.ttf` | `8a8a6a93c3a41540ff88dfea6e070791f4513a0e26a72753cf55b5275fd7e1da` |
+
+The two icon fonts are also MIT-licensed upstream; the port embeds them only to reproduce the upstream glyph
+mapping. `ScreenboxFluentIcons.ttf` and `ScreenboxMDL2Assets.ttf` are distributed under the GPL-3.0 project's
+MIT-compatible icon-font terms described in the table above; the upstream repository's font README states the
+generated fonts are built from MIT-licensed Fluent System Icons and Windows UI Library glyphs.
+
 ## Fonts bundled by the UI toolkit
 
 `eframe` is built with `default_fonts` (mandatory — without it egui has no glyph atlas and every character renders as

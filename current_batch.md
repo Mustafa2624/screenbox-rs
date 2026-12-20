@@ -1,4 +1,4 @@
-# current_batch.md — batch scratchpad
+# Current batch scratchpad
 
 ## i. Total Information
 
