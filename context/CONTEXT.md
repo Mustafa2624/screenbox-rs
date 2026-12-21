@@ -21,7 +21,7 @@ line references, measured numbers, pitfalls). Update it in the same change that 
 | `architecture.md` | Upstream architecture rules, target crate graph, dependency rule, threading model, ADR-R1…R7 (provisional → final in P0-B2), service/startup map |
 | `playback.md` | Playback contracts, libvlc loading/runtime facts, event/unit mappings, queue/coordinator behavior, output bridge, audio/cast/network protocols |
 | `persistence.md` | SQLite schema (exact tables/columns), cache-vs-durable rules, recovery/migration, settings key table, playlist/recent/progress semantics, thumbnail cache |
-| `ui-design.md` | Upstream pages/controls inventory, Fluent tokens/typography/icons (as extracted in P6-B1), route table, accelerator table, gesture mapping, player modes |
+| `ui-design.md` | Upstream pages/controls inventory, Fluent tokens/typography/icons (P6-B1), control → widget map and widget accessibility/keyboard contracts (P6-B2, §1.10), route table, accelerator table, gesture mapping, player modes |
 | `localization.md` | Scope: **English only**. `.resw` key counts (506), generated `screenbox-i18n` API, placeholder/plural/variant rules, manifest extraction (47 associations/59 extensions), `FilesHelpers` cross-check, extension recipe for a new language |
 | `assets.md` | Upstream asset/licence inventory (fonts, icons, artwork, visualizer), copy plan per batch |
 | `testing-and-input.md` | Environment tool inventory, input injection (XTEST), screenshots, fixtures, E2E scenario catalog, test suite inventory/commands |
@@ -70,15 +70,18 @@ line references, measured numbers, pitfalls). Update it in the same change that 
 - ADR-0005: ViewModel purity/DI; injectable I/O and split source-metadata vs playback-metadata services.
 
 ### Workspace status
-- Workspace `/home/zain/Projects/screenbox-rs` contains plan + handoff + context + two seed scripts only.
-- **Active batch P0-B2** (architecture decisions & spikes). No Rust crates exist yet.
-- Seed scripts: `scripts/input_inject.py` (ctypes X11/XTest injector), `scripts/screenshot.sh` (`grim` Wayland /
-  ImageMagick `import` X11). Fixtures/bench/E2E runner come in P0-B4.
+- Workspace `/home/zain/Projects/screenbox-rs`: 7 crates (`screenbox-{core,db,media,vlc,i18n,ui,app}`), phases 0–5
+  complete, phase 6 in progress.
+- **Active batch P6-B3** (input system, accelerators & gestures). P6-B2 (Fluent component library) complete 2026-12-20.
+- Harnesses: `scripts/headless_x.sh` + `screenshot_x11.py` + `input_inject.py` (headless Xwayland visual/input),
+  `scripts/widgets_bench.py` + `scripts/alloc_probe.c` (frame rate, virtualization, allocation attribution).
 
 ### Open questions / to verify in the batch that owns them
 - Exact UI stack final choice (P0-B2 spike).
 - libvlc 3.x API symbols available in bundled VLC 4 dev `libvlc.so.12` (P0-B2 load spike, full mapping P4-B1).
 - Exact message inventory count/table (P1-B2); exact enum storage encodings and relaunch-required settings (P3-B3).
-- Threading/relink details of `RecentMediaCoordinator` (P5-B2), exact high-DPI/IME behavior (P6-B2).
+- Threading/relink details of `RecentMediaCoordinator` (P5-B2). High-DPI/IME behaviour is covered by P6-B1
+  (`scale.rs`) and P6-B2 (IME-safe `TextBox`, `tests/widgets.rs`); native-Wayland IME with a real input method is
+  still unverified (no capture/XTEST there).
 - Some plan task references list candidate upstream files from the deep audit; always confirm exact file names/lines
   with `graphify`/grep before implementing.

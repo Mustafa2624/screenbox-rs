@@ -15,6 +15,9 @@ Harness helpers for the Screenbox Linux/Rust port. All scripts are dependency-li
 | `bench.py` | planned P0-B4 | Sample RSS/PSS/CPU/threads from `/proc`, JSON timeline, budget checks |
 | `ci.sh`, `check-deps.sh` | planned P0-B3 | Workspace quality gate + forbidden dependency-edge check |
 | `mpris_drive.sh` | planned P8-B1 | Drive/query MPRIS via `gdbus`/`busctl`/`playerctl` fallback |
+| `capture_widget_goldens.sh` | P6-B2 | Capture the 7 component-gallery pages x light/dark x 100 %/200 % (= 28 PNGs) into `tests/golden/p6-b2/` on headless Xwayland `:7`/`:8`, logging the `P6B2_GALLERY` markers |
+| `widgets_bench.py` | P6-B2 | Run the widget bench per page: best-of-3 fps (no probe), per-page allocation attribution against the `empty` baseline under `alloc_probe.so`, and the 100-vs-10,000-row scaling gate. Use `--no-build` after a release build |
+| `alloc_probe.c` | P6-B2 | LD_PRELOAD counting probe (clock check every 64 allocs + 250 ms sampler); built to `scripts/alloc_probe.so` by `widgets_bench.py`. Kept outside the crates so `#![forbid(unsafe_code)]` and `check-deps.sh` stay clean |
 
 ## Quick use
 

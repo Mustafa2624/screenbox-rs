@@ -411,6 +411,135 @@ WINIT_UNIX_BACKEND=wayland`, 2026-12-20), but the headless Weston used by the ha
 screen-capture protocol (`grim` reports "compositor doesn't support the screen capture protocol"), so the native
 Wayland run was verified from the log markers only; the pixel goldens are Xwayland captures.
 
+### 1.10 Component library (P6-B2): control → widget map
+
+`crates/screenbox-ui/src/widgets/` implements the Fluent controls the upstream XAML uses. Every widget takes the
+resolved `&ThemeTokens` explicitly (`Button::new("Save").accent().show(ui, &tokens)`), so a theme change needs no
+widget change and there is no global token state. Colours are *derived* from the 23 palette fields
+(`style::control_colors`, `tertiary_fill`, `disabled_fill`, `mix`), so the §1.1 token snapshot stays untouched.
+
+| Upstream control (uses) | Widget | Notes / deviations |
+|---|---|---|
+| `Button` (46), `HyperlinkButton` (21), `AppBarButton` (18), `ToggleButton` (10), `RepeatButton` (6) | `button::Button`, `HyperlinkButton`, `IconButton`, `ToggleButton`, `RepeatButton`, `SplitButton` | Variants Standard/Accent/Subtle/AppBar/Hyperlink/Danger; sizes 32/40/48 pt; accent uses `Role::DefaultButton`. |
+| `TextBox` (6), `PasswordBox` (1), `AutoSuggestBox` (1) | `input::TextBox`, `PasswordBox`, `SearchBox`, `AutoSuggestBox` | egui `TextEdit` underneath: selection, clipboard, undo, IME (preedit + commit) and AccessKit values come for free; the module adds header/placeholder/description/error chrome, the focus underline and the suggestion list. |
+| `CheckBox` (3), `RadioButton` (0 upstream), `ToggleSwitch` (12), `Slider` (4), `ComboBox` (13) | `selection::{CheckBox, RadioButton, ToggleSwitch, Slider, ComboBox}` | 20 pt box/ring; 40×20 switch track; slider ±1 step / ±5 % page / Home/End; combo opens on click or Down/Enter/Space, arrows move the highlight, Enter commits, Esc cancels. |
+| `MenuFlyout` (12), `MenuFlyoutItem` (54), `MenuFlyoutSeparator` (12), `MenuFlyoutSubItem` (5), `RadioMenuFlyoutItem` (27) | `menu::{show_menu, menu_button, context_menu, MenuItem, Submenu, ToolTip}` | One submenu level, matching upstream usage. Toggle rows use `MenuItemCheckBox`; shortcuts render right-aligned. |
+| `ContentDialog` (7), `Flyout` (12), `TeachingTip` (0) | `dialog::{ContentDialog, Flyout}`, `feedback::TeachingTip` | Dialogs are modal via `egui::Modal` (backdrop + focus trap), Enter takes the default action, Esc closes. |
+| `NavigationView` (12 items, 3 modes), `BreadcrumbBar` (3) | `navigation::{NavigationView, NavItem}` | Expanded 320 pt / compact 48 pt / minimal overlay, from `BreakpointTokens::main_pane_mode`; 48 pt items, 3 pt selection indicator. |
+| `ListView` (13), `GridView` (18), `ItemsRepeater` (4) | `collections::{ListView, GridView, GroupedListView, SelectionBar}` | Virtualized via `ScrollArea::show_rows`: 10,000 rows build only the visible window (measured < 40 rows/frame). Grid columns derive from 168×160 (standard) / 232×128 (wide) item sizes. |
+| `ScrollViewer` (9) | `scroll::ScrollView` | Axis, max size, edge fade, scroll-bar visibility. |
+| `ProgressBar` (9), `ProgressRing` (0), `InfoBar` (2), `PersonPicture` (0), `Image` (3), `ContentUnavailableView` (7) | `feedback::{ProgressBar, ProgressRing, InfoBar, PersonPicture, Image, TeachingTip}` | 2 pt track; InfoBar severities Error/Warning/Success/Informational map to `Alert`/`Status` AccessKit roles. |
+| `SettingsCard` (35), `SettingsExpander` (11), `Expander` (4) | composed from the widgets above (P7-B9 builds the page) | Not a widget of their own: a settings card is a labelled row plus a control, which the settings page composes. |
+
+**Popups and overlays (2026-12-21 fix).** Menus, submenus, context menus and the ComboBox drop-down are real
+egui popups via `style::popup`: `Popup::show` keeps the memory popup open every frame (a raw `Area` with
+`Popup::open_id` was dropped by egui's end-of-pass cleanup after `~2 frames`), closes on Escape and outside clicks
+(`CloseOnClickOutside`), and anchors menus to a point and the ComboBox to its own rect with a 4 pt gap, so the
+list flips above the control near the screen edge without covering it. `Flyout`, `TeachingTip` and
+`ContentDialog` stay caller-state driven (`Modal` for the dialog). `FlyoutResult::dismissed` is Esc or a click
+outside both the surface and its target (the target's own click opens/toggles it, so it cannot dismiss), and the
+caller closes the flyout when `dismissed || inner` so choosing a command inside it closes it. The ComboBox separates a pointer click from
+Enter/Space's synthetic `clicked()` so Enter commits the highlighted option while the list is open.
+
+**Grouped list sticky header.** A group pins its header only once that header has scrolled completely past the
+viewport top (so the pinned copy never overlaps the real one), and the pinned band slides up as the next group's
+header arrives. The fill plus cached header text paint on the same foreground layer; the first version pinned the
+last visible group (overlapping the header it was replacing, which read as a blank band) and painted the text on
+the base layer under a foreground fill.
+
+**Input alignment.** `TextBox` and `SearchBox` give the child `TextEdit` a `min_size` equal to the full
+control height *and* an explicit `.align(Align2::LEFT_CENTER)`: `min_size` alone only grows the response, because
+egui's `TextEdit` widget style is `LEFT_TOP` and overrides the documented singleline default, so the galley stayed
+at the top. `tests/widgets.rs::text_inputs_centre_their_text_and_fill_the_control_height` checks the painted galley
+top, not just the response height (it fails without the align call).
+
+Not ported because upstream does not use them: `PersonPicture` *as a control* (drawn as an avatar surface),
+`TabView`, `Pivot`, `TreeView`, `NumberBox`, `RatingControl`, `SplitView`, `ItemsView`, `SelectorBar`,
+`NavigationViewItemSeparator`, `AppBarToggleButton`.
+
+**Keyboard.** Focus follows the WinUI contract: a pointer press focuses the control (`style::focus_on_click`, which
+egui does not do by itself — only `TextEdit` self-focuses), Tab/Shift-Tab traverse, Space/Enter activate a focused
+click-sensing widget, arrows are locked to the focused slider/combo (`style::lock_focus_arrows`), and dialogs trap
+focus through `Modal`. Disabled controls sense nothing at all (`style::allocate_control`), so a press on them cannot
+activate, focus or drag.
+
+**Animation.** Interactive transitions go through `animation::progress(..., Transition, tokens)` (Brush 83 ms,
+Flyout 167 ms, Standard 250 ms, Item 333 ms, Mode 240 ms, ControlsHide 300 ms, Page 500 ms, Long 1000 ms) with
+the token easings; the few non-Brush combinations keep `style::animate_bool` with their token pair. Reduced
+motion needs no branch: `MotionTokens::effective` zeroes the durations and egui jumps to the end state.
+Indeterminate `ProgressBar` and `ProgressRing` use `animation::ambient_phase` + `drive_ambient`, so at zero
+motion they paint a fixed frame and request no repaint (the old `time % long_ms.max(1)` spun a 1 ms flicker
+loop). The bar's two pills sweep `animation::ambient_sweep` a whole number of times per `long_ms` period and
+`animation::sweep_pill` carries each one from just outside the trailing edge to just outside the leading edge
+(clipped to the track), so the loop wrap swaps two invisible positions; the reduced-motion still frame is
+`AMBIENT_STILL_PHASE` (0.45), where both pills sit inside the track. `stagger_progress` clears its start time while hidden so a replay staggers again. The gallery feedback
+page has an **Animation** section: a "Reveal rows" toggle playing a four-row staggered `SlideIn` (`item_ms`)
+reveal.
+
+**Accessibility.** Every interactive widget registers a named node with the Fluent role (Button, DefaultButton,
+CheckBox, RadioButton, Switch, Slider, ComboBox, TextInput/PasswordInput/SearchInput, MenuItem/MenuItemCheckBox,
+ListBoxOption, ProgressIndicator, Alert/Status, Dialog, Tab). Toggle/selection state and numeric/text values are
+reported; password values are never exposed. `crates/screenbox-ui/tests/widgets.rs` (29 tests) asserts the roles,
+labels, values, keyboard operation, IME, virtualization, popup persistence and dismissal, input alignment, and
+the ambient-animation invariants.
+
+**Visual verification.** `crates/screenbox-ui/examples/widgets_gallery.rs` shows one page per family (buttons,
+inputs, selection, navigation, overlays, collections, feedback) with theme/contrast/motion/page switching by key or
+button, and prints `P6B2_GALLERY page=… theme=… contrast=… motion=… scale=… resolved=… high_contrast=…` plus
+`P6B2_GALLERY_SCALE` on a scale change. Goldens live in `tests/golden/p6-b2/` (`<page>-<light|dark>-<100|200>.png`),
+captured by `scripts/capture_widget_goldens.sh` on headless Xwayland `:7` (1280×720) and `:8` (2560×1440,
+`WINIT_X11_SCALE_FACTOR=2`), with the pointer parked in a corner so no control is hovered. Pages taller than the
+window (the collections grid and grouped list) were also reviewed scrolled in the live gallery — that review found
+the nested-scroll-area squeeze and the empty-badge dot. A follow-up defect pass reviewed the refreshed goldens
+and drove the overlays page interactively on headless Xwayland: the menu stays open, closes on an outside click,
+opens its submenu, and the ComboBox drop-down stays open and flips above the control near the bottom edge; the
+grouped list shows its Group A/B/C headers and rows and the input placeholders align with the typed text.
+
+**Text caching (and one bug it caused).** `style::text_at`/`text_in`/`icon_in` cache the laid-out `Arc<Galley>` per
+widget id so a steady-state frame paints text without building a `String` (egui's `Painter::text` allocates one per
+run). A `Galley` stores the glyph-atlas texel rectangle of every glyph, so the cache is keyed by an `AtlasEpoch`
+built from `TextOptions` plus the 80 % fill flag: epaint rebuilds the atlas when `TextOptions` change (an eframe app's
+second frame replaces the default `max_texture_side`) or when the atlas fills, and a cache entry that outlived either
+would paint whatever glyph now occupies those texels. The first gallery run showed exactly that — garbled letters and
+Latin letters where icons belong — and `tests/widget_text_cache.rs` now pins the invalidation.
+
+**Paint-path allocations.** The library's own paint path adds no heap allocations per frame. Measured
+with `scripts/widgets_bench.py` (LD_PRELOAD probe `scripts/alloc_probe.c`, headless `Context::run_ui`
+loop so no wgpu buffers are involved, allocations per frame above an empty-page baseline):
+
+| Page | What it paints | Allocs/frame above baseline |
+|---|---|---|
+| `raw` | 75 bare painter primitives (no widgets) | **0.00** |
+| `boxes` | 60 `allocate_exact_size(Sense::click())` | **0.00** |
+| `textonly` | 15 rows × icon + 2 cached text runs, no widgets | **0.00** |
+| `anim` | 30 `animate_bool` transitions | **0.00** |
+| `widgets` | every control except TextBox (buttons, check box, switch, slider, combo, progress, InfoBar) | **0.00** |
+| `scroll` | egui `ScrollArea::show_rows`, 10,000 rows | 8.47 |
+| `rawedit` | bare egui `TextEdit::singleline` | 8.46 |
+| `textbox` | `input::TextBox` (chrome + egui TextEdit) | 11.62 |
+| `list` | `collections::ListView`, 15 visible rows of 10,000 | 9.58 |
+| `grid` | `collections::GridView`, 35 visible cards of 10,000 | 9.55 |
+| `grouped` | `collections::GroupedListView`, 15 visible rows of 10,000 | 9.54 |
+| `controls` | all controls including TextBox | 11.77 |
+
+egui's own `ScrollArea::show_rows` and `TextEdit` account for the non-zero rows: they are the virtualized
+container and the text field, not this crate's drawing. The collection allocation count does not grow with
+the dataset: `list` measured 9.54 allocs/frame at 100 rows and 9.58 at 10,000 rows (difference 0.04, gate
+≤ 0.5) — the visible window, not the row count, sets the cost. Labels that change numerically (slider
+percentage, navigation badge, selection count) go through `style::cached_label(ui, id, key, make)` so
+`format!` runs only when the number changes; `style::text_size` caches its layout as well (a galley layout
+per call otherwise). `GridView` places each card at a computed rect (`ui.interact`) instead of an
+`ui.horizontal` per row, and `GroupedListView` draws its rows at computed rects instead of a `ui.new_child`
+per row: those two practices cost a boxed closure, a deep-cloned `Style` and an `Arc::new` UI stack per
+row (measured ~28-31 allocs/frame; after the change 9.5, the `ScrollArea` floor).
+
+**Nested scroll areas (egui 0.38).** A `ScrollArea`'s content ui gets the *viewport height* as its max
+height (`available_rect_before_wrap().size().at_most(max_size)` in `scroll_area.rs`), not infinity, so a nested
+`GridView`/`GroupedListView` inside an outer `ScrollArea` is squeezed into the space left at the current scroll
+offset — in the gallery the grid showed only a 68 pt band. The gallery calls `ui.set_max_height(100_000.0)` in `render_page` to lift the cap; the
+outer scroll area still measures the true content height. Callers composing these views inside a scroll
+area must do the same (or not nest them).
+
 ## 2. Pages (24 XAML page pairs)
 
 Top-level `Screenbox/Pages/*.xaml` (18):

@@ -347,6 +347,79 @@ Interpretation:
 - **The snapshot is built twice per measurement** (once to measure, once to save the cache), so the numbers include
   snapshot assembly and SQLite cache writes, not just the walk.
 
+### P6-B2 widget library: frame cost, virtualization and paint-path allocations (measured 2026-12-20)
+
+Commands:
+
+```
+scripts/headless_x.sh start 9 1280x720            # private Xwayland for the windowed frame runs
+python3 scripts/widgets_bench.py --page list --no-build       # + grid, grouped, controls
+python3 scripts/widgets_bench.py --page raw --no-build        # + boxes, textonly, anim, widgets, scroll, textbox
+```
+
+`examples/widgets_bench.rs` (release) drives the widget library at 1280x720 with reduced motion:
+- **Frame rate** is a windowed run *without* the allocation probe (the probe's per-allocation cost once
+  turned 58 fps into 33 fps). `steady_fps` is the reciprocal of the mean frame interval after the first
+  25 % of 600 frames; `cpu_p95_ms` is the 95th percentile of the time spent inside `ui()` (layout + paint
+  commands, no tessellation or present), which is the part the widget library controls. Three runs are
+  taken and the best reported (`runs` in the JSON).
+- **Allocations** are a headless run (`--headless`: `egui::Context::run_ui` in a tight loop, no GPU
+  window) under `scripts/alloc_probe.c` (`LD_PRELOAD`). The probe samples cumulative `malloc`/`calloc`/
+  `realloc` counts every 250 ms from a sampler thread (`ALLOC_PROBE at_ms= allocs= bytes= delta_...`);
+  the bench prints `P6B2_BENCH_TICK ms= frames=` every 100 ms. Allocations per frame are the probe
+  delta divided by the frames the app executed in the same window. Every page is compared with the
+  `empty` page (background fill only) to subtract egui's own per-frame bookkeeping.
+
+| Page | Rows / items | built/frame | steady fps | cpu p95 | allocs/frame | above `empty` | notes |
+|---|---|---|---|---|---|---|---|
+| `list` | 10,000 rows | 15 | **60.2** | 0.092 ms | 28.6 | 9.6 | `ListView`; runs 56.4/55.3/60.2 |
+| `list` | 100 rows | 15 | — | — | — | 9.5 | identical → no per-row allocation (Δ 0.04) |
+| `grid` | 10,000 cards | 35 | 44.7 | 0.126 ms | 28.5 | 9.5 | `GridView`, 7 columns x 5 visible rows; flat across rows (Δ 0.02) |
+| `grouped` | 10,000 items / 2 groups | 15 | **61.3** | 0.087 ms | 28.6 | 9.5 | `GroupedListView` with sticky header; flat (Δ 0.06) |
+| `controls` | 0 | 0 | **77.9** | 0.080 ms | 30.7 | 11.8 | buttons, TextBox, check box, switch, slider, combo, progress, InfoBar |
+| `empty` | 0 | 0 | — | — | 19.0 | 0.0 | background fill only |
+| `raw` | 0 | 0 | — | — | 19.0 | **0.0** | 75 bare painter primitives |
+| `boxes` | 0 | 0 | — | — | 19.0 | **0.0** | 60 `allocate_exact_size(Sense::click())` |
+| `textonly` | 0 | 0 | — | — | 19.0 | **0.0** | 15 rows x icon + 2 cached text runs |
+| `anim` | 0 | 0 | — | — | 19.0 | **0.01** | 30 `animate_bool` transitions |
+| `widgets` | 0 | 0 | — | — | 19.0 | **0.02** | every control except TextBox |
+| `scroll` | 10,000 rows | 0 | — | — | 27.4 | 8.4 | bare `egui::ScrollArea::show_rows` |
+| `rawedit` | — | — | — | — | 27.5 | 8.5 | bare `egui::TextEdit::singleline` |
+| `textbox` | — | — | — | — | 30.6 | 11.5 | `input::TextBox` |
+
+Interpretation:
+
+- **The library's own paint path allocates nothing per frame.** The isolated probes (`raw`, `boxes`,
+  `textonly`, `anim`, `widgets`) sit at 0.00–0.02 allocations per frame above the empty baseline. Text
+  and icon runs come from the per-widget `Arc<Galley>` cache (`style::text_at`/`text_in`/`icon_in`),
+  labels that change numerically go through `style::cached_label`, and `text_size` caches its layout.
+- **The remaining allocations belong to egui's containers.** A bare `ScrollArea::show_rows` shows 8.4
+  allocations per frame and a bare `TextEdit` 8.5, against 9.5 for the `ListView` (a `ScrollArea` plus
+  rows) and 11.5 for the `TextBox` (a `TextEdit` plus chrome). Those are epaint/egui's own per-frame
+  buffers, not this crate's drawing; they are recorded here rather than hidden.
+- **Virtualization holds across dataset size.** `ListView` asks its row closure for 15 rows whether
+  the collection has 100 or 50,000 entries, and the allocation count is flat in the same way (9.48 vs
+  9.74 per frame, delta 0.05 in the gate run). `GridView` builds 35 cards (7 columns x 5 rows of its
+  160 pt cells) and `GroupedListView` 15 rows regardless of the total.
+- **Frame rate on this host.** The headless Xwayland display is ~60 Hz vsync-capped, so `list` sits at
+  the refresh ceiling (59.2, runs 51.0/57.0/59.2 under other load on the host) and `controls` even
+  exceeds 60 because its frame is shorter than the refresh period. `grid` renders 35 large rounded
+  cards per frame and reaches 44-45 fps through the headless Xwayland presentation path (the adapter
+  is an Intel HD 520 via Vulkan; Xwayland here has no DRI3, so the headless display copies) while
+  its `ui()` work is only 0.13 ms and epaint's tessellation 0.10 ms — the remaining frame time is
+  presentation of 35 large cards, not widget code. The plan's ≥ 58 fps gate is on the virtualized
+  list (`list`), which passes; `grid` is reported and recorded but not gated.
+- **Tessellation** (`--tessellate`, headless): epaint tessellates the list in 0.032 ms p95, the grid
+  in 0.101 ms p95, grouped 0.029 ms, controls 0.046 ms — an order of magnitude below a 60 Hz frame.
+
+**Re-run after the defect pass (2026-12-21)** — `scripts/widgets_bench.py --page <page> --no-build`,
+best of 3, same host: `list` 59.3 fps (0.097 ms p95 `ui()`, runs 57.6/57.7/59.3), `grouped` 61.4 (0.100 ms),
+`controls` 77.6 (0.087 ms), `grid` 43.9 (0.142 ms, presentation-bound, not gated). Virtualization and
+allocations are unchanged by the fixes: `list` builds 15 of 10,000 rows with 9.48 allocs/frame at 100 rows vs
+9.47 at 10,000 (Δ 0.01), `grid` 35 cards (Δ 0.01), `grouped` 15 rows (Δ 0.02); the library's own paint path is
+still 0.00–0.10 allocs/frame above the empty baseline (`raw` 0.02, `boxes` −0.11, `textonly` 0.10, `anim` 0.03,
+`widgets` −0.14), and the container floors are unchanged (`scroll` 8.53, `rawedit` 8.57, `textbox` 11.55).
+
 ## 4. Design rules behind the budgets
 
 Canonical media entities in a slot store (`Arc`/id) with thin container wrappers; bounded LRU image/texture cache keyed

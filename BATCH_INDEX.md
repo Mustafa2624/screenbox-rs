@@ -35,7 +35,7 @@ Context (important facts from each batch) → `context/batch-log.md` + domain fi
 | P5-B2 | RecentMediaCoordinator | P5 | P3-B4, P4-B6 | `screenbox-core::recent` | DONE |
 | P5-B3 | Collection ViewModels, factories & grouping | P5 | P5-B1, P5-B2 | `screenbox-core::view_models` | DONE |
 | P6-B1 | Design tokens, typography, icons & theme | P6 | P0-B2 | `screenbox-ui::{tokens,theme,fonts,icons,typography,scale}` | DONE |
-| P6-B2 | egui/wgpu Fluent component library | P6 | P6-B1 | `screenbox-ui::widgets`, gallery demo | ACTIVE |
+| P6-B2 | egui/wgpu Fluent component library | P6 | P6-B1 | `screenbox-ui::widgets`, gallery demo | DONE |
 | P6-B3 | Input system, accelerators & gestures | P6 | P6-B2, P2-B5 | `screenbox-ui::input` | PENDING |
 | P6-B4 | Navigation shell, page stack & window modes | P6 | P6-B2/B3 | `screenbox-ui::shell`, `screenbox-app::window` | PENDING |
 | P7-B1 | Startup wiring, shell & notifications | P7 | P5-B1/B2, P6-B4, P3-B3 | `screenbox-app::{main,shell,notifications}` | PENDING |
@@ -62,5 +62,5 @@ Context (important facts from each batch) → `context/batch-log.md` + domain fi
 | P10-B1 | Release builds, packaging & distribution | P10 | P9 | release binaries, flatpak/AppImage/AUR/deb | PENDING |
 | P10-B2 | Documentation, migration notes & closeout | P10 | P10-B1 | final docs, parity sign-off | PENDING |
 
-**Currently active:** P6-B2 (P6-B1 complete 2026-12-20; Phase 5 complete 2026-12-19).
-**Next after that:** P6-B3.
+**Currently active:** P6-B3 (P6-B2 complete 2026-12-20; P6-B1 complete 2026-12-20; Phase 5 complete 2026-12-19).
+**Next after that:** P6-B4.

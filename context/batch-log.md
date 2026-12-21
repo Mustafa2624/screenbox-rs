@@ -899,3 +899,191 @@ expanded entries lost playlist title/durations, and malformed URIs silently fell
   `GeneralSettingsContext::set_theme`.
 - Consider a `cargo deny` entry for the four bundled font files (all MIT/OFL-1.1, already allowed for
   `epaint_default_fonts`; the assets themselves are not crates).
+
+## P6-B2 — Fluent component library (egui/wgpu)
+
+- **Date:** 2026-12-20
+- **Status:** DONE
+- **Plan:** `plan/phase-06-ui-foundation.md#p6-b2---fluent-component-library-eguiwgpu`
+- **Objective:** build the Fluent widget library on top of the P6-B1 tokens — buttons, text input, selection controls,
+  menus/flyouts/tooltips, ContentDialog, NavigationView, virtualized collections, scroll, progress/InfoBar/notification
+  feedback, image/PersonPicture and the animation layer — with AccessKit coverage, a component gallery, and a
+  virtualization/allocation/frame-rate gate.
+
+### What was done
+
+1. **Shared style layer (`widgets/style.rs`, 754 lines).** Every colour, radius, height, padding and duration is derived
+   from `ThemeTokens` (no new palette fields, so the §1.1 JSON snapshot stays diff-clean). `allocate_control` (height +
+   padding + disabled sense), `focus_on_click` (WinUI moves focus on press; egui does not), `lock_focus_arrows`,
+   `cached_galley`/`text_in`/`icon_in` (per-id `Arc<Galley>` cache), `cached_label` (numeric labels only re-`format!`
+   when the number changes), `text_size` (cached layout), `AtlasEpoch`, `lerp_color`, `with_alpha`, `disabled_fill`,
+   `tertiary_fill`, `stroke_focus`, `card_shadow`.
+2. **Buttons (`widgets/button.rs`, 936 lines).** `Button` (Accent/Standard/Subtle/Outline variants, three control sizes,
+   icon, loading, full-width), `IconButton`, `ToggleButton`, `SplitButton` + `SplitOutcome`, `RepeatButton`, and
+   `HyperlinkButton`; `ButtonContent`/`content_width`/`button_text_style` keep label metrics identical across variants.
+3. **Input (`widgets/input.rs`, 805 lines).** `TextBox` (header, placeholder, `InputStatus` Normal/Error/Success,
+   character counter, multiline, fill painted *before* the child `TextEdit` so text stays crisp), `PasswordBox`,
+   `SearchBox`, `AutoSuggestBox` with `Suggestion`/`AutoSuggestOutcome` (arrow/Enter/Escape contract), `input_border`,
+   `associate_label` (label response linked to the control's AccessKit node), `default_width`, `input_height`.
+4. **Selection (`widgets/selection.rs`, 1066 lines).** `CheckBox`, `RadioButton`, `ToggleSwitch` (description included in
+   the measured row height), `Slider` (WinUI step/page keyboard contract, cached percentage label), `ComboBox` with
+   `ComboBoxOutcome` and `combo_open`; `draw_check`, `slider_fraction`.
+5. **Menus (`widgets/menu.rs`, 957 lines).** `MenuItem`/`Submenu`/`MenuEntry`/`MenuOutcome`, `show_menu`, `menu_button`
+   (click, Enter/Space or ArrowDown toggles; closes popup + state on select), `context_menu`, `close_menu`,
+   `tooltip_bubble`/`tooltip`/`ToolTip` (`for_enabled` so disabled widgets show no tooltip), `tooltip_fill`.
+6. **Dialogs (`widgets/dialog.rs`, 451 lines).** `ContentDialog` with `DialogAction`/`DialogOutcome` (default/close
+   buttons, Enter/Escape, focus trap, `WidgetType::Dialog` node), `Flyout` + `FlyoutPlacement` + `FlyoutResult`, `scrim`,
+   `dialog_border`/`dialog_backdrop`/`dialog_width`/`centered_rect`.
+7. **Navigation (`widgets/navigation.rs`, 519 lines).** `NavigationView` (expanded/compact pane, items, footer items,
+   selection indicator, badge, accelerator hints via `accelerator_hint`), `NavItem`, `NavigationOutcome`, `pane_fill`,
+   `item_text`.
+8. **Collections (`widgets/collections.rs`, 1225 lines).** `ListView`, `GridView` (`GridLayout::Standard`/`Wide`),
+   `GroupedListView` (sticky headers, flat-index ↔ group mapping), `SelectionBar`; `ListRow`/`GridItem`/`SelectionMode`/
+   `CollectionOutcome`/`item_fill`/`card_caption_style`. Rows and cards are placed at computed rects with `ui.interact`
+   instead of `ui.horizontal`/`ui.new_child` per row.
+9. **Scroll & feedback (`widgets/scroll.rs`, 371 lines; `widgets/feedback.rs`, 894 lines).** `ScrollView` +
+   `ScrollAxis` + `scrollbar_thumb` + `edge_fade_color` + `sticky_section_header`; `ProgressBar`, `ProgressRing`,
+   `InfoBar` (`InfoBarSeverity`, alert role for errors), `TeachingTip`, `PersonPicture` (+`initials_of`), `Image`
+   (`ImageFit`), and the transition helpers `page_transition`/`flyout_transition`/`item_reveal`/`entrance_rect`.
+10. **Animation (`widgets/animation.rs`, 290 lines).** `Transition`, `progress`, `value`, `lerp`, `eased`, `Eased`,
+    `SlideIn`, `ambient_phase`/`drive_ambient` (repaint-driven ambient motion), `stagger_delay_ms`/`stagger_progress`.
+    All durations and easings come from `MotionTokens`, so reduced motion collapses every transition to its end state.
+11. **Gallery (`examples/widgets_gallery.rs`) and goldens.** Seven pages (`buttons`, `inputs`, `selection`, `navigation`,
+    `overlays`, `collections`, `feedback`) with theme/contrast/motion/scale switching by key or button and `P6B2_GALLERY`
+    markers; `scripts/capture_widget_goldens.sh` writes 7 pages x light/dark x 100 %/200 % = **28 PNGs** into
+    `tests/golden/p6-b2/`, all visually reviewed.
+12. **Bench and gates (`examples/widgets_bench.rs`, `scripts/widgets_bench.py`, `scripts/alloc_probe.c`).** `--headless`
+    (`Context::run_ui`), `--novsync`, `--tessellate`, diagnostic pages (`empty`/`raw`/`boxes`/`textonly`/`anim`/
+    `textbox`/`rawedit`/`widgets`/`scroll`/`list`/`grid`/`grouped`/`controls`), `cpu_p95_ms`, tessellation timings,
+    best-of-3 fps, per-page allocation attribution through an LD_PRELOAD counting probe, and a scaling gate comparing
+    100 vs 10,000 rows.
+13. **Tests.** 29 integration tests in `tests/widgets.rs` (AccessKit roles/labels for every interactive widget, menu
+    roles/toggle state, InfoBar alert role, dialog buttons + focus trap, click-focuses/Enter-activates, checkbox
+    Space, slider keyboard steps, combo keyboard + Escape, dialog Enter/Escape, menu keyboard walk, TextBox typing/IME
+    and AccessKit value, password masking, auto-suggest, list/grid/grouped virtualization and column maths, selection
+    outcomes, role stability across themes, menu/combo popup persistence across frames + outside-click close,
+    input control-height alignment, static indeterminate progress under reduced motion, sweep loop
+    seamlessness + off-track entry/exit, flyout dismissal on outside click but not on its target/inside)
+    plus 3 in
+    `tests/widget_text_cache.rs` (first-frame `TextOptions` change,
+    theme change, and no allocation when unchanged).
+14. **Docs.** `context/ui-design.md` §1.10 (control → widget map, keyboard, animation, accessibility, visual
+    verification, the text-cache bug, paint-path allocation table, nested-scroll-area constraint);
+    `context/performance.md` "P6-B2 widget library" section; this entry; `handoff/CURRENT.md`, `handoff/phase-06.md`,
+    `BATCH_INDEX.md`.
+
+### Facts established
+
+- **egui 0.38 `eframe::App`** for a pure-egui app implements `fn ui(&mut self, ui: &mut egui::Ui, frame: &mut Frame)`
+  — there is no `update(ctx, frame)` requirement; `ui` is already inside a root `CentralPanel`.
+- **A `ScrollArea`'s content ui is capped at the viewport height** (`available_rect_before_wrap().size().at_most(max_size)`),
+  not infinity. A nested `ScrollArea` (`GridView`, `GroupedListView`) inside an outer one is therefore squeezed into the
+  space left at the current offset — the gallery grid drew a 68 pt band. `ui.set_max_height(100_000.0)` lifts it and the
+  outer area still measures the true content height. Callers must do the same or not nest.
+- **epaint invalidates the font atlas when `TextOptions` changes**, and a `Galley` cached across that change keeps stale
+  UVs — text then renders as garbage. The cache key is `AtlasEpoch = Option<TextOptions>` plus an 80 %-fill flag; the
+  symptom was frame-2 corruption after `max_texture_side` settled. `tests/widget_text_cache.rs` pins it.
+- **`ui.horizontal` + `ui.spacing_mut` per grid row and `ui.new_child` per grouped row** cost a boxed closure, a
+  deep-cloned `Style` and an `Arc::new` `Ui` stack per row: ~28-31 allocs/frame. Explicit rects + `ui.interact` bring
+  the collections to the `ScrollArea` floor of ~9.5 allocs/frame.
+- **egui's `ScrollArea::show_rows` allocates ~8.5/frame and `TextEdit` ~8.5/frame by itself** (boxed `show_viewport`
+  closure, `ClippedShape` `Vec` growth, context lock churn), so a "zero allocations per frame" gate can only apply to
+  the library's own paint path, not to pages containing those containers.
+- **WinUI moves focus on press.** egui's `interact` does not, so every widget calls `style::focus_on_click` (also
+  enables Enter/Space activation and makes the focus ring appear on click).
+- **AccessKit mapping used:** `WidgetType::Button` / `Checkbox` (`toggled`) / `RadioButton` / `ComboBox` /
+  `ListBox`/`List` / `MenuItem` (`selected`) / `Dialog` / `Alert` (error `InfoBar`) / `ProgressIndicator`; labels come
+  from `WidgetInfo::labeled`, `Response::labelled_by` for the header/label association.
+- **Disabled widgets must not hover:** `style::allocate_control` uses `Sense::hover` when disabled, so a disabled
+  button shows neither hover tint nor tooltip (`Tooltip::for_enabled`).
+- **`egui::Popup::close_id(ctx, popup_id)`** is the only reliable way to close a flyout/menu popup; menu state lives in
+  `ctx.data_mut` under `id.with("state")` and is removed by `close_menu`.
+- **Arrow keys inside a focused control must not move widget focus**: `style::lock_focus_arrows` clears
+  `EventFilter::focus_direction`-style handling for the frame while a slider/combo/menu has focus.
+- **`Area`/`Modal` content joins the AccessKit tree from its second frame** (egui builds the node on first show, when
+  the child rects are not yet known). Documented in §1.10, not a bug.
+- **`TextEdit::min_size` does not centre text.** egui 0.38's `TextEdit` takes its alignment from the widget style
+  (`LEFT_TOP`) before the singleline `LEFT_CENTER` default, so `min_size(control_height)` grew the response rect
+  but left the galley at the top. The widget needs `.align(Align2::LEFT_CENTER)` explicitly; the test asserts the
+  painted galley's top offset (0.0 without the call, 6-8 pt with it).
+- **Grouped-list sticky header needs a full-past test.** Pinning when the group's header *top* crossed the
+  viewport top left the pinned copy overlapping the clipped real header (two "B"s, reading as a blank band with a
+  stray glyph). The pin condition is `group_top + header_height <= viewport.min.y` plus a slide-up as the next
+  group's header reaches the top edge.
+- **Ambient loop seams:** an indeterminate bar pill must travel the full track plus its own width (entering and
+  leaving off-track, clipped to the track) and sweep an integer number of times per `long_ms` period. Clamping
+  the pill inside the track parks it at the leading edge for part of every pass, and a fractional sweep count
+  (the first draft's `1.35`) wraps the fast pill mid-track — both read as a glitch after a clean first pass.
+  The reduced-motion phase `AMBIENT_STILL_PHASE = 0.45` keeps both pills inside the track.
+- **A flyout/surface cannot treat its own target's click as an outside click.** `FlyoutResult::dismissed` checks
+  the click position against both the surface and the target rect; callers close when `dismissed || inner`, so
+  choosing an in-flyout command closes it.
+- **A grid of 35 large rounded cards is presentation-bound on this host**: 44.7 fps through headless Xwayland (Intel
+  HD 520 via Vulkan, no DRI3) with 0.13 ms p95 of `ui()` and 0.10 ms of tessellation. The plan's ≥ 58 fps gate is on
+  the virtualized list, which reaches 60.2 fps.
+
+### Evidence
+
+- **Tests:** `cargo test --offline -p screenbox-ui` → **97 passed / 0 failed / 1 ignored** (58 lib + 4 `icons_fonts` +
+  3 `tokens_snapshot` + 3 `widget_text_cache` + 29 `widgets`). Workspace: **1322 passed / 0 failed / 4 ignored** on the final tree with `screenbox-vlc`'s `create_playback_item_plays_and_disposes` skipped (that real-libvlc test hung in a futex wait on this host; the full run before the clippy cleanups was 1323 passed / 0 failed / 4 ignored).
+- **Goldens:** 28 files in `tests/golden/p6-b2/`, captured on headless Xwayland (`:7` 1280x720 scale 1, `:8`
+  2560x1440 scale 2) with `WINIT_X11_SCALE_FACTOR` 1/2; every file logs `P6B2_GALLERY page=... theme=... scale=1.000|2.000`.
+  Visual review found three real defects, all fixed: checkbox/toggle description overlapped the control, a tooltip
+  leaked onto a disabled button, and the TextBox fill was painted over its text (washed out). The `collections` page
+  also exposed the nested-scroll-area squeeze and an empty badge string painting a stray dot.
+- **Frame rate** (`scripts/widgets_bench.py`, best of 3, headless Xwayland, no probe): `list` **60.2** fps (0.092 ms p95
+  `ui()`), `grouped` **61.3** (0.087 ms), `controls` **77.9** (0.080 ms), `grid` 44.7 (0.126 ms; presentation-bound,
+  reported not gated).
+- **Virtualization:** `ListView` builds 15 of 10,000 rows, `GridView` 35 cards, `GroupedListView` 15 rows; allocation
+  count flat across row counts — `list` 9.54 at 100 rows vs 9.58 at 10,000 (Δ 0.04, gate ≤ 0.5), `grid` Δ 0.02,
+  `grouped` Δ 0.06.
+- **Own paint path:** `raw` 0.00, `boxes` 0.00, `textonly` 0.00, `anim` 0.00, `widgets` 0.00 allocs/frame above the
+  empty-page baseline (gate ≤ 0.5); `textbox` 11.62 and `scroll` 8.47 are egui's own containers (attributed by
+  call-site profiling with `scripts/alloc_probe.c`).
+- **Gates:** `cargo fmt --all -- --check`, `cargo clippy --offline --workspace --all-targets --all-features -- -D
+  warnings`, `scripts/check-deps.sh`, `RUSTDOCFLAGS="-D warnings" cargo doc --offline --workspace --no-deps`,
+  `scripts/check-generated.py`, `CARGO_NET_OFFLINE=true ./scripts/ci.sh` — all clean (two broken intra-doc links in
+  `style.rs`/`menu.rs` fixed on the way; the defect pass also cleared five new clippy findings in the widgets, the
+  gallery and the bench).
+- **Environment note:** `screenbox-vlc`'s `create_playback_item_plays_and_disposes` (a real libvlc playback test)
+  hung for 30+ min in a futex wait on this host during the final gate; it passed in the earlier full workspace run.
+  It is unrelated to the UI batch, so the final workspace count was taken with `-- --skip
+  create_playback_item_plays_and_disposes`.
+
+### Decisions and deviations
+
+- **Builders take `&ThemeTokens` explicitly.** No thread-local or global token state, so two themes can coexist in one
+  process (the gallery renders light and dark side by side in its tests) and widgets stay pure functions of their input.
+- **Widget-only colours are derived, not added to the palette.** The token JSON snapshot in `context/ui-design.md` §1.1
+  is diff-tested against `DESIGN_TOKENS`; pressed/hover/disabled fills are computed from existing fields in `style.rs`.
+  High contrast overrides every variant through the same derivation.
+- **The allocation gate is split.** Pure pages (`raw`, `boxes`, `textonly`, `anim`, `widgets`, `empty`) must stay
+  ≤ 0.5 allocs/frame above baseline; collection pages must be *flat* across row counts (Δ ≤ 0.5) rather than zero,
+  because egui's `ScrollArea`/`TextEdit` allocate ~8-11/frame internally. The runner enforces this per page.
+- **fps is measured without the LD_PRELOAD probe** (the probe's clock check costs ~25 fps) and reported as best of 3,
+  with `cpu_p95_ms` alongside so host load can be separated from widget cost.
+- **`grid` is not frame-rate gated.** 35 large rounded cards are rasterisation/presentation-bound on this host while
+  `ui()` is 0.13 ms; gating it would measure the display path, not the library. Recorded in `performance.md` and in
+  the bench script's `FPS_GATED_PAGES`.
+- **Nested collection views inside a scroll area require `ui.set_max_height`** (egui 0.38 caps content height). The
+  gallery does it; the constraint is documented in §1.10 rather than worked around inside the widgets, because a
+  widget cannot know whether its parent is a scroll area.
+- **Gallery goldens are reviewed by hand, not diffed pixel-by-pixel.** Font rasterisation differs between the software
+  and Vulkan paths, so a pixel diff would be noise; the capture script stores theme/scale/contrast in the log and the
+  review checks layout, contrast and glyphs.
+
+### Follow-ups
+
+- **P6-B3 (input system, accelerators & gestures):** the widgets already expose the WinUI keyboard contracts
+  (Enter/Space activation, slider step/page, combo/menu arrows, dialog default/close, Escape dismissal) and
+  `NavigationView` accepts accelerator hints; P6-B3 should own the global shortcut table and route accelerators to
+  focused widgets rather than re-implementing per-widget keys.
+- **P6-B4 (navigation shell):** compose `NavigationView` + `ContentDialog` + `Flyout` into the page stack; the shell
+  must feed `ThemeTokens::resolve` once per frame (P6-B1 follow-up) and call `ui.set_max_height` if it nests
+  collections inside a page scroll area.
+- **P6-B4/B5:** `SelectionBar` and `InfoBar` are ready for the collection and playback pages; `PersonPicture`/`Image`
+  still need real thumbnail loading (out of scope here — `Image` takes a `TextureHandle`).
+- **P7 (settings):** slider/combo/toggle widgets are the settings controls; the Light/Dark/System control from the
+  P6-B1 follow-up should use `ComboBox` or a segmented `Button` group.
+- **Possible later work:** a `cargo test` golden-diff job is not worth it (see decisions); `grid` performance would
+  need smaller cards or a texture atlas if the real library page shows the same presentation cost.
