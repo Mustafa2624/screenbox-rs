@@ -146,13 +146,13 @@ fn every_icon_glyph_exists_in_its_bundled_font() {
 
 #[test]
 fn icon_inventory_matches_the_upstream_extraction() {
-    assert_eq!(Icon::ALL.len(), 117);
-    assert_eq!(Icon::COUNT, 117);
+    assert_eq!(Icon::ALL.len(), 125);
+    assert_eq!(Icon::COUNT, 125);
 
     let count = |font: IconFont| Icon::ALL.iter().filter(|icon| icon.font() == font).count();
     assert_eq!(count(IconFont::FluentIcons), 55);
     assert_eq!(count(IconFont::Mdl2Assets), 1);
-    assert_eq!(count(IconFont::FluentSystemIcons), 61);
+    assert_eq!(count(IconFont::FluentSystemIcons), 69);
 
     let upstream: BTreeSet<u32> = Icon::ALL.iter().map(|icon| icon.upstream() as u32).collect();
     assert_eq!(upstream.len(), Icon::ALL.len(), "upstream codepoints are unique");

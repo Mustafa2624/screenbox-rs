@@ -1,3 +1,8 @@
+> **Authority note (2026-12-23):** this file is durable reference knowledge. Active rules, contracts and
+> acceptance are in `ui_plan/`. Batch references below (P6–P10) are historical; each maps through
+> `ui_plan/COVERAGE-MAP.md`. Status or process claims are not instructions. Where this file conflicts with
+> `ui_plan/`, `ui_plan/` wins.
+
 # Batch Log — Append-only
 
 One structured entry per completed batch. Each entry records: batch ID/date/plan, what was done, important verified
@@ -1087,3 +1092,329 @@ expanded entries lost playlist title/durations, and malformed URIs silently fell
   P6-B1 follow-up should use `ComboBox` or a segmented `Button` group.
 - **Possible later work:** a `cargo test` golden-diff job is not worth it (see decisions); `grid` performance would
   need smaller cards or a texture atlas if the real library page shows the same presentation cost.
+
+## P6-B2-followup — component parity audit (2026-12-22, continued)
+
+Plan: `plan/phase-06-ui-foundation.md` § P6-B2 (authoritative; `Current batch/ui_components.md` is obsolete for this pass and was
+not modified).
+
+### What changed
+- **Icons:** added the contract's required UI glyphs to `Icon::ALL` (125 total; 55 FluentIcons / 1 MDL2 /
+  69 FluentSystemIcons): `Check` E73E (bundled `checkmark_24_regular` F296), `Indeterminate` E738 (`subtract_16`
+  EBD0), `PasswordReveal` E7B3 (`eye_20` E5F3), `Cancel` E711 (`dismiss_16` F369), `Home` E80F (`home_20` F481),
+  `MapDrive` E8CE (`map_20` F52E), `ChevronRight` E76C (`chevron_right_16` F2B0 — the bundled font's own E76C slot
+  is an unrelated dashed glyph). `icons_fonts.rs` inventory gate updated. Gallery nav icons now match
+  `MainPage.xaml:105-197`.
+- **CheckBox** is tri-state (`CheckState` + `show_three_state`, upstream `IsThreeState`): checked tick is the
+  `E73E` glyph, indeterminate is the accent box + `E738` dash, AccessKit `Toggled::Mixed` on the node.
+- **PasswordBox** implements WinUI's default `PasswordRevealMode=Peek`: the `E7B3` eye appears while focused, the
+  value is revealed only while the eye is pressed, released or focus-lost masks again; `Hidden`/`Visible` modes too.
+  AccessKit never carries the password.
+- **SearchBox** clear is the `E711` Cancel glyph; **AutoSuggestBox** rows paint a 16 pt icon + 8 pt gap, support the
+  `SearchNoResults` empty template (`No results for "{0}"`), and Escape closes the list and keeps focus.
+- **BreadcrumbBar** is now a real widget (`navigation::BreadcrumbBar`): 32 pt row, Body 14 crumbs, 12 pt `E76C`
+  chevrons, link-coloured clickable crumbs, bold non-clickable current crumb (`Role::Link` + `aria-current=page`),
+  click/Enter raises `clicked(index)`, narrow width collapses leading crumbs into a `…` (`E712`) overflow button
+  with a menu flyout, empty path paints nothing.
+- **Collections:** `SelectionMode::Extended` (click / Ctrl+click / Shift+click / Shift+arrow ranges / Space / Ctrl+A),
+  `CollectionOutcome::{selection, select_all, focused}`, keyboard cursor in widget state (Up/Down/Home/End/PageUp/
+  PageDown + scroll-into-view), disabled rows inert (`ListRow::enabled`). `SelectionBar` select-all is the tri-state
+  check box (E738 dash, `Toggled::Mixed`), Escape clears, `id_salt` for two bars on a page. `ContentUnavailableView`
+  primitive (680 pt max, 128/96 icon, 28 pt title, body, action).
+- **New widgets:** `DropDownButton` (`Label: <accent value>`, transparent, `has_popup=menu` + `expanded`),
+  `command_bar::{CommandBar, Command, TitleBar, TitleBarHeight, CaptionButton}` (68 pt AppBarButton cells, 64 pt
+  row, overflow `E712` flyout, compact mode; TitleBar 32/48 pt, 46 pt caption buttons, double-click maximize,
+  drag region), `Image::avatar` circular-clip helper; `PersonPicture` removed as a standalone widget.
+- **Slider:** vertical orientation, 4 pt track both ways, `tick_frequency` snap while dragging, thumb value bubble,
+  scrub on press. **ComboBox:** type-ahead matching, Left/Right move the highlight, popup height capped + scroll.
+- **ContentDialog:** a scrim click no longer closes (WinUI `IsLightDismissEnabled=false`); `.light_dismiss(true)`
+  opts in. Escape still closes.
+- **Gallery:** new sections for the icon register (name + `U+XXXX`), DropDownButton (sort + genre, both wired to real
+  menus), CommandBar/TitleBar, BreadcrumbBar (incl. overflow), ContentUnavailableView, extended selection list and
+  vertical/tick sliders.
+
+### Verification
+- `cargo test --offline -p screenbox-ui`: 58 + 4 + 3 + 3 + 112 + 1 ignored, all green.
+- `cargo clippy --offline -p screenbox-ui --all-targets -- -D warnings`: clean. `cargo fmt --check`: clean.
+- `./scripts/check-deps.sh`: OK; `python3 scripts/check-generated.py`: all current; `cargo check --offline
+  --workspace --all-targets`: clean.
+- Gallery driven on headless Xwayland (:7) by hand: buttons page (command bar, command bar overflow, compact bar,
+  title bar, sort/genre drop-downs, icon register), navigation page (BreadcrumbBar click cycling trails, `…`
+  overflow flyout), collections page (ContentUnavailableView, extended selection keyboard + Shift+Down, SelectionBar
+  tri-state select-all). MCP inspection endpoint verified listening on 127.0.0.1:5719 with
+  `--features eframe/inspection` + `EGUI_INSPECTION=1`.
+- Independent auditor (`p6b2-problem-auditor`) was launched via MCP; its configured model id needed fixing
+  (`subq/subq-savant-1.4` → `opencode/subq-savant-1.4-free`), then run from another session; findings append to
+  `Current batch/P6-B2_Problems.md`.
+
+### Defects found and fixed in this pass
+- DEF-041 gallery genre drop-down never opened a menu (only set a status string). Fixed with a real flyout.
+- DEF-042 `SelectionBar` used `Icon::SingleSelect` for select-all and non-deterministic `Id::unique` ids; fixed.
+- DEF-043 two `SelectionBar`s on one page shared widget ids (gallery ID-clash overlay); fixed with `id_salt`.
+- DEF-044 `ListView` shifted focus but Shift+arrow did not extend: `consume_key` needs the exact modifier set.
+- DEF-045 ContentDialog closed on a scrim click by default (contradicted the plan/WinUI); fixed.
+- DEF-046 SearchBox clear painted `E894` instead of the contract `E711`.
+- DEF-047 `drop-down` labels overlapped their icons at 48 pt; command bar is 64 pt with a clipped ellipsis label.
+### P6-B2 auditor findings (independent `p6b2-problem-auditor`, MCP-first, 2026-12-22)
+
+`Current batch/P6-B2_Problems.md` (repo root, append-only) reports **34 findings: 11 CONFIRMED (P-001..P-011), 23 SUSPECTED
+(P-012..P-034)**, plus untested areas (Wayland / 58 fps / clipboard / IME / press-and-hold / goldens diff).
+
+Confirmed findings fixed in this pass (each with a regression test in `tests/widgets.rs`):
+- P-001 SplitButton two AccessKit nodes + Left/Right segment focus + Enter per segment + disabled both segments
+  (`split_button_two_nodes_keyboard_segments_and_disabled`).
+- P-002 focus restoration to the invoker for menu / context menu / ComboBox / ContentDialog / Flyout
+  (`menu_escape_restores_focus_to_the_button`, `flyout_moves_focus_in_and_restores_it_on_dismiss`).
+- P-003 ComboBox AccessKit value = selected text, `expanded`, `has_popup=Listbox` (asserted in
+  `every_interactive_widget_registers_a_named_accesskit_node`).
+- P-004 CheckBox / ToggleSwitch activate on Space and pointer, not Enter
+  (`check_box_and_switch_activate_on_space_not_enter`).
+- P-005 NavigationView compact open pane is a foreground overlay with scrim light-dismiss and keeps the 48 pt
+  layout width (`navigation_compact_open_pane_is_an_overlay_with_light_dismiss`).
+- P-006 context menu from Shift+F10 / Menu key (`context_menu_opens_from_the_keyboard_and_restores_focus`).
+- P-007 ListView focus follows the keyboard cursor; Enter activates the cursor row
+  (`list_view_enter_activates_the_cursor_row`).
+- P-008 Slider Up/Down move by `step`, PageUp/PageDown by 5 % (`slider_keyboard_steps_follow_the_winui_contract`).
+- P-009 SelectionBar count is a `Role::Label` node (`selection_bar_count_is_an_accessible_label`).
+- P-010 Tab closes an open menu.
+- P-011 Flyout focus moves into the first focusable child (second frame — egui's first popup frame is a sizing
+  pass) and restores on dismiss (`flyout_moves_focus_in_and_restores_it_on_dismiss`).
+
+Suspected findings addressed: P-014 `Image::fit` Cover/Contain/Fill UV math (`texture_size`) + `name`; P-015
+TextBox `set_invalid` on error, `multiline(bool)`, `read_only(bool)` (immutable `&str` buffer); P-023 SelectionBar
+167 ms Flyout token; P-024 tooltip 400 ms / 100 ms via `apply_text_styles`; P-027 CheckBox tri-state test + gallery
+demo (`check_box_three_state_cycles_and_reports_mixed`); P-031 TitleBar caption buttons are pointer-operable but
+not Tab stops; P-033 ProgressBar reports no value when indeterminate. Remaining suspected items (P-012 step snap,
+P-013 InfoBar wrap, P-016 nav back/Ctrl+E/Ctrl+F, P-017 GridView keys, P-018 grouped headers, P-019 RepeatButton
+initial delay, P-020 label-keyed ids, P-021 RadioButton group, P-022 golden diff tool, P-025 i18n labels, P-026
+submenu hover delay, P-028 AutoSuggest a11y extras, P-029 SearchBox query icon, P-030 CommandBar overflow
+focus/order, P-032 paint allocations, P-034 ContentUnavailableView transition) are recorded as open follow-ups.
+### User-reported defects, second pass (2026-12-22)
+
+1. **"Icons" Play/Pause & Shuffle backgrounds** — upstream proof (`PlayerControls.xaml:359-371,520-550`;
+   `Button.xaml:188-194,204,290-350`; `GlyphConverter.ToPlayPauseGlyph/ToShuffleGlyph`): Play/Pause is a subtle
+   transport button (`PlayerButtonStyle` → `SubtleButtonStyle`) that never turns accent, changing only glyph +
+   name; Shuffle/Repeat are `ToggleButton`s with `PlayerToggleButtonStyle` → `SubtleToggleButtonStyle` whose
+   Checked states use the subtle resources (transparent at rest), so checked changes the glyph/name and AccessKit
+   `toggled`, never an accent fill. Fixed: `style::control_colors` turns accent for `selected` only on
+   `Variant::Standard` (both normal and high-contrast branches); `ToggleButton::subtle()` checked keeps the
+   subtle fill; subtle/appbar/danger hover/pressed now use the subtle fill tokens; gallery Play/Pause is a 40 pt
+   icon-only subtle `IconButton` and Shuffle an icon-only subtle `ToggleButton` (new `label`/`tooltip` builders)
+   with upstream copy "Shuffle: On/Off"; standard `ToggleButton` checked stays accent (PlaybackSpeedControl
+   default); `ToggleButton::show_three_state` added (indeterminate → `Toggled::Mixed`) and the gallery shows the
+   three-state Repeat toggle (RepeatOff/RepeatOne/RepeatAll). Full "what changes on activation" table added to
+   `context/ui-design.md` §1.10. Researcher report: `Subagent findings/UPSTREAM_PARITY_FINDINGS.md`.
+2. **SplitButton id clash** — `SplitButton::show` took `ui.next_auto_id()` without advancing the counter, so the
+   next widget (RepeatButton "Scroll") reused the id. Fixed with `ui.skip_ahead_auto_ids(1)` + regression test.
+3. **Breadcrumb root "This PC"** — gallery trails now start at the Linux home (`$USER`, fallback "Home"); upstream
+   uses `StorageFolder.DisplayName`, no "This PC" literal.
+4. **Menus closing on multi-select toggles** — per user request, `MenuItem::toggle` items (Shuffle/Repeat) keep the
+   menu open on activation (pointer, keyboard Enter and submenu toggles); commands and radio rows (`radio_rows`
+   marked `.radio()`) still close. Gallery menus update their Shuffle/Repeat state; the Sort/Genre dropdowns now
+   use `.radio()` rows and the Playback speed submenu is a radio group. Recorded as a deliberate deviation from
+   WinUI's default close-on-click. Unchecked toggle rows no longer paint an empty checkbox outline (WinUI shows
+   the check glyph only when checked).
+### P6-B2 follow-up completion + user defect rounds (2026-12-23)
+
+**Contract gaps closed (P6-B2 plan + auditor SUSPECTED):** P-012/P-007 Slider drag and keyboard snap to
+`step` (or `tick_frequency` when set); P-013 InfoBar wraps title/message with cached wrapped galleys, variable
+height, label-sized action button and `open(bool)` Flyout fade; P-014 Image fit/name plus `AsyncImage` worker-thread
+decoder, source-keyed texture cache, placeholder/dominant-colour card, 167 ms fade-in and broken fallback
+(`async_image_decodes_off_thread_and_falls_back`, gallery demo); P-015 TextBox multiline/read-only/invalid;
+P-016 NavigationView back button, Ctrl+E, Ctrl+F, `focus_search`, search empty template (compact search icon
+removed per user); P-017 GridView 2-D keyboard cursor, Extended/Multiple selection, checkbox overlay;
+P-018 GroupedListView headers as focusable `Role::Heading`; P-019 RepeatButton initial delay + stop on
+leave/disable; P-020 position-unique ids for CheckBox/RadioButton/ToggleSwitch/Slider/ComboBox;
+P-021 documented out of scope (RadioButton is in the plan's explicit out-of-scope list); P-022
+`scripts/compare_widget_goldens.py` tolerance comparator; P-023 SelectionBar 167 ms, Delete accelerator,
+command tooltips; P-024 tooltip 400/100 ms; P-025 i18n strings via `screenbox-i18n` dependency in screenbox-ui
+(SelectionBar count/Clear/Select all, SearchBox/AutoSuggestBox defaults, NavigationView Back/Search/No results,
+InfoBar Close); P-026 submenu 300 ms hover dwell; P-027 CheckBox tri-state; P-028 AutoSuggest row
+`position_in_set`/`size_of_set`, icon description, outside-click focus restore, Escape only captured while open;
+P-029 SearchBox query icon decorative; P-030 CommandBar overflow focus return; P-031 TitleBar captions not Tab
+stops; P-032 allocations (arc no Vec, Avatar cached `Arc<Mesh>`, menu width cache, `clipped_galley` for
+CommandBar/TitleBar labels, cached wrapped text); P-033 indeterminate ProgressBar has no value; P-034
+ContentUnavailableView entrance/exit transition + cached wrap.
+
+**User defect round 2 (7 items):**
+1. Submenu hover now closes when the pointer leaves; only an explicit click (or keyboard Right/Enter) pins it,
+   and clicking again hides it. `submenu_hover_pin_and_click_toggle` covers hover-open/leave/click-pin/click-close/
+   keyboard. Proof in gallery screenshots (`m_hover`, `m_leave`, `m_pin`, `m_unpin`).
+2. List/GridView hover fill uses 83 ms Brush (not 333 ms Item), focus moves immediately on the key frame, and
+   `lock_focus_arrows_for` cancels egui's queued directional focus move (root cause of the "two combined" flash:
+   egui evaluated arrows at `begin_pass` against the previous focused row's filter and overrode the new row).
+   Tests: `list_hover_fill_uses_the_fast_brush_transition`, `list_keyboard_cursor_moves_focus_immediately`.
+3. Extended-selection checkboxes toggle membership (ListView and GridView) instead of replacing selection;
+   tests `extended_list_checkbox_click_toggles_membership`, `extended_grid_checkbox_click_toggles_membership`;
+   gallery shows "2 items selected" with both boxes ticked.
+4. Keyboard navigation past the viewport scrolls instead of jumping out: ListView/GridView scroll math uses the
+   `show_rows` stride (`row_height + item_spacing`), pending offsets are consumed once, and `GroupedListView` has
+   a full keyboard cursor with scroll-into-view + Enter activation and consistent flat indices. Tests
+   `list_keyboard_navigation_scrolls_past_the_viewport`, `grid_keyboard_navigation_scrolls_past_the_viewport`,
+   `grouped_list_keyboard_navigation_scrolls_and_activates`; gallery verified (`/tmp/kb.png`).
+5. AutoSuggest suggestions are filtered by the caller via `input::matching_suggestions` (case-insensitive
+   substring, upstream `SearchService.SearchLocalLibrary`); gallery Auto suggest and Navigation pane search use
+   it and show `SearchNoResults` (`No results for "{0}"`). Tests `matching_suggestions_filters_by_case_insensitive_substring`,
+   `navigation_search_focuses_and_shows_empty_template`; gallery verified (`/tmp/as1.png`, `/tmp/as2.png`).
+6. TitleBar uses `TitleBar::app_logo()` (blue rounded square + white play triangle, upstream
+   `Square44x44Logo.png`) instead of the navigation `Movies` glyph; test `title_bar_app_logo_is_the_brand_mark_not_the_movies_glyph`;
+   gallery verified (`/tmp/tb.png`).
+7. Slider snapping makes the Volume slider integer (gallery verified `/tmp/sl2.png`: 46 and bubble 46); test
+   `slider_snaps_drag_and_keyboard_to_its_step`.
+8. Finger/drag scroll: all collection scroll areas use `DragScroll::Always`; gallery drag scroll verified
+   (`/tmp/ds.png`); test `list_drag_scrolling_moves_the_view` also proves wheel scroll still works after a
+   keyboard move.
+
+**User defect round 3 (4 items):**
+1. Compacted Navigation pane search icon removed per user direction (no `PaneSearchButton` beside the rail);
+   Ctrl+F still opens the pane and `focus_search` focuses the box; `navigation_back_accelerators_and_search_button`
+   updated to assert no search node/click target beside the collapsed rail.
+2. Gallery "Compact pane" demo section removed (main Navigation pane is shrinkable).
+3. Gallery Extended-selection SelectionBar commands now mutate the demo: Play marks the first selected row
+   playing and clears, Add to queue increments the queue counter and clears, Remove deletes selected rows;
+   Clear/Select-all as labelled. The component stays pure (reports `command`/`cleared`/`select_all`).
+4. Motion modes: `ThemeTokens.motion_preferences`; `is_static()` = animations disabled; reduced motion zeroes
+   transitions but keeps essential progress animation at half speed (2 s cycle, one pill, ~30 Hz repaint);
+   disabled freezes at `AMBIENT_STILL_PHASE` with no repaint. Test `indeterminate_progress_motion_modes` covers all
+   three; theme test updated. Goldens now captured with `--motion disabled` so still frames are deterministic.
+
+**Gate (2026-12-23):** `cargo fmt --all` clean; `cargo clippy --offline -p screenbox-ui --all-targets -- -D warnings`
+clean; `cargo test --offline -p screenbox-ui` 58 + 4 + 3 + 3 + 150 tests pass (+1 ignored doctest); check-deps,
+check-generated and workspace check pending in the final gate run; 42 goldens recaptured and compared with
+`scripts/compare_widget_goldens.py`; bench + alloc probe results in `context/performance.md`.
+
+**Menu check glyphs in dark mode (final user report):** checked rows in menus/submenus used a shrunk accent tick
+(thin cyan on dark). They now draw the full 16 pt `Icon::Check` in the item foreground (`text_primary` = white in
+dark, black in light), matching WinUI's monochrome menu check; the ComboBox selected-row check keeps accent but
+uses the full 16 pt glyph. Verified in dark and light gallery screenshots (`/tmp/menu_dark2.png`, `/tmp/menu_light2.png`).
+
+**Bench regression fixed (grouped 48.8 -> 63.3 fps):** the first bench run after the keyboard-scroll work showed
+`grouped` at 48.8 fps (gate 58) with 90 KB/frame allocated: `GroupedListView` built an `item_flats` vector over all
+10,000 items every frame. Replaced with `item_flat_at`/`item_position` walking only the group list (O(groups)), and
+all three collections now check keyboard focus with `focused_id == row_id(state.active)` instead of scanning every
+row per frame. Re-run: `grouped` 63.3 fps (runs 62.2/63.3/59.7), 11.70 allocs/frame (6084 B, was 90030 B),
+rows 100 vs 10,000 delta 0.097.
+
+**Wayland gate re-run (2026-12-23):** final release gallery started natively on the headless Weston Wayland socket (`env -u DISPLAY WAYLAND_DISPLAY=screenbox-hl-wl WINIT_UNIX_BACKEND=wayland`) for all 7 pages with dark/normal/disabled motion; all 7/7 logged `P6B2_GALLERY page=... resolved=dark` and stayed alive. X11 coverage: full input-injected gallery runs, 42 goldens and `compare_widget_goldens.py` (42/42 PASS).
+
+
+### Independent quality & performance reviews (2026-12-23)
+
+Two subagents reviewed the uncommitted B2 work against explicit criteria:
+- `rust-code-reviewer` → `Subagent findings/RUST_CODE_REVIEW_FINDINGS.md` (18 findings: 3 high, 12 medium, 3 low/scripts). All were
+  verified; 17 fixed with targeted regression tests (13 new widget tests) and 1 verified false positive
+  (`stagger_progress` is already instant under static motion because `motion.normal_ms` is zeroed). Fixes:
+  AsyncImage disconnected/poisoned/no-decoder retry/bounded global cache; menu root-only submenu keyboard ownership;
+  SelectionBar keys gated by text-input/popup/modal state and focused-field Escape tracking; focus-lock no longer
+  cancels Tab/Escape; dialog wrap-edge Tab interception; slider direction-aware page snapping; CommandBar all-fit;
+  context-menu inside-click; ContentUnavailableView action height; cached-label content hashes; pending-focus clamp;
+  Avatar wedges/bounded cache; Breadcrumb overflow via `menu_button`; ComboBox focus restore; golden comparator
+  mean/tolerance/capture failure handling; capture script status/cleanup.
+- `performance-specialist` → `Subagent findings/PERFORMANCE_FINDINGS.md`: gates verified (grouped 61.5, controls 75.4, list 57.8
+  under host load; allocs flat; pure pages <= 0.012 above baseline). Hot-path fixes applied: grouped visible-range
+  arithmetic (O(visible) instead of O(items)), bounded avatar mesh cache, cached initials, bounded AsyncImage cache.
+  Targeted rerun after fixes: grouped 62.5 fps, list 60.0 fps (best of 3; runs 58.7/41.9/60.0), allocs 11.7/frame,
+  scaling deltas 0.140/0.051. Residual minor non-gated allocations documented in `Subagent findings/PERFORMANCE_FINDINGS.md`.
+- Per user instruction, after these fixes only the affected parts were tested (targeted test filters + grouped/list
+  bench), not the whole suite.
+- Durable lessons extracted to `context/lessons-learned.md`.
+
+### P6-B3 — Input system, accelerators & gestures (started 2026-12-23, IN_PROGRESS)
+
+- Opened after P6-B2 completion (handoff/CURRENT.md rewritten for P6-B3; Current batch/current_batch.md reset). Upstream sources read:
+  `KeyboardAcceleratorHelper.cs`, `AcceleratorService.cs`, `GlyphConverter.ToOsdBadgeGlyph`, `TouchpadHelper.cs`,
+  `PlayerElementViewModel` gesture/wheel/hold handlers, `PlayerPageViewModel.OnPlayerClick`, `SeekBarViewModel`,
+  `VolumeControl.xaml.cs`, `PlayerPage`/`PlayerControls`/`MainPage`/`SelectionBarControl` XAML accelerators.
+- Added `scripts/extract-accelerators.py` + fixture `crates/screenbox-ui/tests/fixtures/accelerators.json`: 80 active
+  XML declarations + 1 commented-out Space in PlayerControls.xaml:371 (handled by PlayerPage preview hold) = 81 grep
+  matches, plus 16 curated code-behind keys (Alt+Left, XButton1, shell/player gamepad, Space hold). All rows carry
+  typed id/scope/action/enabled/repeat/label_key/display_override mapping.
+- Added `screenbox-ui::input` modules: `actions.rs` (typed `InputAction`, `InputScope`, `RepeatPolicy`,
+  `EnabledCondition`, `InputContext`, `InputEvent`, 12-value UI `PlaybackActionKind`, `OsdKind`/`OsdMessage` with
+  `GlyphConverter` mapping), `keyboard.rs` (physical `KeyCode`, evdev mapping for OEM 0xBB..0xBE/numpad/F-keys/arrows,
+  egui mapping, `format_chord`/`format_tooltip` using KeyboardResources), `accelerators.rs` (96-entry typed
+  `REGISTRY`, scope/focus/IME/repeat/enabled dispatcher, `PlayPauseHold` 500 ms state machine),
+  `gestures.rs` (TouchpadHelper heuristic, wheel math, PlayerGestures tap/swipe/slide/hold/action effects),
+  `pointer.rs` (click/double-click/back/cursor/pointer-move, wheel surfaces + 1 s seek baseline, DnD target matrix).
+- Added `crates/screenbox-app/src/lib.rs` + `input_bindings.rs` mapping UI gesture `PlaybackActionKind` ↔ core
+  `PlaybackActionKind`, `OsdKind` → core `PlaybackCommandKind`, registry dispatch into a deterministic `InputTarget`,
+  hold/gesture helpers; tests in `crates/screenbox-app/tests/input_bindings.rs`.
+- Tests added: `crates/screenbox-ui/tests/input_registry.rs` (7 tests: fixture diff, all 96 entries dispatch, precedence,
+  disabled conditions, repeat, mirrored/dedupe + hold, OSD glyphs), 18 unit tests in `input::{keyboard,gestures,pointer}`,
+  4 app binding tests. All targeted tests and clippy `-D warnings` pass; check-deps/check-generated/workspace check OK.
+- Docs: `context/ui-design.md` §8 adds hotkey/Linux-key/OSD mapping, full 96-row registry table, gesture/wheel table,
+  pointer/DnD contract and verification status; `scripts/README.md` lists the extractor.
+- Boundary clarified 2026-12-23 (user request): winit backend hook-up + full shell/player injected E2E **promoted to
+  P6-B4 T6.4.6** (`plan/phase-06-ui-foundation.md`); P6-B3 stays pure input layer + app bindings + probe routed
+  through the registry. No faked targets.
+- Probe route: `crates/screenbox-app/src/probe.rs` `handle_input` now converts egui key events to `InputEvent`
+  (`KeyCode::from_egui` on physical key, Ctrl/Alt/Shift, repeat), dispatches via `InputBindings::handle_key` and
+  applies typed `InputAction` (`TogglePane`/`FocusSearch`/`Navigate*`/`Back`); text-input focus and IME preedit feed
+  `InputContext`. Removed ad-hoc Ctrl+H/F10/Ctrl+Q handlers (Ctrl+Q is NavigateQueue upstream; no app quit shortcut).
+- E2E harness: `close-window` added to `scripts/input_inject.py` (WM_PROTOCOLS WM_DELETE_WINDOW client
+  message via ctypes XEvent union, works with no WM); `tests/e2e/runner.py` `quit` `"close"` mode replaces ctrl+q,
+  `input` case now proves Ctrl+E pane toggle (0→1), Ctrl+F focus, typed text with no bare-key navigate, Ctrl+H/Home,
+  Ctrl+U/Music, Alt+Left back.
+- Evidence (2026-12-23): headless `:9` Xwayland `python3 tests/e2e/runner.py run --display :9` → 8/8 passed
+  (`startup`, `input`, `click`, `scroll`, `idle-memory`, `bad-args`, `print-dirs`, `print-manifest`); native Wayland
+  marker smoke (`WINIT_UNIX_BACKEND=wayland`, `WAYLAND_DISPLAY=screenbox-hl-wl`, `--exit-after 1500`) exit 0 with
+  `first_frame` 94.6 ms, `texture`, `frame` n=57, `quit`/`shutdown reason=clean`. Gate: fmt, clippy -D warnings (ui+app),
+  cargo test ui (76+4+7+3+3+163) + app (31+4+4), check-deps, check-generated, workspace check, harness unit tests, dry-run.
+- Final P6-B3 gate 2026-12-23 (after clippy fixes `std::mem::take` + collapsed `Back` match, rebuilt release):
+  fmt OK, clippy ui+app `-D warnings` OK, app tests 31+4+4 OK, ui tests 76+4+7+3+3+163 OK, check-deps OK,
+  check-generated OK, workspace check OK, harness 20 tests OK, full E2E 8/8 on `:9` OK.
+
+## P6-B4 — Navigation shell, page stack & window modes (2026-12-23; includes promoted P6-B3 T6.4.6)
+
+- Delivered `screenbox-ui::shell`: `ShellState`/`shell_state`/breakpoints, `navigation.rs` (item table with i18n
+  labels, icons, accelerators, tooltips, access keys, cached `ShellNavModel`, `button_access_keys`), `titlebar.rs`
+  (`ShellTitleBar`, margins/heights/captions/inactive tint), `transitions.rs` (24/−272/200 ms constants +
+  reduced-motion zeroing), `page_stack.rs` (`PageStack`, `StackSnapshot`, `NestedStateStore`). `screenbox-ui`
+  `widgets/navigation.rs`: `.pane_keys(bool)`, `.minimal_full_overlay(bool)`, `NavItem::tooltip/access_key`,
+  separator rows, key tips, `ControlRect` rects in `NavigationOutcome`, back button on its own leading titlebar slot
+  with the toggle on the row below (defect #1). `widgets/input.rs`: `Suggestion::accessible_name`, outcome
+  `highlighted`. `widgets/command_bar.rs`: `TitleBar::active(bool)` inactive caption tint. `app_icon.rs` embeds the
+  upstream `Square44x44Logo.png` (defect #2).
+- Delivered `screenbox-app` lib modules `window.rs` (`WindowModeController`, exact GetMaxWindowSize/ResizeWindow/
+  compact-size formulas, cursor, mode transitions, tests), `routes.rs` (24 routes, params, selection resolution,
+  nested tabs, unknown-route safety, tests), `page_stack.rs` (`Page` trait, `PlaceholderPage`, `ContentFrame` with
+  nested snapshot/restore, tests), `search_binding.rs` (glyph/accessible-name/selection/submit decisions, tests),
+  input bindings unchanged. Binary modules `shell.rs` (real shell UI/state/markers/test hooks, critical error, player
+  placeholder states, mini bar restore) and `winit_host.rs` (custom winit 0.30 + egui-winit 0.38 + egui-wgpu 0.38
+  host with AccessKit, raw event→registry dispatch, repaint scheduling, wgpu display handle, window ops). Retired
+  `probe.rs`; moved `cli`/`e2e`/`manifest` into lib; `eframe` dev-only; added `winit`, `egui-winit` (no clipboard
+  feature → fixes native Wayland teardown segfault, defect #3), `pollster`, `egui-wgpu/winit`, `image` (ui icon
+  decode). check-deps R2/R7 pass.
+- Defect log: `Current batch/P6-B4_Problems.md` (user-reported #1 back vs toggle layout, #2 placeholder icon → real upstream
+  asset, #3 Wayland exit segfault in smithay-clipboard thread; all confirmed/fixed with evidence).
+- Harness: `tests/e2e/runner.py` rewritten cases (17 builtin: `startup`, `input`, `click`, `scroll`, `idle-memory`,
+  `shell_navigation`, `shell_compact`, `shell_minimal`, `shell_search`, `shell_search_details`, `window_modes`,
+  `input_matrix`, `critical_error`, `dnd_drop`, CLI) with `click_control`, `keydown`, `keyup`, `drag`, `control`
+  marker lookup; `scripts/input_inject.py` `keydown`/`keyup`; `test_runner.py` updated; `scripts/capture_shell_goldens.sh`
+  added (`tests/golden/p6-b4/`). Marker table/test hooks in `context/ui-design.md` §9.7.
+- Debug-binary E2E on headless Xwayland `:9`: 17/17 cases passed across subsets (`startup`, `input`, `click`,
+  `critical_error`; `input`, `shell_search`, `shell_search_details`, `shell_compact`, `shell_minimal`;
+  `scroll`, `shell_navigation`, `window_modes`, `dnd_drop`; `idle-memory`, `input_matrix`, `bad-args`, `print-dirs`,
+  `print-manifest`). Native Wayland marker smoke after clipboard fix: `--test-mode --exit-after 1200` exit 0,
+  `quit reason=exit_after`, `shutdown reason=clean` (previously rc=139 in `smithay_clipboard::Clipboard::drop`).
+- Release gate (post-defect-fix rebuild): 2026-12-23 review-fix gate: `cargo fmt --all`, `cargo clippy -p screenbox-app -p screenbox-ui --all-targets -- -D warnings`, `cargo test -p screenbox-app` (63+26+4+4), `cargo test -p screenbox-ui` (100+4+7+3+3+167), Python harness tests (23), debug E2E 17/17 on headless Xwayland `:9`, native Wayland marker smoke (`scripts/wayland_smoke.sh`, exit 0, clean shutdown).
+- Docs: `context/ui-design.md` §9, `context/architecture.md` P6-B4 section, `context/testing-and-input.md` P6-B4
+  section, `scripts/README.md`, `Current batch/P6-B4_Problems.md`, `handoff/phase-06.md` phase complete, `handoff/CURRENT.md`
+  P7-B1 active, `BATCH_INDEX.md`, `plan/phase-06-ui-foundation.md` status table.
+
+### P6-B4 subagent findings resolution (2026-12-23)
+
+- Resolved the three P6-B4 subagent reviews (`RUST_CODE_REVIEW_FINDINGS.md` B4-1..B4-22,
+  `UPSTREAM_PARITY_FINDINGS.md` P6-B2 B1-B7 + P6-B4 A-H, `TEST_QUALITY_FINDINGS.md` P0-1..P2-20). Details and
+  approved deviations in `Current batch/P6-B4_Problems.md` §9.
+- Key code changes: AccessKit enable/initial-tree in `winit_host.rs`; parameter-preserving `ContentFrame`
+  back stack + `ContentSnapshot`; separate duplicate suppression for nav items; back precedence fallthrough;
+  window-mode-aware player GoBack/Escape-hides-controls/minimize; adaptive pane open/close; upstream
+  NavigationView geometry/margins/back-arrow/compact-search/minimal-overlay/colors/separators; access-key
+  keytips + two-stage invocation; search preview/query button/empty-row/selectable/no-flash/in-place update;
+  rebuilt ErrorInfo critical-error layout; 128 pt mini-player overlay; Minimal default for search/DnD playback;
+  titlebar drag threshold + active/inactive title color; transitions wired for titlebar margin.
+- Harness/tests: E2E runner step marker cursor, clean-exit assertions, X-button/repeat spec support,
+  `test_runner.py` cursor tests, `scripts/wayland_smoke.sh`; added route/page-stack/shell/navigation/titlebar/
+  app-icon/transition tests. Per user rule (2026-12-23) no screenshot files/goldens are created; the user
+  reviews visuals in chat (AGENTS/CLAUDE/PROTOCOL/plan updated).

@@ -3,6 +3,7 @@
 pub mod animation;
 pub mod button;
 pub mod collections;
+pub mod command_bar;
 pub mod dialog;
 pub mod feedback;
 pub mod input;

@@ -16,8 +16,8 @@ use screenbox_core::services::DatabaseService;
 use screenbox_core::state::SettingsStorage;
 use screenbox_core::testing::{MemoryDatabase, MemorySettingsStorage};
 
-use crate::cli::Args;
-use crate::e2e;
+use screenbox_app::cli::Args;
+use screenbox_app::e2e;
 
 /// Runs startup and suspension over in-memory settings and database.
 pub fn run_services_check(_args: &Args) -> Result<(), String> {

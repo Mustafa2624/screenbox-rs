@@ -210,6 +210,11 @@ pub struct ThemeTokens {
     pub focus: FocusTokens,
     /// Motion timings, already zeroed when motion is reduced or disabled.
     pub motion: MotionTokens,
+    /// The motion preferences the tokens were resolved for (normal / reduced / disabled).
+    /// Transitions use the zeroed `motion` durations, while essential progress indicators keep
+    /// animating under reduced motion (at a calmer cadence) and only stop when animations are
+    /// disabled.
+    pub motion_preferences: MotionPreferences,
     /// Responsive breakpoints.
     pub breakpoints: BreakpointTokens,
 }
@@ -241,6 +246,7 @@ impl ThemeTokens {
             layout: DESIGN_TOKENS.layout,
             focus: DESIGN_TOKENS.focus,
             motion: DESIGN_TOKENS.motion.effective(appearance.motion),
+            motion_preferences: appearance.motion,
             breakpoints: DESIGN_TOKENS.breakpoints,
         }
     }
@@ -251,10 +257,19 @@ impl ThemeTokens {
         matches!(self.contrast, Contrast::High)
     }
 
-    /// `true` when animations have zero duration (reduced motion or animations disabled).
+    /// `true` when animations are disabled entirely (no ambient progress motion, no repaint).
+    ///
+    /// Reduced motion still keeps essential progress indicators moving at a slower, calmer
+    /// cadence; only `animations_enabled == false` freezes them.
     #[must_use]
     pub const fn is_static(&self) -> bool {
-        self.motion.normal_ms == 0
+        !self.motion_preferences.animations_enabled
+    }
+
+    /// `true` when reduced motion is requested (transitions instant, progress animation calmer).
+    #[must_use]
+    pub const fn is_reduced_motion(&self) -> bool {
+        self.motion_preferences.reduce_motion && self.motion_preferences.animations_enabled
     }
 
     /// The egui `Theme` matching the resolved appearance.
@@ -627,7 +642,8 @@ mod tests {
             ..Default::default()
         };
         let tokens = ThemeTokens::resolve(Theme::Light, appearance);
-        assert!(tokens.is_static());
+        assert!(!tokens.is_static(), "reduced motion is not fully static");
+        assert!(tokens.is_reduced_motion());
         assert_eq!(tokens.motion.page_ms, 0);
         assert_eq!(tokens.motion.easing_enter, Easing::Linear);
 

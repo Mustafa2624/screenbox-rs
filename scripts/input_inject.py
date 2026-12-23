@@ -173,6 +173,16 @@ class Injector:
         x11.XQueryTree.restype = ctypes.c_int
         x11.XFetchName.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_char_p)]
         x11.XFetchName.restype = ctypes.c_int
+        x11.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+        x11.XInternAtom.restype = ctypes.c_ulong
+        x11.XSendEvent.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_ulong,
+            ctypes.c_int,
+            ctypes.c_long,
+            ctypes.c_void_p,
+        ]
+        x11.XSendEvent.restype = ctypes.c_int
 
     # ---- low level -------------------------------------------------------
 
@@ -227,15 +237,15 @@ class Injector:
 
     # Friendly aliases for names that are awkward as X11 keysym names.
     KEY_ALIASES = {
-        "comma": ",",
-        "period": ".",
-        "dot": ".",
-        "minus": "-",
-        "equal": "=",
-        "plus": "+",
-        "slash": "/",
-        "backslash": "\\",
-        "space": " ",
+        "comma": "comma",
+        "period": "period",
+        "dot": "period",
+        "minus": "minus",
+        "equal": "equal",
+        "plus": "plus",
+        "slash": "slash",
+        "backslash": "backslash",
+        "space": "space",
         "enter": "Return",
         "esc": "Escape",
         "tab": "Tab",
@@ -258,8 +268,8 @@ class Injector:
         "capslock": "Caps_Lock",
     }
 
-    def press_combo(self, combo: str) -> None:
-        """Press and release a key combination like 'ctrl+shift+s', 'F11', 'KP_5'."""
+    def _combo_codes(self, combo: str) -> Tuple[List[int], int]:
+        """Resolve a combo to (modifier keycodes, key keycode)."""
         parts = [p.strip() for p in combo.split("+") if p.strip() != ""]
         if not parts:
             raise X11Error("empty key combination")
@@ -277,16 +287,39 @@ class Injector:
             mod_names.append(self.MODIFIER_NAMES[low])
         key_name = self.KEY_ALIASES.get(key.lower(), key) if len(key) > 1 else key
         keycode, _ = self.keycode_for(key_name)
-
         # A plain uppercase letter needs Shift automatically.
-        auto_shift = False
         if not mods and len(key) == 1 and key.isalpha() and key.isupper():
             lowcode, _ = self.keycode_for(key.lower())
             if lowcode == keycode:
-                auto_shift = True
                 mod_names.append("Shift_L")
-
         mod_codes = [self.keycode_for(n)[0] for n in mod_names]
+        return mod_codes, keycode
+
+    def key_down(self, combo: str) -> None:
+        """Press and hold a key combination (release with ``keyup``)."""
+        mod_codes, keycode = self._combo_codes(combo)
+        try:
+            for code in mod_codes:
+                self._fake_key(code, True)
+                time.sleep(0.004)
+            self._fake_key(keycode, True)
+        finally:
+            self.sync()
+
+    def key_up(self, combo: str) -> None:
+        """Release a key combination pressed with ``keydown``."""
+        mod_codes, keycode = self._combo_codes(combo)
+        try:
+            self._fake_key(keycode, False)
+            for code in reversed(mod_codes):
+                time.sleep(0.004)
+                self._fake_key(code, False)
+        finally:
+            self.sync()
+
+    def press_combo(self, combo: str) -> None:
+        """Press and release a key combination like 'ctrl+shift+s', 'F11', 'KP_5'."""
+        mod_codes, keycode = self._combo_codes(combo)
         try:
             for code in mod_codes:
                 self._fake_key(code, True)
@@ -299,7 +332,6 @@ class Injector:
                 self._fake_key(code, False)
         finally:
             self.sync()
-        _ = auto_shift  # documented behavior
 
     def _keycode_levels(self, keycode: int) -> List[int]:
         levels: List[int] = []
@@ -559,6 +591,59 @@ class Injector:
         self.sync()
         time.sleep(0.1)
 
+    def close_window(self, title_substring: str) -> None:
+        """Ask a window to close by sending WM_PROTOCOLS/WM_DELETE_WINDOW.
+
+        This is the window-manager close path (same as clicking the close button), so it works
+        without a WM and does not need an app-level quit shortcut. Ctrl+Q is NavigateQueue
+        upstream, not Quit.
+        """
+        win = self.find_window(title_substring)
+        if win is None:
+            raise X11Error(f"no window title containing {title_substring!r}")
+        wm_protocols = int(self.x11.XInternAtom(self.dpy, b"WM_PROTOCOLS", FALSE))
+        wm_delete = int(self.x11.XInternAtom(self.dpy, b"WM_DELETE_WINDOW", FALSE))
+
+        class ClientMessageData(ctypes.Union):
+            _fields_ = [
+                ("b", ctypes.c_char * 20),
+                ("s", ctypes.c_short * 10),
+                ("l", ctypes.c_long * 5),
+            ]
+
+        class ClientMessageEvent(ctypes.Structure):
+            _fields_ = [
+                ("type", ctypes.c_int),
+                ("serial", ctypes.c_ulong),
+                ("send_event", ctypes.c_int),
+                ("display", ctypes.c_void_p),
+                ("window", ctypes.c_ulong),
+                ("message_type", ctypes.c_ulong),
+                ("format", ctypes.c_int),
+                ("data", ClientMessageData),
+            ]
+
+        class XEvent(ctypes.Union):
+            _fields_ = [
+                ("type", ctypes.c_int),
+                ("xclient", ClientMessageEvent),
+                ("pad", ctypes.c_long * 24),
+            ]
+
+        event = XEvent()
+        event.xclient.type = 33  # ClientMessage
+        event.xclient.send_event = TRUE
+        event.xclient.display = self.dpy
+        event.xclient.window = win
+        event.xclient.message_type = wm_protocols
+        event.xclient.format = 32
+        event.xclient.data.l[0] = wm_delete
+        event.xclient.data.l[1] = CURRENT_TIME
+        # NoEventMask: deliver to the client that owns the window itself.
+        self.x11.XSendEvent(self.dpy, win, FALSE, 0, ctypes.byref(event))
+        self.sync()
+        time.sleep(0.1)
+
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
@@ -574,6 +659,12 @@ def build_parser() -> argparse.ArgumentParser:
     k.add_argument("combo")
     k.add_argument("--repeat", type=int, default=1, help="repeat count")
     k.add_argument("--interval-ms", type=int, default=60)
+
+    kd = sub.add_parser("keydown", help="press and hold a key combo (for hold gestures)")
+    kd.add_argument("combo")
+
+    ku = sub.add_parser("keyup", help="release a key combo pressed with keydown")
+    ku.add_argument("combo")
 
     t = sub.add_parser("type", help="type text via key events")
     t.add_argument("text")
@@ -609,6 +700,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     f = sub.add_parser("focus-window", help="focus a window by title substring (requires wmctrl)")
     f.add_argument("title")
+
+    cw = sub.add_parser("close-window", help="send WM_DELETE_WINDOW to the first window matching a title")
+    cw.add_argument("title")
     return p
 
 
@@ -627,6 +721,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                 inj.press_combo(args.combo)
                 if i + 1 < args.repeat:
                     time.sleep(args.interval_ms / 1000.0)
+        elif args.cmd == "keydown":
+            inj.key_down(args.combo)
+        elif args.cmd == "keyup":
+            inj.key_up(args.combo)
         elif args.cmd == "type":
             inj.type_text(args.text, interval=args.interval_ms / 1000.0 if args.interval_ms > 0 else 0)
         elif args.cmd == "click":
@@ -639,6 +737,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             inj.scroll(args.direction, args.count, x=args.x, y=args.y)
         elif args.cmd == "focus-window":
             inj.focus_window(args.title)
+        elif args.cmd == "close-window":
+            inj.close_window(args.title)
         else:
             raise X11Error(f"unknown command {args.cmd}")
         if args.delay_ms > 0:

@@ -169,17 +169,27 @@ impl SlideIn {
     }
 }
 
+/// Period of an ambient animation under reduced motion: twice the normal `long_ms`, so essential
+/// progress feedback still moves but at a calmer pace.
+pub const REDUCED_MOTION_AMBIENT_CYCLE_SECS: f32 = 2.0;
+
 /// A continuous ambient animation phase in `0.0..1.0`, looping over `long_ms`.
 ///
 /// Used by the indeterminate progress bar and ring, the visualizer background and the skeleton
-/// shimmer. When motion is reduced the phase is pinned at [`AMBIENT_STILL_PHASE`], a quarter of
-/// the cycle so the still frame shows the pills in motion rather than parked at their start.
+/// shimmer. When animations are disabled the phase is pinned at [`AMBIENT_STILL_PHASE`], a quarter
+/// of the cycle so the still frame shows the pills in motion rather than parked at their start.
+/// Under reduced motion the indicator keeps animating at half speed (essential status feedback),
+/// which is what distinguishes reduced motion from disabled animations.
 #[must_use]
 pub fn ambient_phase(ui: &Ui, tokens: &ThemeTokens) -> f32 {
     if tokens.is_static() {
         return AMBIENT_STILL_PHASE;
     }
-    let cycle = f32::from(tokens.motion.long_ms.max(1)) / 1000.0;
+    let cycle = if tokens.is_reduced_motion() {
+        REDUCED_MOTION_AMBIENT_CYCLE_SECS
+    } else {
+        f32::from(tokens.motion.long_ms.max(1)) / 1000.0
+    };
     let time = ui.input(|input| input.time) as f32;
     (time % cycle) / cycle
 }
@@ -220,9 +230,18 @@ pub fn sweep_pill(track: Rect, pill_width: f32, t: f32) -> Rect {
     )
 }
 
-/// Requests a repaint at the next frame while an ambient animation is running.
+/// Requests a repaint while an ambient animation is running.
+///
+/// Reduced motion caps the cadence at ~30 Hz to keep the calmer animation from driving a full
+/// 60 Hz repaint loop; disabled animations request nothing.
 pub fn drive_ambient(ui: &Ui, tokens: &ThemeTokens) {
-    if !tokens.is_static() {
+    if tokens.is_static() {
+        return;
+    }
+    if tokens.is_reduced_motion() {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(33));
+    } else {
         ui.ctx().request_repaint();
     }
 }

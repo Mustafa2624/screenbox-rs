@@ -1,3 +1,8 @@
+> **Authority note (2026-12-23):** this file is durable reference knowledge. Active rules, contracts and
+> acceptance are in `ui_plan/`. Batch references below (P6–P10) are historical; each maps through
+> `ui_plan/COVERAGE-MAP.md`. Status or process claims are not instructions. Where this file conflicts with
+> `ui_plan/`, `ui_plan/` wins.
+
 # Context — Architecture
 
 > Facts about the upstream architecture are verified from `/home/zain/Projects/screenbox` (commit `e267e222`).
@@ -1126,3 +1131,75 @@ shared-identity bound), `media_collection_view_model` 6, `selection_view_model` 
   `docs/RECENT_MEDIA_TRACKING.md`.
 - Update this file in each batch that finalizes a decision or changes crate structure; append batch entry to
   `batch-log.md`.
+
+## P6-B4 — Shell, route stack, search and window service (added 2026-12-23)
+
+### Crate split
+- `screenbox-ui::shell` remains free of workspace-dependency edges (check-deps R2): `mod.rs` (`ShellState`,
+  `shell_state()`, `display_mode()`, `minimal_overlay_full_width()`), `navigation.rs` (`ShellNavItem`, the static
+  item table with i18n labels/access keys/tooltips/accelerator ids, cached `ShellNavModel`, pane/back access keys),
+  `titlebar.rs` (`ShellTitleBar` wrapper over `widgets::command_bar::TitleBar`, `titlebar_rect`, `caption_order`),
+  `transitions.rs` (motion constants + `transition_scale`/`titlebar_slide`/`player_slide`/`nav_label_opacity`),
+  and `page_stack.rs` (`PageStack<R>`, `StackSnapshot<R>`, `NestedStateStore<R,S>`).
+- `screenbox-app` (new lib modules, binary `shell`/`winit_host`):
+  - `window.rs` — `WindowModeController` + exact `get_max_window_size`, `resize_window`, `compact_size` formulas and
+    `WindowCommand` outputs (SetFullscreen/SetAlwaysOnTop/SetInnerSize/SetOuterPosition/SetMaximized/Minimize/
+    SetCursorVisible). Pure, unit-tested; the winit host is the only executor.
+  - `routes.rs` — `RouteId` (24 = 22 VM pages + Main + Player), `VmKind`, `RouteSpec` (title key, P7 owner,
+    placeholder flag, static nav parent), `RouteParam` (`None`, `PlayFiles`, `NavigationMetadata`, `Search`,
+    `Entity`), `RouteId::name/from_name/vm_kind/spec/top_nav/tabs/tab_parent/selected_nav`, `route_for_nav`,
+    `title_for`. Unknown names resolve to `None`.
+  - `page_stack.rs` — `Page` trait (`route`, `title`, `owner`, `is_placeholder`, `on_navigate`, `on_back`,
+    `can_go_back`, `go_back`) + `PlaceholderPage` + `ContentFrame`: root `PageStack<RouteId>`, nested tab frame
+    (`Music` = Songs/Albums/Artists, `Videos` = FolderView/AllVideos) snapshotted on leave via
+    `NestedStateStore<RouteId, StackSnapshot<RouteId>>` and restored on return; `navigate` suppresses duplicates,
+    `go_back`, `select_tab`, `navigate_child`, `nested_can_go_back`, `nested_go_back`, `snapshot`/`restore`.
+  - `search_binding.rs` — `suggestion_icon` (`GlyphConverter.ToSearchSuggestionGlyph`), `accessible_name`
+    (`ItemLabelHelper.FormatAccessibleSearchSuggestionName`), `to_suggestion`, `SuggestionTarget`,
+    `suggestion_target`, `submit_query`, `submit_outcome`, `replace_in_place`, `closes_pane_on_submit`,
+    `changed_by_user_input`.
+  - `shell.rs` (binary module) — `Shell` state machine + egui rendering (`ShellOptions` test hooks, winit event
+    adapter, `HostCommand` enum, markers, critical error, player placeholder states, minimal overlay buttons).
+  - `winit_host.rs` (binary module) — custom winit 0.30 ApplicationHandler with egui-winit 0.38 + egui-wgpu 0.38
+    `Painter`, AccessKit `UserEvent`, repaint scheduling, host command execution, marker/quit emission.
+- `screenbox-app` dependency changes: added workspace deps `winit 0.30` (x11/wayland/rwh_06), `egui-winit 0.38`
+  (accesskit/clipboard/x11/wayland), `pollster 1`; enabled `egui-wgpu`'s `winit` feature; `eframe` moved to
+  dev-dependencies only (render_bench example). `probe.rs` removed. check-deps R2/R7 still hold
+  (`ui` does not depend on core/media/db/vlc; only app composes `screenbox-ui`).
+- `screenbox-core` `WindowContext::view_mode` remains the canonical view-mode state for P7 pages (P7-B1 wires the
+  controller updates into the context/broadcast); P6-B4's `WindowModeController` owns the same enum values and is
+  ready to drive it.
+
+### Shell/navigation contract
+- `Shell::navigate_to(route, param, source)` collapses a Visible player first (`MainPage.NavigateContent` sets
+  `PlayerVisible=false` → Minimal/Hidden), navigates the root `ContentFrame`, updates `selected_nav` via
+  `route.selected_nav(&param)`, closes overlay panes outside Expanded, emits `action name=navigate`.
+- `Shell::go_back()` mirrors `MainPage.TryGoBack`: overlay pane (Compact/Minimal) → visible player (window mode
+  exit or collapse) → nested frame → root frame; emits `action name=back handled=... stage=...`.
+- `Shell::ui(ui)` renders Mica-like backdrop, the titlebar (`ShellTitleBar`, with the always-visible Back arrow in
+  its leading 48 pt slot and Close-only caption) above overlays, NavigationView starting below the titlebar (y=48;
+  toggle row first, then search, then items), content placeholder at `(inline_nav, 48)` (minimal closed: below the
+  40 pt header row), mini bar when `PlayerVisibilityState::Minimal`, player overlay when `Visible`, critical error
+  when set. Content/nav chrome uses the P6-B2 widgets; `NavigationOutcome.controls` reports every clickable rect for
+  E2E `control` markers.
+- Input path: `WindowEvent` → `Shell::on_window_event` → `dispatch` (registry + `InputContext`) → typed
+  `InputAction` → shell state/window commands; consumed events are not passed to egui-winit. `InputContext` derives
+  focus from egui's `text_edit_focused`, IME from winit IME events, dialog state from critical error, player flags
+  from visibility/window mode and placeholder media session, nav/breadcrumb state from display mode.
+
+### Documentation map
+- `context/ui-design.md` §9: route table, nav item/icon/key table, breakpoints/titlebar, search behaviour, window
+  mode + platform limitations, placeholders/owners, test hooks, markers, goldens.
+- `context/testing-and-input.md`: P6-B4 E2E commands and evidence (appended).
+
+### P6-B4 review corrections (2026-12-23)
+
+- `ContentFrame` back stack now stores a parameter per root back entry; `ContentSnapshot` includes the current and
+  back parameters; `go_back` re-runs `on_navigate` with the restored parameter so titles/selection survive Back.
+  Same-route navigation with a different parameter pushes a fresh entry (`PageStack::navigate_new_entry`); identical
+  route+param is suppressed; nav-item duplicate suppression lives in `Shell::navigate_item`.
+- `Shell` keeps `controls_hidden`, `force_closed`, `last_layout_mode`, transition state and key-tip state; window
+  controller clears saved bounds on external fullscreen loss and rejects non-finite resize inputs; host wires
+  AccessKit initial/deactivation events and external fullscreen changes.
+- `window::resize_window` rejects NaN/infinity/negative; `on_fullscreen_changed` clears saved bounds.
+- `RouteId::nav_for_vm` maps only the seven top-level page view-models (others clear selection).

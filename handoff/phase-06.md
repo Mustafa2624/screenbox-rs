@@ -1,3 +1,7 @@
+> **Authority note (2026-12-23):** historical ledger. P6 delivered (acceptance re-verified by `ui_plan` U0–U5);
+> P7–P10 are frozen and superseded by `ui_plan/` (see `ui_plan/COVERAGE-MAP.md`). Live status lives in
+> `ui_plan/LEDGER.md` and `handoff/CURRENT.md`.
+
 # Handoff Ledger — Phase 6: Fluent UI Foundation, Input System & App Shell
 
 Plan: `../plan/phase-06-ui-foundation.md` · Active handoff: `CURRENT.md`
@@ -6,8 +10,8 @@ Plan: `../plan/phase-06-ui-foundation.md` · Active handoff: `CURRENT.md`
 |---|---|---|---|
 | P6-B1 | Design tokens, typography, icons & theme | DONE | 2026-12-20 |
 | P6-B2 | Fluent component library (egui/wgpu) | DONE | 2026-12-20 |
-| P6-B3 | Input system, accelerators & gestures | PENDING | — |
-| P6-B4 | Navigation shell, page stack & window modes | PENDING | — |
+| P6-B3 | Input system, accelerators & gestures | DONE | 2026-12-23 |
+| P6-B4 | Navigation shell, page stack & window modes | DONE | 2026-12-23 |
 
 ---
 
@@ -89,34 +93,93 @@ the keyboard contracts the widgets already implement.
 
 ## P6-B3 — Input system, accelerators & gestures
 
-- **Status:** PENDING · **Plan:** ../plan/phase-06-ui-foundation.md#p6-b3---input-system-accelerators--gestures
+- **Status:** DONE 2026-12-23 · **Plan:** ../plan/phase-06-ui-foundation.md#p6-b3---input-system-accelerators--gestures
 
-### What is being done
-Extract the complete upstream accelerator table; implement scoped accelerator registry/dispatch, pointer/mouse/DnD
-handling, and touchpad gesture state machine mapped to `PlaybackActionKind` settings.
+### What was done
+`screenbox-ui::input::{actions,keyboard,accelerators,pointer,gestures}`: typed `InputAction`/`InputScope`/
+`EnabledCondition`/`RepeatPolicy`/`InputContext`, physical `KeyCode` (evdev/OEM/numpad) + chord/tooltip formatting,
+96-entry typed `REGISTRY` mirroring `tests/fixtures/accelerators.json` (80 XAML + 1 commented Space + 16 code-behind),
+scoped dispatch (dialog > popup/menu > player > page/list > shell > global; text-input/IME ownership; disabled/repeat),
+`PlayPauseHold` 500 ms state machine, pointer/wheel/cursor/DnD decisions, touchpad heuristic + `PlayerGestures`.
+`screenbox-app::input_bindings` maps UI action/OSD kinds to core enums and wraps dispatch/hold/gestures; the probe
+routes egui key events through the registry (no ad-hoc shortcuts). `scripts/extract-accelerators.py` builds the
+fixture; `context/ui-design.md` §8 holds the 96-row table, Linux key map, gesture→action map, pointer/DnD rules and
+OSD glyphs.
 
-### How it is being done
-Planned tasks T6.3.1–T6.3.5; table diff test against extracted upstream accelerators (document platform diffs);
-gesture vector tests from `TouchpadHelperTests`; injected-input smoke for 10+ shortcuts.
+### How it was done
+T6.3.1–T6.3.5 (pure layer + bindings + smoke); fixture-diff registry tests, precedence/focus/disabled/repeat/hold
+tests, gesture vectors, app binding tests; probe routed through `InputBindings`; E2E harness closes via
+`WM_DELETE_WINDOW` (`input_inject.py close-window`) instead of an out-of-registry quit key.
 
-### What should be done next
-After P6-B2 + P2-B5: implement input modules + bindings, verify table diff + focus precedence + gesture tests, record
-full accelerator/gesture tables in `context/ui-design.md`, promote P6-B4.
+### What was done next
+Winit event-loop hookup and the full injected-input E2E matrix were **promoted to P6-B4 T6.4.6** to remove the
+B3/B4 boundary ambiguity. P6-B3 gate passed 2026-12-23 (fmt, clippy, tests, check-deps, check-generated, workspace
+check, 8/8 E2E on headless X11, native Wayland marker smoke).
 
 ---
 
 ## P6-B4 — Navigation shell, page stack & window modes
 
-- **Status:** PENDING · **Plan:** ../plan/phase-06-ui-foundation.md#p6-b4---navigation-shell-page-stack--window-modes
+- **Status:** IN_PROGRESS (opened 2026-12-23) · **Plan:** ../plan/phase-06-ui-foundation.md#p6-b4---navigation-shell-page-stack--window-modes
+- **Added scope (promoted from P6-B3, 2026-12-23):** T6.4.6 winit event-loop hookup feeding `InputBindings`, full
+  shell/player injected-input E2E matrix on X11 + native Wayland, plus its gate bullet and handoff update.
 
 ### What is being done
 Implement window creation/custom chrome, NavigationView shell (items/compact breakpoints/title bar area/mini player),
 page-stack framework for all 22 routes, and window modes (normal/fullscreen/compact-overlay PiP/mini/audio-only hooks).
 
 ### How it is being done
-Planned tasks T6.4.1–T6.4.5; placeholder pages; E2E injected navigation across all routes via clicks + shortcuts with
-goldens at default/compact widths and light/dark.
+Tasks T6.4.1–T6.4.5 plus promoted T6.4.6 (input backend hookup + injected-input E2E); placeholder pages; E2E
+injected navigation across all routes via clicks + shortcuts with goldens at default/compact widths and light/dark.
 
 ### What should be done next
 After P6-B2/B3: build shell + routes + mode transitions, verify Wayland/X11 behavior/limitations, run navigation E2E +
 goldens, document route/window tables; Phase 6 complete → promote P7-B1.
+
+---
+
+## P6-B4 — Navigation shell, page stack & window modes (DONE 2026-12-23)
+
+- **Status:** DONE 2026-12-23 · **Plan:** ../plan/phase-06-ui-foundation.md#p6-b4---navigation-shell-page-stack--window-modes
+
+### What was done
+- `screenbox-ui::shell` (`mod`, `navigation`, `titlebar`, `transitions`, `page_stack`): `ShellState`/`shell_state`,
+  breakpoints, nav item/icon/access-key/tooltip model, titlebar wrapper, motion constants, generic `PageStack`,
+  `StackSnapshot`, `NestedStateStore`; NavigationView gained `.pane_keys(false)`, `.minimal_full_overlay(true)`,
+  `.tooltip/.access_key` on `NavItem`, back-button own header row, and `NavigationOutcome.controls` rects;
+  `TitleBar` gained `.active(bool)` inactive caption tint; `app_icon` embeds the upstream`Square44x44Logo.png`.
+- `screenbox-app`: `window.rs` (`WindowModeController`, exact `get_max_window_size`/`resize_window`/`compact_size`),
+  `routes.rs` (24 routes = 22 VM pages + Main/Player, params, titles, owners, nested tabs, selection resolution),
+  `page_stack.rs` (`Page` trait, `PlaceholderPage`, `ContentFrame` with nested snapshot/restore and duplicate
+  suppression), `search_binding.rs`, `shell.rs` (real shell UI + state machine + markers), `winit_host.rs` (custom
+  winit 0.30 + egui-winit 0.38 + egui-wgpu 0.38 host, raw event → registry dispatch, AccessKit, repaint scheduling);
+  `probe.rs` retired; `cli`/`e2e`/`manifest` moved into the lib crate; `eframe` moved to dev-dependencies.
+- Search: real `screenbox_media::search` suggestions/selection/submit/clear/Escape/empty-template; deterministic
+  `SCREENBOX_E2E_SEARCH_FIXTURE` test hook; media choose opens the placeholder player overlay (deferred playback,
+  no fake OSD); detail navigation clears selection; submit trims and navigates SearchResult placeholder.
+- Window modes: fullscreen F/F11/Escape, compact overlay Ctrl+M (240×240 audio), bounds restore in-session,
+  external fullscreen loss reset, compact ignores fullscreen, mini-player Minimal state (40 pt bar + Restore),
+  Visible full-window placeholder, navigation collapses player, cursor state, no minimum size, default 1280×720,
+  `--geometry` hook, no window-state persistence, Wayland graceful always-on-top fallback.
+- Critical error state (titlebar Standard 32/margin 16, ErrorInfo with sad face/message/info/GitHub link, shortcuts
+  disabled through dialog context).
+- User-reported defects recorded/fixed in `Current batch/P6-B4_Problems.md`: (1) back button no longer pushes the pane toggle —
+  back takes the 48 pt leading titlebar slot and the hamburger sits on its own row below; (2) real upstream app
+  icon extracted and used in titlebar + window icon (same in light/dark); (3) native Wayland exit segfault fixed by
+  dropping egui-winit's `smithay-clipboard` feature (clipboard crash on teardown).
+- E2E harness: 17 builtin cases (`shell_navigation`, `shell_compact`, `shell_minimal`, `shell_search`,
+  `shell_search_details`, `window_modes`, `input_matrix`, `critical_error`, `dnd_drop`, `input`, `click`, `scroll`,
+  `startup`, `idle-memory`, CLI); `input_inject.py` `keydown`/`keyup`; goldens `tests/golden/p6-b4/` via
+  `scripts/capture_shell_goldens.sh`.
+- Docs: `context/ui-design.md` §9 (routes, nav table/keys, breakpoints/titlebar, search, window modes + platform
+  limitations, placeholders/owners, hooks/markers, goldens), `context/architecture.md` P6-B4 section,
+  `context/batch-log.md` P6-B4 entry, `context/testing-and-input.md` P6-B4 section, `scripts/README.md`.
+
+### What was done next
+Phase 6 is complete; P7-B1 starts the production composition root, real startup/library fetch, notifications and
+activation using the P6-B4 shell. Placeholder pages are replaced by their owning P7 batches.
+
+
+## UI rules
+
+Active UI rules: `ui_plan/PROTOCOL.md` + `ui_plan/contracts/` (see `AGENTS.md`). The legacy P6 summary was removed from the tree on 2026-12-23.

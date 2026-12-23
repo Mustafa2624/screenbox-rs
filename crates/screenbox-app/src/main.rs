@@ -11,12 +11,12 @@
 
 use screenbox_core::runtime::diagnostics::{LogHandle, LoggingOptions, init_logging, install_panic_hook};
 
-mod cli;
-mod e2e;
-mod manifest;
 mod platform;
-mod probe;
 mod services;
+mod shell;
+mod winit_host;
+
+use screenbox_app::{cli, e2e, manifest};
 
 fn main() -> std::process::ExitCode {
     let args = match cli::Args::parse(std::env::args().skip(1)) {
@@ -78,7 +78,7 @@ fn main() -> std::process::ExitCode {
     let result = if args.services_check {
         services::run_services_check(&args)
     } else {
-        probe::run(&args, &dirs)
+        winit_host::run(&args, &dirs)
     };
     log.flush();
     match result {

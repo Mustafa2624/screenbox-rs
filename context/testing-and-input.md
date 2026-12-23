@@ -1,3 +1,7 @@
+> **Authority note (2026-12-23):** this file is durable reference knowledge. Active test requirements are in
+> `ui_plan/TEST-STRATEGY.md` and the contract of the component being tested. Status or process claims below are
+> historical, not instructions. Where this file conflicts with `ui_plan/`, `ui_plan/` wins.
+
 # Context — Testing, Manual Input Injection & Environment
 
 ## 1. Reference machine environment (verified 2026-12-16)
@@ -178,6 +182,50 @@ per step, GUI cases launch before using the app and always quit, CLI cases never
 run with no display and no binary, so `scripts/ci.sh` executes them on a headless runner.
 
 
+### egui MCP inspection (egui_mcp + egui_inspection)
+
+Functional UI inspection is MCP-first (policy: `handoff/PROTOCOL.md` § "UI inspection policy (MCP-first)"). The
+`egui` MCP server exposes these tools (verified in the OpenCode catalog 2026-12-22): `ui_attach`, `ui_status`,
+`ui_widget_tree`, `ui_get_widget`, `ui_click`, `ui_hover`, `ui_drag`, `ui_scroll`, `ui_press_key`, `ui_type_text`,
+`ui_resize`, `ui_wait_for`, `ui_screenshot`, `ui_batch`, `ui_disconnect`.
+
+Prerequisite: the egui app must be built with eframe's `inspection` feature and launched with `EGUI_INSPECTION`
+set. eframe 0.38.1 supports it (`inspection = ["dep:egui_inspection", "accesskit"]`); the workspace eframe features
+(`wgpu`, `x11`, `wayland`, `accesskit`, `default_fonts`) do not enable it, so pass the dependency feature on the
+command line:
+
+```
+EGUI_INSPECTION=1 DISPLAY=:7 WINIT_UNIX_BACKEND=x11 \
+  cargo run -p screenbox-ui --example widgets_gallery --features eframe/inspection -- --page buttons
+```
+
+`EGUI_INSPECTION` values: unset/empty/`0`/`false` disable; `1`/`true` bind `127.0.0.1:5719`; anything else is a
+`host:port` bind address. Then `ui_attach()` (defaults to 127.0.0.1:5719), reuse the running instance, and
+`ui_disconnect()` when done. `ui_batch([...])` combines act + observe in one round trip. `ui_widget_tree` is
+abridged (no bounds, long text cut); `ui_get_widget(id)` returns the full text, bounds and parent. Locators (`id`,
+`role`, `label_contains`, `content_contains`, `value_contains`, `pos`) are preferred over raw coordinates.
+
+Screenshots: `ui_screenshot` is for quick visual inspection; formal goldens stay on the deterministic headless
+Xwayland capture path (`scripts/headless_x.sh` + `scripts/screenshot_x11.py`). Screenshots are visual evidence, not
+proof that a control responded.
+
+Fallback: if `ui_attach` cannot connect, check that the app was built with `inspection`, that `EGUI_INSPECTION` is
+set, and that something listens on 5719 (`ss -ltn | grep 5719`). Record the exact blocker, then use automated tests
+plus a limited screenshot fallback. Never claim MCP verification without a real session.
+
+**Delegation (mandatory for the main agent).** When the user asks to test/inspect/verify UI components or the
+Widgets Gallery, the main agent delegates the interactive work to the `p6b2-problem-auditor` subagent (SubQ
+Savant 1.4) instead of doing it itself. The auditor uses this MCP workflow, probes mouse/keyboard/focus/scroll/
+menus/popups/state changes, reasons about implicit UX requirements, reports confirmed/suspected/untested findings
+separately, and must not modify code or fix defects. For P6-B2 it writes `Current batch/P6-B2_Problems.md` append-only (earlier
+findings preserved). The main agent keeps running builds/unit/integration/CI checks, avoids editing components
+under inspection, reviews the findings before declaring testing complete, and asks the same subagent to re-test
+after a fix. Full rule: `handoff/PROTOCOL.md` § "UI testing delegation (mandatory)".
+Status (2026-12-22): MCP tools registered in OpenCode; a live session against the gallery was demonstrated
+(attach, widget tree, click, hover, scroll, key press, text typing, resize, wait, screenshot, batch, disconnect).
+The default workspace build does not enable `inspection`, so future runs must pass
+`--features eframe/inspection` and set `EGUI_INSPECTION=1`.
+
 ## 3. Upstream test suite inventory (verified)
 
 - `Screenbox.Core.Tests`: **40 classes, 47 files, 8,542 lines, 273 `[Test]` methods** (TUnit framework); README
@@ -213,10 +261,12 @@ Planned/required scenarios (created batch-by-batch): `shell_startup` (P7-B1), `h
 
 ## 5. Tooling & commands
 
+- egui MCP: `EGUI_INSPECTION=1 cargo run -p screenbox-ui --example widgets_gallery --features eframe/inspection -- --page buttons`, then `ui_attach()` (see §2 "egui MCP inspection")
 - `python3 scripts/input_inject.py --display :0 key ctrl+h`
 - `python3 scripts/input_inject.py focus-window "Screenbox"` (wmctrl title)
 - `scripts/screenshot.sh out.png [title]`
-- For visual checks use images via read tool (view PNG) — golden compare script comes in P9-B2.
+- For visual checks use images via read tool (view PNG); `scripts/compare_widget_goldens.py` is the
+  tolerance-based P6-B2 golden gate (`--candidate DIR` or `--capture`, `DISP_LOW`/`DISP_HIGH` for capture).
 - Environment isolation for tests: set `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` to temp dirs; set
   `WINIT_UNIX_BACKEND=x11`, `SCREENBOX_TEST=1`; `SCREENBOX_LIBVLC_DIR=$HOME/.local/share/cone-player/usr/lib`.
 - Full docs with final exact commands go into this file after P0-B4/P9.
@@ -235,7 +285,7 @@ Planned/required scenarios (created batch-by-batch): `shell_startup` (P7-B1), `h
 - **200 % scale** is obtained natively with `WINIT_X11_SCALE_FACTOR=2` on a 2560x1440 headless display
   (`scripts/headless_x.sh start 8 2560x1440`); the app logs `P6B1_GALLERY_SCALE … dpi=192.0` and the window is
   2560x1440 physical for the same 1280x720 logical layout.
-- **Native Wayland:** `WAYLAND_DISPLAY=screenbox-hl-wl WINIT_UNIX_BACKEND=wayland` starts and renders, but headless
+- **Native Wayland (P6-B2 gate re-run 2026-12-23):** `env -u DISPLAY WAYLAND_DISPLAY=screenbox-hl-wl WINIT_UNIX_BACKEND=wayland target/release/examples/widgets_gallery --page <page> --theme dark --motion disabled` starts and logs the `P6B2_GALLERY` marker on all 7 pages (`buttons inputs selection navigation overlays collections feedback`, 7/7) against the headless Weston socket (`scripts/headless_x.sh start 9 1280x720`). Pixel goldens and injected input remain Xwayland-only; headless Weston has no screen-capture protocol. (Earlier note:) `WAYLAND_DISPLAY=screenbox-hl-wl WINIT_UNIX_BACKEND=wayland` starts and renders, but headless
   Weston has no `wlr-screencopy`/XDG capture protocol (`grim` refuses) and there is no `wtype`/`ydotool`, so
   pixel goldens and injected input stay Xwayland-only. Wayland runs are verified from stdout markers.
 - [ ] P0-B4: create remaining harness scripts + app hooks contract; prove end-to-end probe; document fixture inventory.
@@ -243,3 +293,54 @@ Planned/required scenarios (created batch-by-batch): `shell_startup` (P7-B1), `h
 - [ ] P8: MPRIS test tool (`gdbus`/`busctl`/`playerctl` availability to verify), D-Bus private bus harness.
 - [ ] P9-B2: golden compare tooling/tolerances; backend (Wayland/X11) quirks; `dbus-run-session` tests.
 - [ ] P9-B4: fuzz/soak commands and results.
+
+### P6-B3 input/E2E notes (2026-12-23)
+
+- `input_inject.py close-window <title>` sends `WM_PROTOCOLS`/`WM_DELETE_WINDOW` (the window-manager close path, no WM
+  needed, works on Xwayland `:9`). There is **no app quit shortcut** — upstream `Ctrl+Q` is `NavigateQueue`; the E2E
+  runner's `{"quit": "close"}` mode uses this message (`"kill"` still SIGTERMs for hard failures).
+- `tests/e2e/runner.py --case input` now exercises the P6-B3 registry through `screenbox-app::probe` on headless
+  Xwayland `:9`: `ctrl+e` toggles pane (visible 0→1), `ctrl+f` focuses search, typing `beethoven` emits `text` with no
+  bare-key `navigate`, `ctrl+h` → Home, `ctrl+u` → Music, `alt+Left` → Back; closes via `WM_DELETE_WINDOW`, exit 0.
+- Native Wayland smoke (markers only; XTEST cannot target native Wayland, no `wtype`/`ydotool`):
+  `env -u DISPLAY WAYLAND_DISPLAY=screenbox-hl-wl WINIT_UNIX_BACKEND=wayland target/release/screenbox --test-mode
+  --exit-after 1500 ...` → `first_frame ms=94.6`, `texture`, `frame n=57`, `quit`, `shutdown reason=clean`, exit 0.
+- Winit event-loop hookup (`raw_input_hook`/`output_hook`, physical evdev keys, pointer/wheel/DnD/gamepad) and the
+  full injected-input matrix are promoted to P6-B4 T6.4.6 (plan `phase-06-ui-foundation.md`).
+
+
+## P6-B4 shell E2E, input matrix, goldens & Wayland smoke (2026-12-23)
+
+- **Host:** `crates/screenbox-app/src/winit_host.rs` (custom winit 0.30 + egui-winit 0.38 + egui-wgpu 0.38
+  `Painter`, AccessKit via `egui_winit::State::init_accesskit`, `WgpuSetup::from_display_handle`), replacing
+  eframe and the retired `probe.rs`. `egui-winit`'s `clipboard` feature is disabled (smithay-clipboard worker crashed
+  during Wayland teardown — see `Current batch/P6-B4_Problems.md` #3); the fallback in-app clipboard remains.
+- **Harness additions:** `scripts/input_inject.py` gained `keydown`/`keyup` (held combos); `tests/e2e/runner.py`
+  gained `click_control` (newest `control` marker label, root `sx/sy`), `keydown`, `keyup`, `drag`, and 17 builtin
+  cases: `startup`, `input`, `click`, `scroll`, `idle-memory`, `shell_navigation`, `shell_compact`,
+  `shell_minimal`, `shell_search`, `shell_search_details`, `window_modes`, `input_matrix`, `critical_error`,
+  `dnd_drop`, `bad-args`, `print-dirs`, `print-manifest`.
+- **Shell markers:** `SBX_E2E window created=1`, `first_frame ms=`, `frame n= fps= p50= p95= max=`, `quit reason=`,
+  `state state= mode= width= pane= route= title= selected= back= player= view_mode=`, `window_mode`, `player`,
+  `error`, `control label= x= y= w= h= sx= sy=`, `action name=...`, `input action= scope= id= repeat=`, `text`,
+  `search`, `search_suggestions`, `suggestion`, `search_highlight`, `wheel`, `gesture`, `hold`, `dnd`, `shutdown`.
+  Marker table and test hooks live in `context/ui-design.md` §9.7.
+- **Test-mode hooks:** `SCREENBOX_E2E_THEME`, `SCREENBOX_E2E_CRITICAL_ERROR`, `SCREENBOX_E2E_MEDIA`,
+  `SCREENBOX_E2E_SEARCH_FIXTURE`, `SCREENBOX_E2E_GAMEPAD`, `SCREENBOX_E2E_DROP` (all gated by `--test-mode`).
+- **E2E run (X11, headless `:9`):** `scripts/headless_x.sh start 9 1280x720`; then
+  `python3 tests/e2e/runner.py run --display :9 --bin target/release/screenbox` — all cases pass (evidence with
+  timings in `context/batch-log.md`).
+- **Native Wayland smoke (markers only):** `env -u DISPLAY WAYLAND_DISPLAY=screenbox-hl-wl
+  WINIT_UNIX_BACKEND=wayland target/release/screenbox --test-mode --exit-after 1500 --data-dir ...` must exit 0
+  with `window created=1`, `first_frame`, `state ...`, `quit`, `shutdown reason=clean`. XTEST/capture stay X11-only.
+- **Goldens:** `scripts/capture_shell_goldens.sh` (defaults `:7`/`:8`, `DISP_LOW`/`DISP_HIGH` override) writes
+  `tests/golden/p6-b4/shell-{expanded,compact,minimal,critical}-{light,dark}-100.png` and
+  `shell-expanded-{light,dark}-200.png`.
+- **Limitations:** XTEST cannot inject touch swipe/pinch, gamepad or OS drag-and-drop; those use unit/gesture tests plus
+  the documented `SCREENBOX_E2E_GAMEPAD`/`SCREENBOX_E2E_DROP` hooks. Winit auto-repeat and horizontal wheel surfaces
+  are unit-covered; XTEST wheel is vertical only. Native Wayland has no injection/capture path.
+
+
+## UI rules
+
+Active UI rules: `ui_plan/PROTOCOL.md` + `ui_plan/contracts/` (see `AGENTS.md`). The legacy P6 summary was removed from the tree on 2026-12-23.

@@ -42,7 +42,13 @@ screenbox-vlc = { path = "crates/screenbox-vlc", version = "0.1.0" }
 eframe = { version = "0.38", default-features = false, features = ["wgpu", "x11", "wayland", "accesskit", "default_fonts"] }
 egui = "0.38"
 # Native wgpu texture registration for the video surface (P4-B5). Versions track eframe 0.38 / egui 0.38.
-egui-wgpu = "0.38"
+egui-wgpu = { version = "0.38", features = ["winit"] }
+# Window host for the app binary (P6-B4 T6.4.6): the custom winit event loop replaces eframe so raw
+# winit keyboard/pointer/wheel/DnD events reach the P6-B3 input registry before egui collapses them.
+winit = { version = "0.30", default-features = false, features = ["x11", "wayland", "rwh_06"] }
+egui-winit = { version = "0.38", default-features = false, features = ["accesskit", "wayland", "x11"] }
+# Blocking on the async egui-wgpu `Painter::new`/`set_window` inside the winit callbacks.
+pollster = "1"
 wgpu = "30"
 # Session-bus inhibitors (`org.freedesktop.ScreenSaver` / `org.gnome.SessionManager`) for playback (P4-B5).
 zbus = "5"

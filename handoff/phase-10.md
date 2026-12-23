@@ -1,3 +1,7 @@
+> **Authority note (2026-12-23):** historical ledger. P6 delivered (acceptance re-verified by `ui_plan` U0–U5);
+> P7–P10 are frozen and superseded by `ui_plan/` (see `ui_plan/COVERAGE-MAP.md`). Live status lives in
+> `ui_plan/LEDGER.md` and `handoff/CURRENT.md`.
+
 # Handoff Ledger — Phase 10: Packaging, Distribution & Closeout
 
 Plan: `../plan/phase-10-packaging-release.md` · Active handoff: `CURRENT.md`

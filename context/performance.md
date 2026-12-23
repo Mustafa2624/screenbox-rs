@@ -1,3 +1,8 @@
+> **Authority note (2026-12-23):** this file is durable reference knowledge. Active rules, contracts and
+> acceptance are in `ui_plan/`. Batch references below (P6–P10) are historical; each maps through
+> `ui_plan/COVERAGE-MAP.md`. Status or process claims are not instructions. Where this file conflicts with
+> `ui_plan/`, `ui_plan/` wins.
+
 # Context — Performance & Memory Budgets, Measurements
 
 Reference machine: Linux x86_64 (Hyprland/Wayland + Xwayland), rustc 1.100.1, as of 2026-12-16. All actuals are
@@ -420,6 +425,16 @@ allocations are unchanged by the fixes: `list` builds 15 of 10,000 rows with 9.4
 still 0.00–0.10 allocs/frame above the empty baseline (`raw` 0.02, `boxes` −0.11, `textonly` 0.10, `anim` 0.03,
 `widgets` −0.14), and the container floors are unchanged (`scroll` 8.53, `rawedit` 8.57, `textbox` 11.55).
 
+**Re-run after the P6-B2 parity audit (2026-12-22)** — `scripts/widgets_bench.py --page list --display 9` on the
+same host while the desktop and another gallery instance were busy (load average 2.6–3.9): `list` 55.8 fps
+(`p50` 16.0 ms, runs 52.5/51.6/55.8, `ui()` 0.287 ms p95), i.e. below the 58 fps gate on that loaded run though
+the widget cost is unchanged from the 59–60 fps runs above; the headless vsync ceiling and the host load set the
+frame rate. Allocation scaling still passes: `list` 11.63 allocs/frame at 100 rows vs 11.88 at 10,000 (Δ 0.25 ≤ 0.5)
+and 15 of 10,000 rows built per frame. On the same loaded host (`--no-build`): `grouped` 49.6 fps (ui 0.149 ms p95),
+`controls` 61.7 (0.145 ms), `grid` 32.9 (0.201 ms, presentation-bound, not gated) — each depressed by the host load
+(earlier idle runs: 61.4 / 77.6 / 43.9). The widget `ui()` cost barely moved, confirming the load sits outside the
+library.
+
 ## 4. Design rules behind the budgets
 
 Canonical media entities in a slot store (`Arc`/id) with thin container wrappers; bounded LRU image/texture cache keyed
@@ -427,3 +442,38 @@ by visible viewport; virtualized lists; lazy metadata/artwork decode; `Arc<str>`
 `String`/`Vec` allocation in per-frame UI paint paths (egui immediate mode needs careful buffer reuse — verify spike!);
 reused video frame buffers + 3-slot ring; tokio runtime bounded ≤ min(4, cores) + bounded blocking pool; release profile
 `opt-level=3`, thin LTO, `codegen-units=1`, `strip`, `panic=abort`; allocator choice (glibc vs mimalloc) measured by RSS.
+
+**Re-run after P6-B2 completion + defect rounds (2026-12-23)** — `scripts/widgets_bench.py --page <page> --display 9`
+(release bench, best of 3, headless Xwayland; `list`/`grouped`/`controls` gated at >= 58 fps):
+
+| Page | Steady fps (runs) | ui() p95 | allocs/frame above empty | bytes/frame | 100 vs 10,000 delta |
+|---|---|---|---|---|---|
+| `list` | **61.1** (59.6, 60.1, 61.1) | 0.099 ms | 11.614 | 8,044 | 0.048 |
+| `grouped` | **63.3** (62.2, 63.3, 59.7) | 0.098 ms | 11.703 | 6,084 | 0.097 |
+| `controls` | **79.0** (79.0, 79.0, 78.9) | 0.082 ms | 11.673 | 8,069 | n/a |
+| `grid` (not gated, presentation-bound) | 44.5 (44.3, 44.0, 44.5) | 0.126 ms | 11.630 | 16,134 | 0.000 |
+
+All three gated pages pass the 58 fps gate and the 100-vs-10,000 row allocation-scaling gate (<= 0.5). The
+first run of this pass caught a regression from the grouped-list keyboard work: `GroupedListView` built a
+10,000-entry `item_flats` vector every frame (90 KB/frame), dropping `grouped` to 48.8 fps (runs 47.6/48.8/48.6);
+replacing it with `item_flat_at`/`item_position` over the group list (O(groups)) and making the focus check O(1)
+restored 63.3 fps and cut grouped bytes/frame to 6,084. The collection allocation floor (~11.6 allocs/frame)
+remains egui's `ScrollArea::show_rows`/`TextEdit`, not the widget paint path (see the pure-page table above).
+
+Pure paint-path pages in the same run (`--no-build`, allocations/frame above the `empty` baseline, gate <= 0.5):
+`raw` -0.078, `boxes` 0.026, `textonly` -0.046, `anim` -0.059, `widgets` 0.055 — all pass, i.e. the library's
+own paint path adds no steady-state allocations; container floors: `scroll` 8.520 (egui ScrollArea), `textbox`
+11.684 (ScrollArea + TextEdit churn).
+
+**Independent performance review (2026-12-23, `performance-specialist`; full report in `Subagent findings/PERFORMANCE_FINDINGS.md`)** —
+release `widgets_bench`, display 9 headless Xwayland, host load 2.0–3.0: `grouped` 61.5 fps (PASS), `controls` 75.4
+(PASS), `list` 57.8 (FAIL on that loaded run; `ui()` p95 only 0.094 ms, 15 rows built, earlier runs 61.1/59.7/63.3),
+`grid` 42.9 informational; alloc scaling PASS (`list` delta 0.066, `grid` 0.172, `grouped` 0.043); pure pages PASS
+(raw -0.102, boxes 0.012, textonly -0.189, anim -0.064, widgets -0.094 allocs/frame above `empty`); container
+floors scroll 8.621, textbox 11.457. Hot-path fixes after the review: grouped list paints only the arithmetic
+visible item range (no O(group size) walk), Avatar mesh cache is one bounded entry per avatar (rect+alpha keyed,
+all 48 wedges), initials cached, AsyncImage cache bounded to 64 sources. Targeted rerun after fixes: `grouped`
+62.5 fps (62.5/61.2/61.6, ui p95 0.081 ms, delta 0.140), `list` 60.0 fps (runs 58.7/41.9/60.0, best-of-3 PASS,
+ui p95 0.101 ms, delta 0.051). Residual minor non-gated allocations: `group_layout` Vec, `selected.contains` linear
+per visible row, `menu::navigable` Vec per open surface, CommandBar overflow Vec/sort, named AsyncImage AccessKit
+label String.

@@ -73,15 +73,22 @@ pub enum Variant {
     AppBar,
     /// Borderless link text.
     Hyperlink,
-    /// Destructive action (delete, clear, remove).
+    /// Destructive action (delete, clear, remove): error text on a transparent fill.
     Danger,
+    /// Filled destructive primary action: the accent button shape with the critical fill, as
+    /// `DeletePlaylistDialog.xaml` re-points `AccentButtonBackground` at `SystemFillColorCritical`
+    /// (DEF-035).
+    DangerFilled,
 }
 
 impl Variant {
     /// Whether the variant paints an outline at rest.
     #[must_use]
     pub const fn has_border(self) -> bool {
-        matches!(self, Self::Standard | Self::Accent | Self::Danger)
+        matches!(
+            self,
+            Self::Standard | Self::Accent | Self::Danger | Self::DangerFilled
+        )
     }
 
     /// Whether the variant is transparent at rest.
@@ -176,7 +183,7 @@ pub fn control_colors(tokens: &ThemeTokens, variant: Variant, state: State, sele
                 text: palette.on_accent,
                 border: palette.accent,
             },
-            _ if selected => ControlColors {
+            _ if selected && matches!(variant, Variant::Standard) => ControlColors {
                 fill: palette.accent,
                 text: palette.on_accent,
                 border: palette.accent,
@@ -193,7 +200,12 @@ pub fn control_colors(tokens: &ThemeTokens, variant: Variant, state: State, sele
         };
     }
 
-    if selected && matches!(variant, Variant::Standard | Variant::Subtle | Variant::AppBar) {
+    // WinUI default `ToggleButton` checked state is the accent fill. `SubtleToggleButtonStyle`
+    // (used by `PlayerToggleButtonStyle` for Shuffle/Repeat/Volume) overrides its Checked states
+    // with the subtle resources (`Button.xaml:204,290-350`): transparent at rest, the same subtle
+    // hover/press fills as unchecked, so a subtle toggle never turns accent — its content/glyph is
+    // what shows the checked state.
+    if selected && matches!(variant, Variant::Standard) {
         let fill = match state {
             State::Pressed => palette.accent.shade(0.85),
             State::Hover => palette.accent_secondary,
@@ -234,9 +246,10 @@ pub fn control_colors(tokens: &ThemeTokens, variant: Variant, state: State, sele
             border: ControlColors::TRANSPARENT,
         },
         Variant::Subtle => ControlColors {
+            // `SubtleButtonBackgroundPointerOver/Pressed` = `SubtleFillColorSecondary/Tertiary`.
             fill: match state {
-                State::Pressed => palette.control_secondary,
-                State::Hover => palette.control,
+                State::Pressed => subtle_fill_selected(tokens),
+                State::Hover => subtle_fill(tokens),
                 _ => ControlColors::TRANSPARENT,
             },
             text: if state == State::Pressed {
@@ -248,8 +261,8 @@ pub fn control_colors(tokens: &ThemeTokens, variant: Variant, state: State, sele
         },
         Variant::AppBar => ControlColors {
             fill: match state {
-                State::Pressed => palette.control_secondary,
-                State::Hover => palette.control,
+                State::Pressed => subtle_fill_selected(tokens),
+                State::Hover => subtle_fill(tokens),
                 _ => ControlColors::TRANSPARENT,
             },
             text: palette.text_primary,
@@ -266,14 +279,62 @@ pub fn control_colors(tokens: &ThemeTokens, variant: Variant, state: State, sele
         },
         Variant::Danger => ControlColors {
             fill: match state {
-                State::Pressed => palette.control_secondary,
-                State::Hover => palette.control,
+                State::Pressed => subtle_fill_selected(tokens),
+                State::Hover => subtle_fill(tokens),
                 _ => ControlColors::TRANSPARENT,
             },
             text: palette.error,
             border: ControlColors::TRANSPARENT,
         },
+        // `DangerFillColorPrimaryBrush` / `SecondaryBrush` (0.9) / `TertiaryBrush` (0.8).
+        Variant::DangerFilled => ControlColors {
+            fill: match state {
+                State::Pressed => palette.error.shade(0.8),
+                State::Hover => palette.error.shade(0.9),
+                _ => palette.error,
+            },
+            text: palette.on_accent,
+            border: ControlColors::TRANSPARENT,
+        },
     }
+}
+
+/// Reports a list row's selection through the AccessKit `selected` property.
+///
+/// egui maps `WidgetInfo::selected` to the `toggled` property for every role, but `ListBoxOption`
+/// and `ComboBox` rows are read through `selected` (ARIA `aria-selected`); a screen reader would
+/// otherwise never announce the highlighted row.
+pub fn mark_selected(response: &Response, selected: bool) {
+    response
+        .ctx
+        .accesskit_node_builder(response.id, |node| node.set_selected(selected));
+}
+
+/// The translucent fill a row uses for hover and selection on a card or flyout surface.
+///
+/// WinUI's `SubtleFillColorSecondary` is *black* at 4 % in the light theme and *white* at 4 % in the
+/// dark theme — not `ControlFillColorSecondary`, which is white at 50 %. Painting the control fill on
+/// a near-white flyout card is invisible, which is exactly the bug this helper exists to prevent.
+/// In high contrast the system highlight replaces it, because nothing may rely on translucency.
+#[must_use]
+pub fn subtle_fill(tokens: &ThemeTokens) -> Rgba {
+    subtle_fill_with(tokens, 0x0F)
+}
+
+/// [`subtle_fill`] for a selected row, one step stronger than hover.
+#[must_use]
+pub fn subtle_fill_selected(tokens: &ThemeTokens) -> Rgba {
+    subtle_fill_with(tokens, 0x1A)
+}
+
+fn subtle_fill_with(tokens: &ThemeTokens, alpha: u8) -> Rgba {
+    if tokens.is_high_contrast() {
+        return tokens.palette.accent;
+    }
+    // `text_primary` is black in the light theme and white in the dark theme, so its channels give
+    // the tint direction and only the alpha has to be chosen.
+    let base = tokens.palette.text_primary;
+    Rgba::new(base.r, base.g, base.b, alpha)
 }
 
 /// Applies a widget's focus ring, using [`crate::tokens::FocusTokens`].
@@ -456,17 +517,39 @@ pub fn lock_focus_arrows(ui: &Ui, response: &Response, vertical: bool, horizonta
     if !response.has_focus() {
         return;
     }
-    ui.memory_mut(|memory| {
+    lock_focus_arrows_for(ui.ctx(), response.id, vertical, horizontal);
+}
+
+/// [`lock_focus_arrows`] for a caller that only has a [`Response`] (e.g. a menu anchored to a
+/// button the caller owns) and not the [`Ui`] the control was allocated in.
+///
+/// An open menu keeps the arrow keys even though the focused widget is its anchor button: without
+/// this, egui treats an unclaimed arrow press as a request to walk focus to the nearest widget in
+/// that direction, and the focus — and with it the menu's keyboard handling — leaves the flyout.
+pub fn lock_focus_arrows_for(ctx: &egui::Context, id: Id, vertical: bool, horizontal: bool) {
+    ctx.memory_mut(|memory| {
         memory.set_focus_lock_filter(
-            response.id,
+            id,
             EventFilter {
                 tab: false,
                 horizontal_arrows: horizontal,
                 vertical_arrows: vertical,
-                escape: true,
+                escape: false,
             },
         );
     });
+}
+
+/// Cancels egui's queued directional focus move for the current frame.
+///
+/// egui evaluates the arrow keys in `begin_pass` against the filter of the widget focused last
+/// frame. When a control moves focus itself (e.g. a list cursor moving to the next row), the
+/// newly focused widget starts with the default filter, so egui queues a directional focus move
+/// that overrides the control at the end of the frame (focus jumps to the next row or out of the
+/// list). Call this only when the control actually consumed an arrow key: Tab must still move
+/// focus normally.
+pub fn cancel_directional_focus(ctx: &egui::Context) {
+    ctx.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
 }
 
 /// Animates `target` from 0 to 1 with a token duration and curve.
@@ -669,11 +752,159 @@ fn cached_galley(ui: &Ui, id: Id, text: &str, style: &TextStyle, color: Color32)
     galley
 }
 
+/// A wrapped (multi-line) text layout cached per widget id.
+#[derive(Clone)]
+struct CachedWrappedGalley {
+    text: String,
+    size: f32,
+    family: egui::FontFamily,
+    color: Color32,
+    width: f32,
+    epoch: u32,
+    galley: Arc<Galley>,
+}
+
+/// A single-line clipped label layout cached per widget id.
+#[derive(Clone)]
+struct CachedClippedGalley {
+    text: String,
+    size: f32,
+    family: egui::FontFamily,
+    color: Color32,
+    width: f32,
+    epoch: u32,
+    galley: Arc<Galley>,
+}
+
+/// Lays out `text` on one line, clipped with an ellipsis to `max_width`, cached per `id` so
+/// steady frames allocate nothing (CommandBar labels, TitleBar title).
+#[must_use]
+pub fn clipped_galley(
+    ui: &Ui,
+    id: Id,
+    text: &str,
+    style: &TextStyle,
+    color: Rgba,
+    max_width: f32,
+) -> Arc<Galley> {
+    let color32 = color.to_color32();
+    let epoch = atlas_epoch(ui);
+    if let Some(cached) = ui.ctx().data_mut(|d| d.get_temp::<Arc<CachedClippedGalley>>(id))
+        && cached.epoch == epoch
+        && cached.text == text
+        && cached.size == style.size_px
+        && cached.family == style.family()
+        && cached.color == color32
+        && (cached.width - max_width).abs() < 0.5
+    {
+        return cached.galley.clone();
+    }
+    let mut job = egui::text::LayoutJob::single_section(text.to_owned(), style.text_format(color32));
+    job.wrap.max_width = max_width;
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    job.wrap.overflow_character = Some('\u{2026}');
+    let galley = ui.ctx().fonts_mut(|fonts| fonts.layout_job(job));
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(
+            id,
+            Arc::new(CachedClippedGalley {
+                text: text.to_owned(),
+                size: style.size_px,
+                family: style.family(),
+                color: color32,
+                width: max_width,
+                epoch,
+                galley: galley.clone(),
+            }),
+        );
+    });
+    galley
+}
+
+/// Lays out `text` wrapped to `max_width`, cached per `id` so steady frames allocate nothing.
+#[must_use]
+pub fn wrapped_galley(
+    ui: &Ui,
+    id: Id,
+    text: &str,
+    style: &TextStyle,
+    color: Rgba,
+    max_width: f32,
+) -> Arc<Galley> {
+    let color32 = color.to_color32();
+    let epoch = atlas_epoch(ui);
+    if let Some(cached) = ui.ctx().data_mut(|d| d.get_temp::<Arc<CachedWrappedGalley>>(id))
+        && cached.epoch == epoch
+        && cached.text == text
+        && cached.size == style.size_px
+        && cached.family == style.family()
+        && cached.color == color32
+        && (cached.width - max_width).abs() < 0.5
+    {
+        return cached.galley.clone();
+    }
+    let mut job = egui::text::LayoutJob::single_section(text.to_owned(), style.text_format(color32));
+    job.wrap.max_width = max_width;
+    let galley = ui.ctx().fonts_mut(|fonts| fonts.layout_job(job));
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(
+            id,
+            Arc::new(CachedWrappedGalley {
+                text: text.to_owned(),
+                size: style.size_px,
+                family: style.family(),
+                color: color32,
+                width: max_width,
+                epoch,
+                galley: galley.clone(),
+            }),
+        );
+    });
+    galley
+}
+
+/// Height of `text` wrapped to `max_width` (cached; see [`wrapped_galley`]).
+#[must_use]
+pub fn wrapped_height(ui: &Ui, id: Id, text: &str, style: &TextStyle, color: Rgba, max_width: f32) -> f32 {
+    wrapped_galley(ui, id, text, style, color, max_width).size().y
+}
+
+/// Paints `text` wrapped inside `rect`'s width, aligned; returns the painted rect.
+#[must_use]
+pub fn wrapped_text_in(
+    ui: &Ui,
+    id: Id,
+    rect: Rect,
+    align: Align2,
+    text: &str,
+    style: &TextStyle,
+    color: Rgba,
+) -> Rect {
+    let galley = wrapped_galley(ui, id, text, style, color, rect.width());
+    let size = galley.size();
+    let rect = align.anchor_size(rect.min, size);
+    ui.painter().galley(rect.min, galley, color.to_color32());
+    rect
+}
+
 /// Lays out `text` with the ramp's line height.
 fn layout(ui: &Ui, text: &str, style: &TextStyle, color: Color32) -> Arc<Galley> {
     let mut job = egui::text::LayoutJob::single_section(text.to_owned(), style.text_format(color));
     job.wrap.max_width = f32::INFINITY;
     ui.ctx().fonts_mut(|fonts| fonts.layout_job(job))
+}
+
+/// A cheap, allocation-free content hash for `cached_label` keys when the displayed text is built
+/// from strings (equal-length changes such as "Date" -> "Size" must still invalidate the cache).
+#[must_use]
+pub fn text_hash(parts: &[&str]) -> i64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for part in parts {
+        part.hash(&mut hasher);
+    }
+    hasher.finish() as i64
 }
 
 /// A formatted label cached in egui's temp store, keyed by `id` and a cheap number `key`.
@@ -741,7 +972,10 @@ pub fn text_in(
 ///
 /// The icon font family is chosen by [`Icon::family`], so the three bundled icon faces never mix.
 pub fn icon_in(ui: &Ui, id: Id, rect: Rect, icon: Icon, color: Rgba) -> Rect {
-    let font = FontId::new(rect.height().min(rect.width()), icon.family());
+    let font = FontId::new(
+        rect.height().min(rect.width()) * icon.optical_scale(),
+        icon.family(),
+    );
     let color32 = color.to_color32();
     let galley = cached_icon(ui, id, icon, font.clone(), color32);
     let pos = Align2::CENTER_CENTER.align_size_within_rect(galley.size(), rect);

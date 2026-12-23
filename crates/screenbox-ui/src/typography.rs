@@ -112,6 +112,13 @@ impl TextStyle {
     }
 }
 
+/// Upstream `TitleMediumTextBlockStyle` (`App.xaml:60,110-115`): Inter SemiBold 32/40, used by
+/// page headers and placeholder page titles.
+#[must_use]
+pub const fn page_title_style() -> TextStyle {
+    TextStyle::new(TextRole::Title, 32.0, 40.0, FontWeight::SemiBold)
+}
+
 /// The complete type ramp, smallest to largest.
 pub const TYPE_RAMP: [TextStyle; 7] = [
     TextRole::Caption.style(),
@@ -142,6 +149,10 @@ pub fn apply_text_styles(ctx: &Context) {
         insert(EguiTextStyle::Name("Subtitle".into()), TextRole::Subtitle);
         insert(EguiTextStyle::Name("TitleLarge".into()), TextRole::TitleLarge);
         insert(EguiTextStyle::Name("Display".into()), TextRole::Display);
+        // WinUI `ToolTip` timing (plan § Design & icon contract): 400 ms before the first tooltip
+        // and 100 ms grace while moving between items.
+        style.interaction.tooltip_delay = 0.4;
+        style.interaction.tooltip_grace_time = 0.1;
     });
 }
 

@@ -1,10 +1,14 @@
 # Screenbox → Linux (Rust) Port — Master Plan
 
-> **Status:** Planning complete (2026-12-16). Execution starts at `P0-B2`.
+> **Status:** Historical charter (planning complete 2026-12-16). Execution is governed by `ui_plan/` since 2026-12-23.
 > **Reference source:** `/home/zain/Projects/screenbox` @ `e267e222` (GPL-3.0).
 > **Knowledge graph:** `/home/zain/Projects/screenbox/graphify-out/` (8,784 nodes, 22,318 edges, 308 communities).
 > **Goal:** a Linux-native Rust rewrite of Screenbox with the **same design**, **same architecture**, **same
 > playback behavior**, and **equal-or-better performance and memory use**.
+>
+> **Update 2026-12-23:** all remaining work is scheduled in `ui_plan/` (the final plan). This document is the
+> project charter; where it conflicts with `ui_plan/` or the user rules (UI acceptance, test evidence,
+> Windows-only extras), `ui_plan/` wins.
 
 ---
 
@@ -12,9 +16,10 @@
 
 1. **Same design** — every page, dialog, flyout, control, visual state, theme (light/dark/system), animation,
    adaptive layout breakpoint, Fluent material, icon, tooltip, context menu, and keyboard accelerator from the
-   upstream app exists in the port and matches upstream screenshots/layout. Platform-only Windows features
-   (Xbox, Lively Wallpaper, Direct3D interop) are replaced by documented Linux equivalents or explicitly marked
-   "platform difference" in the parity matrix with an approved substitute.
+   upstream app exists in the port and matches upstream layout. Windows-only extras that do not contribute to the
+   app (Xbox shell, Lively Wallpaper, taskbar integration) are **not ported** and are recorded as out-of-scope
+   deviations; core platform features get Linux equivalents (XDG portals, D-Bus, MPRIS, Wayland/X11) per
+   `ui_plan/LINUX-SPECIFIC.md`.
 2. **Same design architecture** — MVVM with ViewModels ↔ Contexts ↔ Coordinators ↔ Services; engine-neutral
    playback contracts with libvlc isolated behind them; canonical `MediaViewModel`-equivalent entities plus thin
    container wrappers; typed messaging; the same persistence boundaries (cache vs durable).
@@ -23,8 +28,9 @@
 4. **Low memory** — RSS/PSS budgets in `context/performance.md`; no per-frame allocations in steady playback; bounded
    thumbnail/art caches; virtualized collections; lazy metadata loading.
 5. **Full parity test suite** — all 273 upstream Core tests (40 classes) have Rust equivalents; every UI flow has a
-   scripted manual-input E2E scenario (input injection + screenshot evidence); accessibility and keyboard-only checks
-   pass. RTL/locale checks are limited to English (see the localization scope decision).
+   scripted manual-input E2E scenario (input injection; visual observations reported in chat, no screenshot files);
+   accessibility and keyboard-only checks pass. RTL/locale checks are limited to English (see the localization
+   scope decision).
 6. **Packagable on Linux** — builds with stable Rust, runs on Wayland and X11, installs with `.desktop` entries and
    file associations, MPRIS2 media controls, and an acceptable license (GPL-3.0, same as upstream).
 
@@ -129,7 +135,7 @@ observed by ViewModels; circular deps forbidden. 33 upstream message types map 1
 | 19 | Localization — **English only** (pipeline locale-generic) | `Strings/en-US/*.resw`, ReswPlus patterns | `screenbox-i18n` | P0-B5, P9-B4 |
 | 20 | System media controls (Windows SMTC → MPRIS2), display sleep prevention | `SystemMediaTransportControlsService`, `DisplayRequestTracker` | `screenbox-app::platform` | P8-B1 |
 | 21 | File associations, “open file location”, OS notifications, desktop integration | `FilesService`, `OpenInFileExplorerCommand`, `appxmanifest` | `screenbox-app::platform` | P8-B2 |
-| 22 | Visualizer / Lively Wallpaper background (platform substitute decision) | `LivelyWallpaperService`, `LivelyWebWallpaperPlayer`, `Assets/Visualizers/Music Tunnel`, `AudioVisualSelector` | `screenbox-app::visualizer` | P7-B13 |
+| 22 | Visualizer (Music Tunnel, native wgpu); Lively wallpaper hosting is **not ported** | `Assets/Visualizers/Music Tunnel`, `AudioVisualSelector` | `screenbox-app::visualizer` | U5-B6, U8-B5 |
 | 23 | Performance & memory budgets, E2E injected-input suite, soak/fuzz | tests + new harness | `tests/e2e`, `scripts/` | P0-B4, P9-B2/B3/B4 |
 | 24 | Packaging (.desktop, MIME, AUR/AppImage/Flatpak, libvlc bundling) | `Package.appxmanifest`, icons | `packaging/` | P10-B1 |
 
@@ -157,8 +163,9 @@ is not `DONE`.**
 
 Total: **54 batches** (see `BATCH_INDEX.md` for dependencies, outputs, status).
 
-**Critical path:** P0 → P1 → P2/P3 (parallel) → P4 → P5 → P6 → P7 → P8 → P9 → P10.
-P0-B4 (harness) is required before any UI batch's gate; P0-B5 (localization) before P6-B2/P7.
+**Critical path (historical):** P0 → P1 → P2/P3 (parallel) → P4 → P5 → P6 → P7 → P8 → P9 → P10.
+**Current path:** the delivered backend (P0–P5) + the remaining work scheduled in `ui_plan/` U0–U12
+(see `ui_plan/MASTER-PLAN.md` and `ui_plan/COVERAGE-MAP.md`).
 
 ---
 
@@ -196,11 +203,16 @@ mimalloc) based on RSS data, no GC pauses (native).
 2. **Integration tests** — real fixture media generated by `ffmpeg` (audio/video/subtitle/chapter/m3u); local HTTP
    stream fixture; SQLite corruption fixtures; library trees.
 3. **Manual-input E2E** — `scripts/input_inject.py` (python ctypes → `libX11`/`libXtst` XTEST; no extra packages)
-   sends real key/mouse events; screenshots via `scripts/screenshot.sh` (`grim` Wayland / `import` X11).
+   sends real key/mouse events. No screenshot files are created for acceptance (user rule).
    Run the app under the X11/Xwayland backend (`WINIT_UNIX_BACKEND=x11`) so XTEST events land reliably; each UI
-   batch defines concrete scenarios (key sequence → expected state/screenshot assertion).
-4. **Visual regression** — golden screenshots per page at fixed window sizes, light/dark, 100%/200% DPI,
-   English only (LTR); compare with pixel tolerance.
+   batch defines concrete scenarios (key sequence → expected state assertion). For egui surfaces,
+   interactive functional inspection is **MCP-first**: drive the running gallery/app through the `egui` MCP
+   (`ui_attach`, `ui_widget_tree`, `ui_click`, `ui_press_key`, `ui_type_text`, `ui_wait_for`, …; the app must be built
+   with eframe's `inspection` feature and run with `EGUI_INSPECTION=1`), reusing one instance instead of relaunching.
+4. **Visual verification (chat)** — no screenshot files or visual goldens are created (user rule). Visual states
+   are checked at fixed window sizes, light/dark and 100/200 %, English only (LTR), by driving the UI through
+   MCP/tests and describing the observed result in chat; the user reviews and accepts the visuals. Interactions are
+   proven by the widget tree/tests, never by the picture.
 5. **Performance/memory harness** — `scripts/bench.py` samples `/proc/<pid>/status` (VmRSS/VmHWM), `smaps_rollup`
    (PSS), frame timings from app tracing, `perf stat`; baseline stored under `tests/baselines/`.
 
@@ -216,12 +228,11 @@ Player · `mpv` · GTK4 4.24, SDL2 2.32, Qt6 present. Missing: `xdotool`, `ydoto
 
 ## 8. Handoff & context protocol (schemas in `handoff/PROTOCOL.md`)
 
-- **Batch scratchpad** — `current_batch.md` (repo root) is the live working file for the active batch, with four
+- **Batch scratchpad** — `Current batch/current_batch.md` (in `Current batch/`) is the live working file for the active batch, with four
   fixed sections: **i. Total Information**, **ii. Information about specific file**, **iii. Design/Approach**,
   **iv. Read counter**. Facts and decisions are written there as they are learned; every file read increments its
-  counter, and a counter of **2 or more forbids re-reading** the file (use the notes; ask the user for permission if a
-  third read is truly needed). The file is cleared at batch completion. This exists because long batches compress
-  their own context and the agent otherwise re-reads the same files and re-derives the same design instead of coding.
+  counter for orientation only — **there is no read limit**; re-read any file whenever the notes are incomplete or
+  wrong (rule owned by `handoff/PROTOCOL.md` § 3). The file is cleared at batch completion.
 - **Handoff files** answer **what is being done, how it is being done, what should be done next**.
   `handoff/CURRENT.md` is the single live handoff for the active batch; each `handoff/phase-XX.md` keeps the
   per-phase ledger and completed-batch summary. Overwrite `CURRENT.md` at every handoff; never leave it stale.
@@ -239,9 +250,9 @@ Player · `mpv` · GTK4 4.24, SDL2 2.32, Qt6 present. Missing: `xdotool`, `ydoto
 |---|---|---|
 | libvlc not available as system dev package on target | Playback blocker | P4-B1: probe `pkg-config libvlc`, env `LIBVLC_PATH`, and bundled libvlc (Cone’s `libvlc.so.12`); dynamic loading via `libloading` + documented runtime paths; Flatpak/AppImage bundles libvlc; spike early |
 | Wayland video embedding latency/copy overhead | Perf/memory budget miss | P4-B5 benchmarks both libvlc vmem→wgpu texture and native window underlay (`xwindow`/Wayland vout); choose measured winner; keep fallback |
-| Exact Fluent visual parity with non-WinUI toolkit | Design drift | P0-B2/P6-B1/B2: token extraction + pixel-golden screenshot tests; reuse repo icon fonts + open metric-compatible UI font; ADR before coding |
+| Exact Fluent visual parity with non-WinUI toolkit | Design drift | P0-B2/P6-B1/B2: token extraction + MCP-driven state inspection; user visual review (no golden files); reuse repo icon fonts + open metric-compatible UI font; ADR before coding |
 | egui accessibility & complex XAML controls | Usability gap | AccessKit integration, keyboard/focus/IME audit in P6-B2/P9-B4; if spike fails, fall back to Slint/GTK decision recorded in P0-B2 |
-| Windows-only features (Lively, Xbox, WinRT tokens, SMTC) | Scope creep | Explicit Linux substitutes in P7-B13/P8; mark any unsupported as documented platform difference with approval |
+| Windows-only features (Lively, Xbox, WinRT tokens, SMTC) | Scope creep | Core services get Linux equivalents (MPRIS, portals, XDG); Windows-only extras are not ported and are recorded as out-of-scope deviations (`ui_plan/LINUX-SPECIFIC.md`) |
 | UWP/WinRT file access model assumes sandbox tokens | Data-flow bugs | P2-B2 path-based model with XDG dirs; token column preserved for schema compatibility but Linux resolution is path-based |
 | Performance regressions across batches | Slow drift | Budgets + baseline harness from P0-B4; P9-B3 is a hard gate; CI scripts compare baselines |
 | Localization encoding/placeholder bugs (3 `.resw`, 506 en-US keys) | Missing strings / broken formatting | P0-B5 compile-time key enum + build-time parse (a malformed `.resw` fails the build) + placeholder/entity tests; `check-generated.py` catches drift |
@@ -250,17 +261,23 @@ Player · `mpv` · GTK4 4.24, SDL2 2.32, Qt6 present. Missing: `xdotool`, `ydoto
 
 ## 10. Execution protocol (per batch)
 
-1. Read `current_batch.md`, `handoff/CURRENT.md`, `context/CONTEXT.md`, and the batch in `plan/phase-XX-*.md`.
-2. Mark batch `IN_PROGRESS` in `BATCH_INDEX.md`; update `handoff/CURRENT.md`; reset `current_batch.md` to its four
-   empty headings.
-3. **Reconnaissance is one pass, written down as it happens**: every fact goes into `current_batch.md` § i/ii, every
-   design decision into § iii, and every file read increments § iv. Do not re-read a file whose counter is `>= 2`
-   (ask the user for permission if it is unavoidable).
+1. Follow the guidance tree in `AGENTS.md`: read `context/CONTEXT.md`, `handoff/PROTOCOL.md`, `handoff/CURRENT.md`,
+   then the active unit in `ui_plan/` (`ui_plan/README.md` → phase → contract).
+2. Mark the unit `IN_PROGRESS` in `ui_plan/LEDGER.md` and its phase file; update `handoff/CURRENT.md`; reset
+   `Current batch/current_batch.md` to its four empty headings.
+3. **Reconnaissance is written down as it happens**: every fact goes into `Current batch/current_batch.md` § i/ii, every
+   design decision into § iii, and every file read increments § iv for orientation only (no read limit).
 4. Implement in dependency order given by the batch Tasks; reference upstream files with graphify when unsure.
 5. Run the batch **Verification Gate** exactly (automated tests + injected-input manual scenarios + measurements).
 6. Append facts to `context/batch-log.md`, promote durable facts to domain context files.
 7. Update `handoff/phase-XX.md`, promote the next batch into `handoff/CURRENT.md`, flip statuses, and clear
-   `current_batch.md` back to its headings.
+   `Current batch/current_batch.md` back to its headings.
 8. Commit with Conventional Commits; never batch-commit across gates.
 
 A batch may be split into smaller PRs if needed, but its gate is required before any dependent batch starts.
+
+
+## UI component rules
+
+Active rules: `ui_plan/PROTOCOL.md` and the contracts in `ui_plan/contracts/`; resemblance is checked against the
+`compare resemblance/` images. The legacy P6 summary was removed from the tree on 2026-12-23.

@@ -58,6 +58,12 @@ fn markers_enabled() -> bool {
     MARKERS_ENABLED.get().copied().unwrap_or(false)
 }
 
+/// Whether markers are enabled (so callers can skip building marker strings in normal runs).
+#[must_use]
+pub fn enabled() -> bool {
+    markers_enabled()
+}
+
 /// Emit an `SBX_E2E` marker line to stdout when test mode is active.
 ///
 /// Every marker carries `at=<ms since start>` so a reader can tell *when the app emitted it*

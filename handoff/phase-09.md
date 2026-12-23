@@ -1,3 +1,7 @@
+> **Authority note (2026-12-23):** historical ledger. P6 delivered (acceptance re-verified by `ui_plan` U0–U5);
+> P7–P10 are frozen and superseded by `ui_plan/` (see `ui_plan/COVERAGE-MAP.md`). Live status lives in
+> `ui_plan/LEDGER.md` and `handoff/CURRENT.md`.
+
 # Handoff Ledger — Phase 9: Verification, E2E, Performance & Hardening
 
 Plan: `../plan/phase-09-verification-hardening.md` · Active handoff: `CURRENT.md`
@@ -5,7 +9,7 @@ Plan: `../plan/phase-09-verification-hardening.md` · Active handoff: `CURRENT.m
 | Batch | Name | Status | Completed |
 |---|---|---|---|
 | P9-B1 | Full test-suite port & coverage gate | PENDING | — |
-| P9-B2 | Manual-input E2E suite & visual goldens | PENDING | — |
+| P9-B2 | Manual-input E2E suite (no visual goldens) | PENDING | — |
 | P9-B3 | Performance & memory verification | PENDING | — |
 | P9-B4 | Stability, fuzzing, accessibility & i18n audit | PENDING | — |
 
@@ -21,7 +25,7 @@ Plan: `../plan/phase-09-verification-hardening.md` · Active handoff: `CURRENT.m
 - **Next:** after P4–P7 complete → fill matrix, port remaining classes, verify all mapped tests + coverage gate, record
   test commands in `context/testing-and-input.md`, promote P9-B2.
 
-## P9-B2 — Manual-input E2E suite & visual goldens
+## P9-B2 — Manual-input E2E suite (no visual goldens)
 
 - **Status:** PENDING · **Plan:** ../plan/phase-09-verification-hardening.md#p9-b2---manual-input-e2e-suite--visual-goldens
 - **What:** Complete scenario catalog per parity matrix (keyboard-only & mouse-only journeys, DnD, multi-instance,

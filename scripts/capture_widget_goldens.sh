@@ -8,6 +8,13 @@
 # Usage: scripts/capture_widget_goldens.sh [pages...]
 #   Default pages: buttons inputs selection navigation overlays collections feedback
 #   Themes captured per page: light and dark.
+#   Also captures a high-contrast pass (light-high-100 / dark-high-100) at 100 % so the
+#   high-contrast snapshots the P6-B2 gate asks for exist for every family. All passes run with
+#   --motion disabled: transitions are instant (as in reduced motion) and the indeterminate
+#   progress surfaces stay frozen at their documented still frame, so the PNGs are deterministic;
+#   the reduced-motion progress animation is covered by the motion-mode unit test.
+#   Displays default to :7 (100 %) and :8 (200 %); set DISP_LOW / DISP_HIGH to avoid clashing
+#   with a running gallery under MCP inspection.
 #
 # The pointer is parked in the bottom-right corner before each capture so no control is
 # hovered, which keeps the screenshots deterministic (hover fills and focus rings are
@@ -33,11 +40,18 @@ capture_display() {
   local park_x=$(( root_w - 6 )) park_y=$(( root_h - 6 ))
 
   for page in "${PAGES[@]}"; do
-    for theme in light dark; do
+    local passes=("light normal" "dark normal")
+    if [ "$suffix" = "100" ]; then
+      passes+=("light high" "dark high")
+    fi
+    for pass in "${passes[@]}"; do
+      local theme="${pass%% *}" contrast="${pass##* }"
+      local label="$theme"
+      [ "$contrast" = "high" ] && label="${theme}-high"
       local log; log="$(mktemp)"
       env -u WAYLAND_DISPLAY DISPLAY=":$disp" WINIT_UNIX_BACKEND=x11 \
         WINIT_X11_SCALE_FACTOR="$scale_factor" \
-        "$BIN" --page "$page" --theme "$theme" --motion reduce >"$log" 2>&1 &
+        "$BIN" --page "$page" --theme "$theme" --contrast "$contrast" --motion disabled >"$log" 2>&1 &
       local app=$!
       local found=0
       for _ in $(seq 1 150); do
@@ -51,15 +65,16 @@ capture_display() {
         kill "$app" 2>/dev/null
         cat "$log" >&2
         rm -f "$log"
+        ./scripts/headless_x.sh stop "$disp" >/dev/null 2>&1 || true
         return 1
       fi
       sleep 1.2
       python3 scripts/input_inject.py --display ":$disp" focus-window "$TITLE" >/dev/null 2>&1 || true
       python3 scripts/input_inject.py --display ":$disp" click "$park_x" "$park_y" >/dev/null 2>&1 || true
       sleep 0.5
-      local shot="$OUT/${page}-${theme}-${suffix}.png"
+      local shot="$OUT/${page}-${label}-${suffix}.png"
       ./scripts/screenshot_x11.py "$shot" --display ":$disp" --window-title "$TITLE" >/dev/null 2>&1 \
-        || { echo "capture failed for $page/$theme" >&2; kill "$app" 2>/dev/null; rm -f "$log"; return 1; }
+        || { echo "capture failed for $page/$theme" >&2; kill "$app" 2>/dev/null; rm -f "$log"; ./scripts/headless_x.sh stop "$disp" >/dev/null 2>&1 || true; return 1; }
       grep -E 'P6B2_GALLERY' "$log" | tail -n 1 | sed "s|^|$shot  |"
       kill "$app" 2>/dev/null
       wait "$app" 2>/dev/null
@@ -70,7 +85,14 @@ capture_display() {
   ./scripts/headless_x.sh stop "$disp" >/dev/null 2>&1 || true
 }
 
-capture_display 7 1280x720 1 100
-capture_display 8 2560x1440 2 200
+DISP_LOW="${DISP_LOW:-7}"
+DISP_HIGH="${DISP_HIGH:-8}"
+status=0
+capture_display "$DISP_LOW" 1280x720 1 100 || status=1
+capture_display "$DISP_HIGH" 2560x1440 2 200 || status=1
+if [ "$status" -ne 0 ]; then
+  echo "golden capture failed" >&2
+  exit 1
+fi
 
 echo "goldens written to $OUT"

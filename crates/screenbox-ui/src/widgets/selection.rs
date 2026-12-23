@@ -23,6 +23,40 @@ use super::style::{
 // CheckBox
 // ---------------------------------------------------------------------------
 
+/// A three-state check box value (WinUI `IsThreeState=True`).
+///
+/// Upstream's `SelectionBar` select-all uses this: unchecked, indeterminate (some items selected)
+/// and checked (all selected). [`CheckBox::show`] keeps the plain `bool` API for the two-state case;
+/// [`CheckBox::show_three_state`] is the tri-state one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum CheckState {
+    /// Nothing selected.
+    #[default]
+    Unchecked,
+    /// Some but not all selected (the `E738` dash).
+    Indeterminate,
+    /// All selected.
+    Checked,
+}
+
+impl CheckState {
+    /// The state after a user toggle, cycling in WinUI's order when `three_state`.
+    #[must_use]
+    pub const fn toggled(self, three_state: bool) -> Self {
+        match (self, three_state) {
+            (Self::Unchecked, true) => Self::Indeterminate,
+            (Self::Unchecked, false) | (Self::Indeterminate, _) => Self::Checked,
+            (Self::Checked, _) => Self::Unchecked,
+        }
+    }
+
+    /// `true` when the box is fully checked.
+    #[must_use]
+    pub const fn is_checked(self) -> bool {
+        matches!(self, Self::Checked)
+    }
+}
+
 /// A Fluent check box with a 20 pt box and label.
 #[derive(Clone, Debug)]
 pub struct CheckBox<'a> {
@@ -58,7 +92,36 @@ impl<'a> CheckBox<'a> {
 
     /// Shows the check box; toggles `checked` on click, Enter or Space.
     pub fn show(self, ui: &mut Ui, tokens: &ThemeTokens, checked: &mut bool) -> Response {
-        let id = ui.make_persistent_id(("checkbox", self.label));
+        let state = if *checked {
+            CheckState::Checked
+        } else {
+            CheckState::Unchecked
+        };
+        let (response, next) = self.show_state(ui, tokens, state, false);
+        if next != state {
+            *checked = next.is_checked();
+        }
+        response
+    }
+
+    /// Shows a three-state check box (`IsThreeState=True`): unchecked -> indeterminate -> checked.
+    pub fn show_three_state(self, ui: &mut Ui, tokens: &ThemeTokens, state: &mut CheckState) -> Response {
+        let (response, next) = self.show_state(ui, tokens, *state, true);
+        if next != *state {
+            *state = next;
+        }
+        response
+    }
+
+    /// Shared painter for the two- and three-state forms; returns the response and the next state.
+    fn show_state(
+        self,
+        ui: &mut Ui,
+        tokens: &ThemeTokens,
+        state_in: CheckState,
+        three_state: bool,
+    ) -> (Response, CheckState) {
+        let id = ui.auto_id_with(("checkbox", self.label));
         let palette = tokens.palette;
         let box_size: f32 = 20.0;
         let style = TextRole::Body.style();
@@ -78,7 +141,9 @@ impl<'a> CheckBox<'a> {
         } else {
             State::Disabled
         };
-        let toggle_t = animation::progress(ui, id.with("check"), *checked, Transition::Brush, tokens);
+        let checked = state_in.is_checked();
+        let indeterminate = state_in == CheckState::Indeterminate;
+        let toggle_t = animation::progress(ui, id.with("check"), checked, Transition::Brush, tokens);
         let hover_t = animation::progress(
             ui,
             id.with("hover"),
@@ -103,7 +168,26 @@ impl<'a> CheckBox<'a> {
             Stroke::new(1.0, border.to_color32()),
             StrokeKind::Inside,
         );
-        if toggle_t > 0.0 {
+        let tick_color = if state == State::Disabled {
+            palette.background
+        } else {
+            palette.on_accent
+        };
+        if indeterminate {
+            // WinUI's indeterminate box is the accent fill with the `E738` dash.
+            let checked_fill = if state == State::Disabled {
+                palette.text_disabled
+            } else {
+                palette.accent
+            };
+            painter.rect_filled(box_rect, corner, checked_fill.to_color32());
+            if state != State::Disabled {
+                draw_indeterminate(ui, box_rect, tick_color);
+            } else {
+                // On a disabled box the background colour is the readable mark.
+                draw_indeterminate(ui, box_rect, palette.background);
+            }
+        } else if toggle_t > 0.0 {
             let checked_fill = if state == State::Disabled {
                 palette.text_disabled
             } else {
@@ -112,12 +196,7 @@ impl<'a> CheckBox<'a> {
             let fill = mix(fill, checked_fill, toggle_t);
             painter.rect_filled(box_rect, corner, fill.to_color32());
             if toggle_t > 0.5 {
-                let tick_color = if state == State::Disabled {
-                    palette.background
-                } else {
-                    palette.on_accent
-                };
-                draw_check(ui.painter(), box_rect.shrink(4.0), tick_color);
+                draw_check(ui, box_rect, tick_color);
             }
         }
         let text_x = box_rect.right() + 8.0;
@@ -152,19 +231,32 @@ impl<'a> CheckBox<'a> {
         if response.has_focus() {
             draw_focus_ring(ui.painter(), box_rect, tokens);
         }
-        let clicked = self.enabled && response.clicked();
-        if clicked {
-            *checked = !*checked;
-        }
+        // WinUI CheckBox activates on Space (and the pointer); Enter is not its activation key.
+        // egui's `clicked()` also reports Enter on a focused widget, so the keyboard path is checked
+        // explicitly.
+        let clicked = self.enabled
+            && (response.clicked_by(egui::PointerButton::Primary)
+                || (response.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Space))));
+        let next = if clicked {
+            state_in.toggled(three_state)
+        } else {
+            state_in
+        };
         let label = self.label;
         let enabled = self.enabled;
-        let value = *checked;
-        response.widget_info(|| WidgetInfo::selected(Role::CheckBox, enabled, value, label));
+        response.widget_info(|| WidgetInfo::selected(Role::CheckBox, enabled, checked, label));
+        if indeterminate {
+            // egui's WidgetInfo only carries a boolean selected flag; the AccessKit node takes the
+            // third state (Toggled::Mixed) directly so a screen reader announces "mixed".
+            response.ctx.accesskit_node_builder(response.id, |node| {
+                node.set_toggled(egui::accesskit::Toggled::Mixed);
+            });
+        }
         let mut response = response;
         if clicked {
             response.mark_changed();
         }
-        response
+        (response, next)
     }
 }
 
@@ -195,7 +287,7 @@ impl<'a> RadioButton<'a> {
 
     /// Shows the radio button; returns `clicked()` when it should become the selected option.
     pub fn show(self, ui: &mut Ui, tokens: &ThemeTokens, selected: bool) -> Response {
-        let id = ui.make_persistent_id(("radio", self.label));
+        let id = ui.auto_id_with(("radio", self.label));
         let palette = tokens.palette;
         let diameter: f32 = 20.0;
         let style = TextRole::Body.style();
@@ -302,7 +394,7 @@ impl<'a> ToggleSwitch<'a> {
 
     /// Shows the switch; toggles `on` on click, Enter or Space.
     pub fn show(self, ui: &mut Ui, tokens: &ThemeTokens, on: &mut bool) -> Response {
-        let id = ui.make_persistent_id(("toggle", self.header));
+        let id = ui.auto_id_with(("toggle", self.header));
         let palette = tokens.palette;
         let track_width = 40.0;
         let track_height = 20.0;
@@ -417,7 +509,10 @@ impl<'a> ToggleSwitch<'a> {
         if response.has_focus() {
             draw_focus_ring(ui.painter(), track, tokens);
         }
-        let clicked = self.enabled && response.clicked();
+        // ToggleSwitch activates on Space and the pointer; Enter is not its activation key.
+        let clicked = self.enabled
+            && (response.clicked_by(egui::PointerButton::Primary)
+                || (response.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Space))));
         if clicked {
             *on = !*on;
         }
@@ -443,8 +538,9 @@ fn mix_radius(from: f32, to: f32, t: f32) -> f32 {
 
 /// A Fluent slider with keyboard support.
 ///
-/// Up/Down and PageUp/PageDown move by 5 %, Left/Right and Home/End by 1 % (the step is `step`),
-/// matching the WinUI slider keys. The fill uses the accent colour and the thumb is a 20 pt circle.
+/// Left/Right and Up/Down step by `step` (`SmallChange`), PageUp/PageDown by 5 % of the range
+/// (`LargeChange`), Home/End jump to the ends. The fill uses the accent colour and the thumb is a
+/// 20 pt circle.
 #[derive(Clone, Debug)]
 pub struct Slider<'a> {
     label: &'a str,
@@ -454,6 +550,21 @@ pub struct Slider<'a> {
     enabled: bool,
     show_value: bool,
     width: Option<f32>,
+    orientation: SliderOrientation,
+    /// `TickFrequency`: snap to these steps while dragging (WinUI `IsThumbToolTipEnabled` sibling).
+    tick: Option<f64>,
+    /// `IsThumbToolTipEnabled`: the value bubble above the thumb while it is dragged/hovered.
+    thumb_tooltip: bool,
+}
+
+/// Which way a [`Slider`] runs (WinUI `Orientation`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum SliderOrientation {
+    /// Left to right.
+    #[default]
+    Horizontal,
+    /// Bottom to top (a volume fader).
+    Vertical,
 }
 
 impl<'a> Slider<'a> {
@@ -468,7 +579,32 @@ impl<'a> Slider<'a> {
             enabled: true,
             show_value: false,
             width: None,
+            orientation: SliderOrientation::Horizontal,
+            tick: None,
+            thumb_tooltip: true,
         }
+    }
+
+    /// Turns the slider into a vertical fader (WinUI `Orientation=Vertical`).
+    #[must_use]
+    pub const fn vertical(mut self) -> Self {
+        self.orientation = SliderOrientation::Vertical;
+        self
+    }
+
+    /// Snaps to `frequency` steps while dragging (WinUI `TickFrequency`); keyboard steps still use
+    /// `step`.
+    #[must_use]
+    pub const fn tick_frequency(mut self, frequency: f64) -> Self {
+        self.tick = Some(frequency);
+        self
+    }
+
+    /// Shows/hides the value bubble above the thumb (`IsThumbToolTipEnabled`).
+    #[must_use]
+    pub const fn thumb_tooltip(mut self, show: bool) -> Self {
+        self.thumb_tooltip = show;
+        self
     }
 
     /// Sets the step applied by arrow keys and rounding.
@@ -501,7 +637,7 @@ impl<'a> Slider<'a> {
 
     /// Shows the slider and returns the (possibly changed) value.
     pub fn show(self, ui: &mut Ui, tokens: &ThemeTokens, value: &mut f64) -> Response {
-        let id = ui.make_persistent_id(("slider", self.label));
+        let id = ui.auto_id_with(("slider", self.label));
         let palette = tokens.palette;
         let height = tokens.layout.control_height_small;
         let width = self.width.unwrap_or_else(|| ui.available_width());
@@ -512,12 +648,15 @@ impl<'a> Slider<'a> {
             text_size(ui, self.label, &label_style, palette.text_primary).x + 8.0
         };
         let value_width = if self.show_value { 44.0 } else { 0.0 };
-        let (rect, response) = allocate_control(
-            ui,
-            Vec2::new(width, height),
-            Sense::click_and_drag(),
-            self.enabled,
-        );
+        // A vertical fader is `width` wide and `height`-independent: use the control height as the
+        // cross-axis and the requested width as the run.
+        let vertical = self.orientation == SliderOrientation::Vertical;
+        let size = if vertical {
+            Vec2::new(height, width)
+        } else {
+            Vec2::new(width, height)
+        };
+        let (rect, response) = allocate_control(ui, size, Sense::click_and_drag(), self.enabled);
         focus_on_click(&response);
         lock_focus_arrows(ui, &response, true, true);
         let state = if self.enabled {
@@ -542,25 +681,24 @@ impl<'a> Slider<'a> {
                 )
             });
             if response.has_focus() {
+                // WinUI: Left/Right and Up/Down move by `SmallChange` (step); PageUp/PageDown move by
+                // the 5 % large change. Arrow moves step from the nearest grid point; page moves
+                // round in the direction of travel so they still move when 5 % < step (a small
+                // range with a coarse step).
                 let large = range * 0.05;
+                let base = self.min + ((*value - self.min) / step).round() * step;
                 let mut next = *value;
-                if left {
-                    next -= step;
+                if left || down {
+                    next = base - step;
                 }
-                if right {
-                    next += step;
-                }
-                if down {
-                    next -= large;
-                }
-                if up {
-                    next += large;
+                if right || up {
+                    next = base + step;
                 }
                 if page_down {
-                    next -= large;
+                    next = self.min + (((*value - large) - self.min) / step).floor() * step;
                 }
                 if page_up {
-                    next += large;
+                    next = self.min + (((*value + large) - self.min) / step).ceil() * step;
                 }
                 if home {
                     next = self.min;
@@ -573,13 +711,29 @@ impl<'a> Slider<'a> {
                     *value = next;
                     changed = true;
                 }
+                if left || right || up || down || home || end || page_up || page_down {
+                    super::style::cancel_directional_focus(ui.ctx());
+                }
             }
-            if (response.dragged() || response.clicked())
+            // Scrub on press, not only on release: a Fluent slider follows the pointer from the
+            // moment the thumb or track is pressed, which is also what a touch drag needs.
+            if (response.is_pointer_button_down_on() || response.dragged() || response.clicked())
                 && let Some(pointer) = response.interact_pointer_pos()
             {
-                let track = slider_track(rect, label_width, value_width);
-                let t = ((pointer.x - track.left()) / track.width().max(1.0)).clamp(0.0, 1.0);
-                let next = self.min + range * f64::from(t);
+                let track = slider_track(rect, label_width, value_width, self.orientation);
+                let t = if vertical {
+                    // Bottom to top: the top of the track is the maximum.
+                    ((track.bottom() - pointer.y) / track.height().max(1.0)).clamp(0.0, 1.0)
+                } else {
+                    ((pointer.x - track.left()) / track.width().max(1.0)).clamp(0.0, 1.0)
+                };
+                let mut next = self.min + range * f64::from(t);
+                // `TickFrequency`: a drag lands on the nearest tick; otherwise it snaps to the
+                // `step` grid (WinUI `StepFrequency`), so a volume slider with step 1 stays an
+                // integer while dragging and playback speed lands on 0.25 steps.
+                let snap = self.tick.filter(|tick| *tick > 0.0).unwrap_or(step);
+                next = self.min + ((next - self.min) / snap).round() * snap;
+                next = next.clamp(self.min, self.max);
                 if (next - *value).abs() > f64::EPSILON {
                     *value = next;
                     changed = true;
@@ -587,13 +741,22 @@ impl<'a> Slider<'a> {
             }
         }
         let fraction = ((*value - self.min) / range).clamp(0.0, 1.0) as f32;
-        let track = slider_track(rect, label_width, value_width);
-        let track_height = 4.0;
+        let track = slider_track(rect, label_width, value_width, self.orientation);
+        // `SliderTrackThemeHeight` is 4 pt on the cross axis.
+        let track_thickness = 4.0;
         let centre_y = rect.center().y;
-        let track_rect = Rect::from_min_max(
-            Pos2::new(track.left(), centre_y - track_height / 2.0),
-            Pos2::new(track.right(), centre_y + track_height / 2.0),
-        );
+        let track_rect = if vertical {
+            let centre_x = rect.center().x;
+            Rect::from_min_max(
+                Pos2::new(centre_x - track_thickness / 2.0, track.top()),
+                Pos2::new(centre_x + track_thickness / 2.0, track.bottom()),
+            )
+        } else {
+            Rect::from_min_max(
+                Pos2::new(track.left(), centre_y - track_thickness / 2.0),
+                Pos2::new(track.right(), centre_y + track_thickness / 2.0),
+            )
+        };
         let hover_t = animation::progress(
             ui,
             id.with("hover"),
@@ -613,16 +776,34 @@ impl<'a> Slider<'a> {
         } else {
             palette.accent
         };
-        let filled = Rect::from_min_max(
-            track_rect.min,
-            Pos2::new(
-                track_rect.left() + track_rect.width() * fraction,
-                track_rect.bottom(),
-            ),
-        );
+        let filled = if vertical {
+            // Vertical: the fill grows from the bottom up.
+            Rect::from_min_max(
+                Pos2::new(
+                    track_rect.left(),
+                    track_rect.bottom() - track_rect.height() * fraction,
+                ),
+                track_rect.max,
+            )
+        } else {
+            Rect::from_min_max(
+                track_rect.min,
+                Pos2::new(
+                    track_rect.left() + track_rect.width() * fraction,
+                    track_rect.bottom(),
+                ),
+            )
+        };
         painter.rect_filled(filled, CornerRadius::same(2), accent.to_color32());
         let thumb_radius = mix_radius(10.0, 12.0, hover_t) * if state == State::Disabled { 0.6 } else { 1.0 };
-        let thumb_center = Pos2::new(track_rect.left() + track_rect.width() * fraction, centre_y);
+        let thumb_center = if vertical {
+            Pos2::new(
+                track_rect.center().x,
+                track_rect.bottom() - track_rect.height() * fraction,
+            )
+        } else {
+            Pos2::new(track_rect.left() + track_rect.width() * fraction, centre_y)
+        };
         let thumb_fill = if state == State::Disabled {
             palette.background
         } else {
@@ -636,11 +817,16 @@ impl<'a> Slider<'a> {
         );
         painter.circle_filled(thumb_center, 6.0, accent.to_color32());
         if !self.label.is_empty() {
+            let (pos, anchor) = if vertical {
+                (Pos2::new(rect.center().x, rect.bottom()), Align2::CENTER_BOTTOM)
+            } else {
+                (Pos2::new(rect.left(), centre_y), Align2::LEFT_CENTER)
+            };
             text_at(
                 ui,
                 id.with("label"),
-                Pos2::new(rect.left(), centre_y),
-                Align2::LEFT_CENTER,
+                pos,
+                anchor,
                 self.label,
                 &label_style,
                 if state == State::Disabled {
@@ -652,8 +838,19 @@ impl<'a> Slider<'a> {
         }
         if self.show_value {
             let cap = TextRole::Caption.style();
-            let rounded = value.round() as i64;
-            let text = cached_label(ui, id.with("value-text"), rounded, || format!("{rounded}%"));
+            // The WinUI slider value text shows the number itself (`{x:Bind VolumeSlider.Value}`),
+            // with no unit and without dropping fractional steps (playback speed uses 0.25x steps).
+            let current = *value;
+            let key = (current * 1000.0).round() as i64;
+            let text = cached_label(ui, id.with("value-text"), key, || {
+                let text = format!("{current:.2}");
+                let text = text.trim_end_matches('0').trim_end_matches('.').to_owned();
+                if text.is_empty() || text == "-0" {
+                    "0".to_owned()
+                } else {
+                    text
+                }
+            });
             text_at(
                 ui,
                 id.with("value"),
@@ -667,6 +864,46 @@ impl<'a> Slider<'a> {
         if response.has_focus() {
             draw_focus_ring(ui.painter(), track_rect.expand(4.0), tokens);
         }
+        // The thumb value bubble (`IsThumbToolTipEnabled`): a 20 pt card with the number, shown while
+        // the thumb is dragged or the slider is hovered.
+        if self.thumb_tooltip && self.enabled && (state.is_interacting() || response.dragged()) {
+            let current = *value;
+            let key = (current * 1000.0).round() as i64;
+            let text = cached_label(ui, id.with("thumb-text"), key, || format!("{current:.0}"));
+            let cap = TextRole::Caption.style();
+            let size = text_size(ui, &text, &cap, palette.text_primary);
+            // Keep the bubble inside the screen (a slider at the top edge must not clip it).
+            let screen = ui.ctx().content_rect();
+            let wanted = Rect::from_center_size(
+                Pos2::new(thumb_center.x, thumb_center.y - thumb_radius - 14.0),
+                Vec2::new(size.x + 16.0, 20.0),
+            );
+            let offset = Vec2::new(
+                (screen.left() - wanted.left()).max(0.0) - (wanted.right() - screen.right()).max(0.0),
+                (screen.top() - wanted.top()).max(0.0) - (wanted.bottom() - screen.bottom()).max(0.0),
+            );
+            let bubble = wanted.translate(offset);
+            ui.painter().rect_filled(
+                bubble,
+                CornerRadius::same(tokens.radii.control),
+                palette.card.composite_over(palette.background).to_color32(),
+            );
+            ui.painter().rect_stroke(
+                bubble,
+                CornerRadius::same(tokens.radii.control),
+                Stroke::new(1.0, palette.stroke.to_color32()),
+                StrokeKind::Inside,
+            );
+            text_at(
+                ui,
+                id.with("thumb-value"),
+                bubble.center(),
+                Align2::CENTER_CENTER,
+                &text,
+                &cap,
+                palette.text_primary,
+            );
+        }
         let label = self.label;
         let enabled = self.enabled;
         let current = *value;
@@ -679,12 +916,19 @@ impl<'a> Slider<'a> {
     }
 }
 
-/// The horizontal extent of a slider track inside its row.
-fn slider_track(rect: Rect, label_width: f32, value_width: f32) -> Rect {
-    Rect::from_min_max(
-        Pos2::new(rect.left() + label_width + 12.0, rect.top()),
-        Pos2::new(rect.right() - value_width - 12.0, rect.bottom()),
-    )
+/// The run of a slider track inside its row (horizontal) or column (vertical).
+fn slider_track(rect: Rect, label_width: f32, value_width: f32, orientation: SliderOrientation) -> Rect {
+    match orientation {
+        SliderOrientation::Horizontal => Rect::from_min_max(
+            Pos2::new(rect.left() + label_width + 12.0, rect.top()),
+            Pos2::new(rect.right() - value_width - 12.0, rect.bottom()),
+        ),
+        // Vertical: the track leaves room for the label under the column.
+        SliderOrientation::Vertical => Rect::from_min_max(
+            Pos2::new(rect.left(), rect.top() + 12.0),
+            Pos2::new(rect.right(), rect.bottom() - label_width - 12.0),
+        ),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -702,6 +946,13 @@ pub struct ComboBox<'a> {
     width: Option<f32>,
     enabled: bool,
     placeholder: &'a str,
+}
+
+/// Type-ahead buffer state (a short prefix; it resets after a quiet second).
+#[derive(Clone, Debug, Default)]
+struct ComboTypeAhead {
+    buffer: String,
+    at: f64,
 }
 
 /// Outcome of a combo box frame.
@@ -760,7 +1011,7 @@ impl<'a> ComboBox<'a> {
         selected: &mut usize,
         options: &[&str],
     ) -> ComboBoxOutcome {
-        let id = ui.make_persistent_id(("combo", self.label));
+        let id = ui.auto_id_with(("combo", self.label));
         let palette = tokens.palette;
         let height = tokens.layout.control_height_small;
         let width = self.width.unwrap_or_else(|| ui.available_width().min(240.0));
@@ -807,7 +1058,8 @@ impl<'a> ComboBox<'a> {
         // A focused click-sense widget reports Enter/Space as a click too; while the list is open
         // those keys commit (or are ignored), so only a pointer click toggles the drop-down.
         let pointer_toggle = response.clicked() && !keyboard_activation;
-        if self.enabled && (pointer_toggle || keyboard_open) {
+        let opened_this_frame = self.enabled && (pointer_toggle || keyboard_open);
+        if opened_this_frame {
             if was_open {
                 egui::Popup::close_id(ui.ctx(), popup_id);
             } else {
@@ -871,14 +1123,56 @@ impl<'a> ComboBox<'a> {
         }
         let label = self.label;
         let enabled = self.enabled;
-        let current = *selected as f64;
-        response.widget_info(|| {
-            let mut info = WidgetInfo::labeled(Role::ComboBox, enabled, label);
-            info.value = Some(current);
-            info
+        response.widget_info(|| WidgetInfo::labeled(Role::ComboBox, enabled, label));
+        // AccessKit ComboBox: the value is the selected option's TEXT (not the index), with the
+        // popup's expanded state and list popup hint so a screen reader announces it as a drop-down.
+        let value_text = options.get(*selected).copied().unwrap_or(self.placeholder);
+        response.ctx.accesskit_node_builder(response.id, |node| {
+            node.set_value(value_text);
+            node.set_expanded(open);
+            node.set_has_popup(egui::accesskit::HasPopup::Listbox);
         });
 
         let mut changed = false;
+        // Type-ahead (`IsTextSearchEnabled`): typing a prefix while the box has focus selects the
+        // first option that starts with it, whether the list is open or not. The buffer resets after
+        // one second of silence so a later keystroke starts a new search.
+        let typed: Option<String> = if self.enabled && (response.has_focus() || open) {
+            ui.input(|input| {
+                input.events.iter().find_map(|event| match event {
+                    egui::Event::Text(text) if !text.is_empty() => Some(text.clone()),
+                    _ => None,
+                })
+            })
+        } else {
+            None
+        };
+        let type_match: Option<usize> = typed.as_deref().and_then(|typed| {
+            let now = ui.input(|input| input.time);
+            let mut state = ui
+                .ctx()
+                .data(|data| data.get_temp::<ComboTypeAhead>(id.with("type-ahead")))
+                .unwrap_or_default();
+            if now - state.at > 1.0 {
+                state.buffer.clear();
+            }
+            state.buffer.push_str(typed);
+            state.at = now;
+            let prefix = state.buffer.to_lowercase();
+            let found = options
+                .iter()
+                .position(|option| option.to_lowercase().starts_with(&prefix));
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(id.with("type-ahead"), state));
+            found
+        });
+        if let Some(index) = type_match {
+            if !open && *selected != index {
+                *selected = index;
+                changed = true;
+            }
+            ui.ctx().data_mut(|d| d.insert_temp(id.with("highlight"), index));
+        }
         if open {
             let row_height = tokens.layout.control_height_small;
             let max_height = row_height * 8.0 + 8.0;
@@ -889,6 +1183,9 @@ impl<'a> ComboBox<'a> {
             let count = options.len();
             if count > 0 {
                 highlight = highlight.min(count - 1);
+                // The key that opened the list must not also travel inside it: with Enter or Space
+                // the same press would open and immediately commit (closing on the spot), so the
+                // first frame only opens. Down and pointer opens are unaffected.
                 let (down, up, enter, escape, home, end) = ui.input(|i| {
                     (
                         i.key_pressed(egui::Key::ArrowDown),
@@ -899,26 +1196,40 @@ impl<'a> ComboBox<'a> {
                         i.key_pressed(egui::Key::End),
                     )
                 });
-                if down {
-                    highlight = (highlight + 1) % count;
-                }
-                if up {
-                    highlight = (highlight + count - 1) % count;
-                }
-                if home {
-                    highlight = 0;
-                }
-                if end {
-                    highlight = count - 1;
-                }
-                if escape {
-                    egui::Popup::close_id(ui.ctx(), popup_id);
-                } else if enter {
-                    if *selected != highlight {
-                        *selected = highlight;
-                        changed = true;
+                let (left, right) = ui.input(|i| {
+                    (
+                        i.key_pressed(egui::Key::ArrowLeft),
+                        i.key_pressed(egui::Key::ArrowRight),
+                    )
+                });
+                if !opened_this_frame {
+                    if let Some(index) = type_match {
+                        highlight = index;
                     }
-                    egui::Popup::close_id(ui.ctx(), popup_id);
+                    if down || right {
+                        highlight = (highlight + 1) % count;
+                    }
+                    if up || left {
+                        highlight = (highlight + count - 1) % count;
+                    }
+                    if home {
+                        highlight = 0;
+                    }
+                    if end {
+                        highlight = count - 1;
+                    }
+                    if escape {
+                        egui::Popup::close_id(ui.ctx(), popup_id);
+                        // P-002: Escape restores focus to the combo box.
+                        response.request_focus();
+                    } else if enter {
+                        if *selected != highlight {
+                            *selected = highlight;
+                            changed = true;
+                        }
+                        egui::Popup::close_id(ui.ctx(), popup_id);
+                        response.request_focus();
+                    }
                 }
             }
             ui.ctx()
@@ -955,9 +1266,9 @@ impl<'a> ComboBox<'a> {
                             let is_selected = index == *selected;
                             let is_highlight = index == highlight;
                             let fill = if is_highlight {
-                                palette.control_secondary
+                                style::subtle_fill_selected(tokens)
                             } else if row_response.hovered() {
-                                palette.control
+                                style::subtle_fill(tokens)
                             } else {
                                 Rgba::new(0, 0, 0, 0)
                             };
@@ -980,11 +1291,13 @@ impl<'a> ComboBox<'a> {
                                     Pos2::new(row_rect.right() - 16.0, row_rect.center().y),
                                     Vec2::splat(tokens.layout.icon_size),
                                 );
-                                draw_check(ui.painter(), tick, palette.accent);
+                                // Full 16 pt glyph in the accent colour (the check box's 20 pt
+                                // tick is inset; a drop-down row is already icon-sized).
+                                icon_in(ui, row_id.with("check"), tick, Icon::Check, palette.accent);
                             }
-                            row_response.widget_info(|| {
-                                WidgetInfo::selected(Role::ListBoxOption, true, is_selected, option)
-                            });
+                            row_response
+                                .widget_info(|| WidgetInfo::labeled(Role::ListBoxOption, true, option));
+                            style::mark_selected(&row_response, is_selected);
                             if row_response.clicked() {
                                 picked = Some(index);
                             }
@@ -999,6 +1312,9 @@ impl<'a> ComboBox<'a> {
                         changed = true;
                     }
                     egui::Popup::close_id(ui.ctx(), popup_id);
+                    // The clicked option row disappears with the popup; return focus to the combo
+                    // box like the keyboard commit path does.
+                    response.request_focus();
                 }
             }
         }
@@ -1033,20 +1349,28 @@ pub fn slider_fraction(value: f64, min: f64, max: f64) -> f32 {
 /// Draws the Fluent check mark inside `rect`.
 ///
 /// The bundled icon set has no dedicated tick glyph, so the two-stroke tick is painted directly.
-pub fn draw_check(painter: &egui::Painter, rect: Rect, color: Rgba) {
-    let stroke = Stroke::new((rect.height() * 0.11).max(1.5), color.to_color32());
-    let start = Pos2::new(
-        rect.left() + rect.width() * 0.22,
-        rect.top() + rect.height() * 0.52,
+pub fn draw_check(ui: &Ui, rect: Rect, color: Rgba) {
+    // The Fluent checkmark glyph (upstream `E73E`, bundled `checkmark_24_regular`), not a
+    // hand-drawn tick: the plan's icon contract requires the register glyph for checked state.
+    // The glyph carries its own optical padding, so it is inset to the WinUI tick box.
+    let glyph = rect.shrink(rect.width() * 0.18);
+    icon_in(
+        ui,
+        ui.make_persistent_id(("check-glyph", rect.min.x as i32, rect.min.y as i32)),
+        glyph,
+        Icon::Check,
+        color,
     );
-    let elbow = Pos2::new(
-        rect.left() + rect.width() * 0.42,
-        rect.top() + rect.height() * 0.72,
+}
+
+/// Draws the Fluent indeterminate dash (upstream `E738`, bundled `subtract_16_regular`).
+pub fn draw_indeterminate(ui: &Ui, rect: Rect, color: Rgba) {
+    let glyph = rect.shrink(rect.width() * 0.18);
+    icon_in(
+        ui,
+        ui.make_persistent_id(("indeterminate-glyph", rect.min.x as i32, rect.min.y as i32)),
+        glyph,
+        Icon::Indeterminate,
+        color,
     );
-    let end = Pos2::new(
-        rect.left() + rect.width() * 0.80,
-        rect.top() + rect.height() * 0.28,
-    );
-    painter.line_segment([start, elbow], stroke);
-    painter.line_segment([elbow, end], stroke);
 }

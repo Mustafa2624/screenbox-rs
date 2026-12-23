@@ -1,6 +1,8 @@
 //! Fluent icon set used by Screenbox UI.
 //!
-//! One variant per icon glyph referenced by active upstream XAML/C# code (117 total).
+//! One variant per icon glyph referenced by active upstream XAML/C# code (125 total, including the `NavigationView`
+//! pane-toggle hamburger and the UI glyphs the P6-B2 design contract requires: check, indeterminate,
+//! password reveal, search cancel, home and map drive).
 //! Upstream custom fonts win when they cover the codepoint; remaining glyphs come from
 //! the MIT-licensed Fluent System Icons font using the closest semantic icon. Each icon
 //! remembers the upstream XAML codepoint and the bundled-font glyph/source chosen for it.
@@ -48,6 +50,23 @@ macro_rules! define_icons {
             pub fn family(self) -> egui::FontFamily {
                 fonts::icon_family(self.font())
             }
+
+            /// Optical size compensation for fallback glyphs whose ink is smaller than the em box.
+            ///
+            /// The Shell nav/titlebar glyphs that upstream draws from Segoe Fluent Icons (Home E80F,
+            /// MapDrive E8CE, Settings E713, GlobalNavButton E700, Search E721) fall back to
+            /// FluentSystemIcons glyphs drawn on a 20 pt grid with padding; at the standard 16 pt
+            /// icon size their ink is ~12–14 px instead of the upstream ~15–16 px. Scaling those
+            /// fallback glyphs slightly restores the upstream optical weight/size.
+            #[must_use]
+            pub const fn optical_scale(self) -> f32 {
+                match self {
+                    Self::Home | Self::MapDrive => 1.25,
+                    Self::GlobalNavButton | Self::Search => 1.12,
+                    Self::Settings => 1.1,
+                    _ => 1.0,
+                }
+            }
         }
     };
 }
@@ -73,8 +92,22 @@ define_icons! {
     Filter => (FluentSystemIcons, '\u{F407}', '\u{E71C}'),
     /// upstream U+E721; Fluent System Icons fallback search U+F690.
     Search => (FluentSystemIcons, '\u{F690}', '\u{E721}'),
+    /// upstream U+E73E; Fluent System Icons fallback checkmark_24_regular U+F296 (`CheckBox` tick).
+    Check => (FluentSystemIcons, '\u{F296}', '\u{E73E}'),
+    /// upstream U+E738; Fluent System Icons fallback subtract_16_regular U+EBD0 (`CheckBox` indeterminate).
+    Indeterminate => (FluentSystemIcons, '\u{EBD0}', '\u{E738}'),
+    /// upstream U+E7B3; Fluent System Icons fallback eye_20_regular U+E5F3 (`PasswordBox` reveal).
+    PasswordReveal => (FluentSystemIcons, '\u{E5F3}', '\u{E7B3}'),
+    /// upstream U+E711; Fluent System Icons fallback dismiss_16_regular U+F369 (search clear button).
+    Cancel => (FluentSystemIcons, '\u{F369}', '\u{E711}'),
+    /// upstream U+E80F; Fluent System Icons fallback home_20_regular U+F481 (Home nav item).
+    Home => (FluentSystemIcons, '\u{F481}', '\u{E80F}'),
+    /// upstream U+E8CE; Fluent System Icons fallback map_20_regular U+F52E (Network nav item).
+    MapDrive => (FluentSystemIcons, '\u{F52E}', '\u{E8CE}'),
     /// upstream U+E72B; Fluent System Icons fallback arrow_left U+F15C.
     Back => (FluentSystemIcons, '\u{F15C}', '\u{E72B}'),
+    /// Pane-toggle hamburger (`NavigationView` `GlobalNavButton`, U+E700); not the back arrow.
+    GlobalNavButton => (FluentSystemIcons, '\u{F561}', '\u{E700}'),
     /// upstream U+E73F; Fluent System Icons fallback full_screen_minimize U+E688.
     FullScreenExit => (FluentSystemIcons, '\u{E688}', '\u{E73F}'),
     /// upstream U+E740; Fluent System Icons fallback full_screen_maximize U+E685.
@@ -169,6 +202,10 @@ define_icons! {
     ChevronLeftMed => (FluentSystemIcons, '\u{F2AB}', '\u{E973}'),
     /// upstream U+E974; Fluent System Icons fallback chevron_right U+F2B1.
     ChevronRightMed => (FluentSystemIcons, '\u{F2B1}', '\u{E974}'),
+    /// upstream U+E76C (the 12 pt `BreadcrumbBar`/submenu separator); Fluent System Icons fallback
+    /// chevron_right_16_regular U+F2B0. `E76C` in the bundled Fluent System Icons file maps to an
+    /// unrelated dashed glyph, so the semantic fallback is the 16 pt chevron drawn at 12 pt.
+    ChevronRight => (FluentSystemIcons, '\u{F2B0}', '\u{E76C}'),
     /// upstream U+E992; Fluent System Icons fallback speaker_0 U+F6F9.
     Volume0 => (FluentSystemIcons, '\u{F6F9}', '\u{E992}'),
     /// upstream U+E993; Fluent System Icons fallback speaker_1 U+F6FB.

@@ -291,3 +291,23 @@ mod tests {
         }
     }
 }
+
+/// The window title: the app's short name from `ManifestResources.resw` (`AppShortName`,
+/// "Screenbox"). The E2E harness focuses windows by this exact title.
+#[must_use]
+pub fn window_title() -> String {
+    screenbox_i18n::from_key_name(APP.short_name_key).map_or_else(
+        || "Screenbox".to_string(),
+        |key| screenbox_i18n::lookup(key).to_string(),
+    )
+}
+
+#[cfg(test)]
+mod window_title_tests {
+    use super::*;
+
+    #[test]
+    fn window_title_matches_the_manifest_short_name() {
+        assert_eq!(window_title(), "Screenbox");
+    }
+}

@@ -86,6 +86,7 @@ class CaseValidationTest(unittest.TestCase):
     def test_gui_cases_launch_before_using_the_app(self) -> None:
         needs_app = {
             "wait_window", "wait_marker", "focus", "key", "type", "click", "click_button",
+            "click_control", "keydown", "keyup", "drag",
             "scroll", "screenshot", "expect", "expect_absent", "bench", "assert_rss_below_mb", "quit",
         }
         for case in self.cases:
@@ -206,6 +207,44 @@ class BudgetFileTest(unittest.TestCase):
             for key, value in spec.items():
                 if isinstance(value, (int, float)):
                     self.assertGreater(value, 0, f"{group}.{key} must be positive")
+
+class MarkerCursorTest(unittest.TestCase):
+    """P0-2: expectations only match markers emitted after the triggering step."""
+
+    class FakeApp:
+        def __init__(self, markers: list[runner.Marker], cursor: int) -> None:
+            self.markers = markers
+            self.step_cursor = cursor
+
+        def find(self, event, fields=None, since=None):
+            start = self.step_cursor if since is None else since
+            return [
+                m for m in self.markers[start:]
+                if m.event == event
+                and (not fields or all(m.fields.get(k) == v for k, v in fields.items()))
+            ]
+
+        def poll(self) -> None:
+            pass
+
+    def test_old_marker_does_not_satisfy_a_new_step(self) -> None:
+        old = runner.Marker("action", {"name": "navigate"}, 1.0, "old")
+        app = self.FakeApp([old], cursor=1)
+        with self.assertRaises(runner.CaseFailure):
+            runner.Runner._expect(None, app, {"event": "action", "fields": {"name": "navigate"}}, False)
+
+    def test_old_marker_does_not_fail_expect_absent(self) -> None:
+        old = runner.Marker("action", {"name": "navigate"}, 1.0, "old")
+        app = self.FakeApp([old], cursor=1)
+        detail = runner.Runner._expect(None, app, {"event": "action", "fields": {"name": "navigate"}}, True)
+        self.assertIn("no action", detail)
+
+    def test_fresh_marker_satisfies_expectation(self) -> None:
+        old = runner.Marker("action", {"name": "old"}, 1.0, "old")
+        fresh = runner.Marker("action", {"name": "navigate"}, 2.0, "fresh")
+        app = self.FakeApp([old, fresh], cursor=1)
+        detail = runner.Runner._expect(None, app, {"event": "action", "fields": {"name": "navigate"}}, False)
+        self.assertIn("fresh", detail)
 
 
 if __name__ == "__main__":

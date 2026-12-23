@@ -60,3 +60,17 @@ except the generated `graphify-out/`).
 - No feature is "ported" until it has: automated test(s), a manual-input scenario (when UI-facing), and
   measured memory/FPS within the budgets in `context/performance.md`.
 - Update `handoff/` and `context/` in the same change as the code. A batch with stale handoff/context is not done.
+
+
+## Component rules (mandatory — see `Current batch/component_rules.md`)
+- **Why:** UI components are not byte-equal to upstream and are already built so they can be reliable.
+- **Rule 1:** Every component integrated from now on or built for the first time must be exactly like the image of
+  it in `compare resemblance/` (images of the original upstream UI).
+- **Rule 2:** First parity-check the feature, its number of components and each component's place in the UI in
+  upstream (`/home/zain/Projects/screenbox` @ `e267e222`).
+- **Rule 3:** Then build it.
+- **Mandatory checker:** Point the `individual-parity-checker` subagent at every feature before building/integrating.
+  For each component it writes in its parity file (`Current batch/parity/<feature>.md`): 1. Its structure 2. Its place in UI
+  3. Its components 4. Its behaviours — first from the feature/current code, then verified from upstream literal code
+  (`file:line`, XAML/resources/assets) and `compare resemblance/` images, with a gap list.
+- **Tool rule:** Builds run in the shell tool; everything else can be done in context-mode.

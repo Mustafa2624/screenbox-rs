@@ -9,8 +9,8 @@
 //! selectable default button.
 
 use egui::{
-    Align2, Area, CornerRadius, Frame, Id, Key, Margin, Modal, Order, Pos2, Rect, Response, Sense, Stroke,
-    StrokeKind, Ui, Vec2, WidgetInfo, accesskit::Role,
+    Align2, CornerRadius, Frame, Id, Key, Margin, Modal, Order, Rect, Response, Sense, Stroke, StrokeKind,
+    Ui, Vec2, WidgetInfo, accesskit::Role,
 };
 
 use crate::icons::Icon;
@@ -19,9 +19,7 @@ use crate::tokens::Rgba;
 use crate::typography::TextRole;
 
 use super::button::{Button, ButtonContent};
-use super::style::{
-    self, ControlSize, Variant, draw_focus_ring, focus_on_click, icon_in, text_at, text_size,
-};
+use super::style::{self, ControlSize, Variant, text_at, text_size};
 
 /// Which command a dialog's keyboard handling activated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +46,9 @@ pub struct ContentDialog<'a> {
     default: DialogAction,
     width: f32,
     destructive: bool,
+    /// `IsLightDismissEnabled`: WinUI `ContentDialog` defaults to `false`, so a scrim click does not
+    /// close it unless the caller opts in.
+    light_dismiss: bool,
 }
 
 /// Outcome of a dialog frame.
@@ -74,6 +75,7 @@ impl<'a> ContentDialog<'a> {
             default: DialogAction::Close,
             width: 420.0,
             destructive: false,
+            light_dismiss: false,
         }
     }
 
@@ -120,6 +122,16 @@ impl<'a> ContentDialog<'a> {
         self
     }
 
+    /// Allows a click on the scrim to dismiss the dialog (WinUI `IsLightDismissEnabled`).
+    ///
+    /// Upstream `ContentDialog` leaves this `false`, so a click outside the surface is ignored by
+    /// default; only a caller that explicitly opts in closes on a scrim click.
+    #[must_use]
+    pub const fn light_dismiss(mut self, light_dismiss: bool) -> Self {
+        self.light_dismiss = light_dismiss;
+        self
+    }
+
     /// Shows the dialog for one frame.
     pub fn show(self, ctx: &egui::Context, tokens: &ThemeTokens) -> DialogOutcome {
         let palette = tokens.palette;
@@ -143,6 +155,13 @@ impl<'a> ContentDialog<'a> {
                     .inner_margin(Margin::same(24))
                     .shadow(style::shadow(tokens, tokens.elevation.dialog)),
             );
+        // P-002: remember who opened the dialog so focus can return to it on close.
+        let invoker = ctx
+            .data(|data| data.get_temp::<Option<Id>>(id.with("invoker")).flatten())
+            .or_else(|| ctx.memory(|memory| memory.focused()));
+        if ctx.data(|data| data.get_temp::<bool>(id.with("shown")).is_none()) {
+            ctx.data_mut(|data| data.insert_temp(id.with("invoker"), invoker));
+        }
         let response = modal.show(ctx, |ui| {
             ui.set_width(self.width);
             // Title row: Title role with the close button at the trailing edge.
@@ -152,52 +171,17 @@ impl<'a> ContentDialog<'a> {
                 Vec2::new(self.width, title_size.y.max(tokens.layout.control_height_small)),
                 Sense::hover(),
             );
-            let text_rect = Rect::from_min_max(
-                title_rect.min,
-                Pos2::new(
-                    title_rect.right() - tokens.layout.control_height_small,
-                    title_rect.bottom(),
-                ),
-            );
+            // WinUI's `ContentDialog` has no close glyph in the title row: the close command lives
+            // in the command area only, so the title row is just the title (DEF-036).
             text_at(
                 ui,
                 id.with("title"),
-                text_rect.left_center(),
+                title_rect.left_center(),
                 Align2::LEFT_CENTER,
                 self.title,
                 &title_style,
                 palette.text_primary,
             );
-            let close_rect = Rect::from_center_size(
-                Pos2::new(
-                    title_rect.right() - tokens.layout.control_height_small / 2.0,
-                    title_rect.center().y,
-                ),
-                Vec2::splat(tokens.layout.control_height_small),
-            );
-            let close_response = ui.interact(close_rect, id.with("close-icon"), Sense::click());
-            focus_on_click(&close_response);
-            if close_response.hovered() {
-                ui.painter().rect_filled(
-                    close_rect,
-                    CornerRadius::same(tokens.radii.control),
-                    palette.control.to_color32(),
-                );
-            }
-            icon_in(
-                ui,
-                id.with("close-glyph"),
-                Rect::from_center_size(close_rect.center(), Vec2::splat(tokens.layout.icon_size)),
-                Icon::Clear,
-                palette.text_secondary,
-            );
-            close_response.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Close"));
-            if close_response.clicked() {
-                action = Some(DialogAction::Close);
-            }
-            if close_response.has_focus() {
-                draw_focus_ring(ui.painter(), close_rect, tokens);
-            }
             ui.add_space(12.0);
 
             // Body: Body role, wrapping to the dialog width.
@@ -215,39 +199,111 @@ impl<'a> ContentDialog<'a> {
                 .galley(body_rect.min, galley, palette.text_primary.to_color32());
             ui.add_space(24.0);
 
-            // Command row: buttons right-aligned, primary last (WinUI order is primary, secondary,
-            // close from the right edge).
+            // Command row: primary, secondary and close from the left, right-aligned as a group
+            // (the WinUI command area order). The buttons are added in that order on purpose: egui's
+            // Tab order follows the order widgets are added, so Tab visits primary, secondary,
+            // close, exactly as in a WinUI `ContentDialog` (DEF-034).
+            let mut specs: Vec<(&str, DialogAction, Variant)> = Vec::with_capacity(3);
+            if let Some(label) = self.primary {
+                specs.push((
+                    label,
+                    DialogAction::Primary,
+                    if self.destructive {
+                        Variant::DangerFilled
+                    } else {
+                        Variant::Accent
+                    },
+                ));
+            }
+            if let Some(label) = self.secondary {
+                specs.push((label, DialogAction::Secondary, Variant::Standard));
+            }
+            specs.push((self.close, DialogAction::Close, Variant::Standard));
+            let spacing = ui.spacing().item_spacing.x;
+            let group: f32 = specs
+                .iter()
+                .map(|(label, ..)| Button::new(label).size(ControlSize::Small).width(ui, tokens))
+                .sum::<f32>()
+                + spacing * (specs.len().saturating_sub(1)) as f32;
             let mut chosen = None;
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let close = Button::new(self.close)
-                    .variant(Variant::Standard)
-                    .size(ControlSize::Small)
-                    .show(ui, tokens);
-                if close.clicked() {
-                    chosen = Some(DialogAction::Close);
+            let mut default_response = None;
+            let mut buttons: Vec<Response> = Vec::with_capacity(3);
+            let first_frame = ctx.data(|data| data.get_temp::<bool>(id.with("shown")).is_none());
+            let default = self.default;
+            let previous_focus = ctx.memory(|memory| memory.focused());
+            let command_ids: Vec<Id> = ctx
+                .data(|data| data.get_temp::<Vec<Id>>(id.with("commands")))
+                .unwrap_or_default();
+            // egui's own Tab walk leaves the row at either end; WinUI wraps. Intercept only the
+            // wrap edge BEFORE the buttons are built: clear the queued directional move and focus
+            // the wrap target, otherwise egui's `give_to_next` steals focus on the next idle frame
+            // (DEF-034 / dialog Tab wrap). Non-edge Tab presses are left to egui's normal walk.
+            let tab_pressed = ctx.input(|input| input.key_pressed(Key::Tab));
+            if tab_pressed && !command_ids.is_empty() {
+                // Read Shift from the Tab key event itself: `input.modifiers` is the end-of-frame
+                // state and is already back to NONE after a Shift+Tab press+release in one frame.
+                let shift = ctx.input(|input| {
+                    input.events.iter().any(|event| {
+                        matches!(
+                            event,
+                            egui::Event::Key {
+                                key: Key::Tab,
+                                pressed: true,
+                                modifiers,
+                                ..
+                            } if modifiers.shift
+                        )
+                    })
+                });
+                let prev_pos = previous_focus
+                    .and_then(|focused| command_ids.iter().position(|command| *command == focused));
+                let wrap = match prev_pos {
+                    None => previous_focus.is_none(),
+                    Some(pos) if shift => pos == 0,
+                    Some(pos) => pos + 1 == command_ids.len(),
+                };
+                if wrap {
+                    let target = if shift {
+                        *command_ids.last().expect("non-empty")
+                    } else {
+                        command_ids[0]
+                    };
+                    ctx.memory_mut(|memory| {
+                        memory.move_focus(egui::FocusDirection::None);
+                        memory.request_focus(target);
+                    });
                 }
-                if let Some(label) = self.secondary {
-                    let secondary = Button::new(label)
-                        .variant(Variant::Standard)
+            }
+            ui.horizontal(|ui| {
+                ui.add_space((ui.available_width() - group).max(0.0));
+                for (label, action, variant) in specs {
+                    let response = Button::new(label)
+                        .variant(variant)
                         .size(ControlSize::Small)
                         .show(ui, tokens);
-                    if secondary.clicked() {
-                        chosen = Some(DialogAction::Secondary);
+                    if response.clicked() {
+                        chosen = Some(action);
                     }
-                }
-                if let Some(label) = self.primary {
-                    let primary = Button::new(label)
-                        .variant(if self.destructive {
-                            Variant::Danger
-                        } else {
-                            Variant::Accent
-                        })
-                        .size(ControlSize::Small)
-                        .show(ui, tokens);
-                    if primary.clicked() {
-                        chosen = Some(DialogAction::Primary);
+                    if action == default {
+                        default_response = Some(response.clone());
                     }
+                    buttons.push(response);
                 }
+            });
+            // WinUI focuses the default command when the dialog opens, and Tab cycles through the
+            // command row only, wrapping at both ends. egui's own Tab walk stops at the last
+            // widget, so the wrap is requested here (DEF-034).
+            if first_frame {
+                if let Some(response) = &default_response {
+                    response.request_focus();
+                }
+                ctx.data_mut(|data| data.insert_temp(id.with("shown"), true));
+            }
+            ctx.data_mut(|data| {
+                data.insert_temp(
+                    id.with("commands"),
+                    buttons.iter().map(|button| button.id).collect::<Vec<Id>>(),
+                );
             });
             if chosen.is_some() {
                 action = chosen;
@@ -255,12 +311,27 @@ impl<'a> ContentDialog<'a> {
             ui.min_rect()
         });
         let rect = response.response.rect;
-        if response.should_close() {
+        // `Modal::should_close` also reports a backdrop click; the plan and WinUI both require that
+        // only an explicit `light_dismiss` opt-in dismisses the dialog on a scrim click, while Esc
+        // still closes it.
+        let escape = ctx.input(|input| input.key_pressed(Key::Escape));
+        let scrim_click = self.light_dismiss && response.backdrop_response.clicked();
+        // Esc always closes; a scrim click only when the caller opted in.
+        if scrim_click || (response.response.should_close() && (self.light_dismiss || escape)) {
             action = Some(DialogAction::Close);
         }
         ctx.memory_mut(|memory| {
             memory.set_modal_layer(egui::LayerId::new(Order::Foreground, id));
         });
+        if action.is_some() {
+            // The next opening focuses its default command again.
+            ctx.data_mut(|data| data.remove_temp::<bool>(id.with("shown")));
+            // P-002: focus returns to the invoking control when the dialog closes.
+            if let Some(invoker) = invoker {
+                ctx.memory_mut(|memory| memory.request_focus(invoker));
+            }
+            ctx.data_mut(|data| data.remove_temp::<Option<Id>>(id.with("invoker")));
+        }
         DialogOutcome {
             action,
             rect,
@@ -336,40 +407,75 @@ impl<'a> Flyout<'a> {
         open: bool,
         content: impl FnOnce(&mut Ui) -> R,
     ) -> Option<FlyoutResult<R>> {
-        if !open {
-            return None;
-        }
         let palette = tokens.palette;
         let id = target.id.with(("flyout", self.id_salt));
-        let anchor = match self.placement {
-            FlyoutPlacement::BottomStart => target.rect.left_bottom() + Vec2::new(0.0, 4.0),
-            FlyoutPlacement::BottomEnd => target.rect.right_bottom() + Vec2::new(0.0, 4.0),
-            FlyoutPlacement::TopStart => target.rect.left_top() + Vec2::new(0.0, -4.0),
-            FlyoutPlacement::RightStart => target.rect.right_top() + Vec2::new(4.0, 0.0),
+        if !open {
+            // Closing the flyout clears the "was open" marker so the next opening moves focus in
+            // again.
+            ctx.data_mut(|data| data.remove_temp::<bool>(id.with("was-open")));
+            return None;
+        }
+        // The anchor sits on the target edge the placement asks for, with the Fluent 4 pt gap, and
+        // egui's popup tries the mirror alignments when the preferred one would leave the window
+        // (DEF-037).
+        let (anchor, align) = match self.placement {
+            FlyoutPlacement::BottomStart => (
+                target.rect.left_bottom() + Vec2::new(0.0, 4.0),
+                egui::RectAlign::BOTTOM_START,
+            ),
+            FlyoutPlacement::BottomEnd => (
+                target.rect.right_bottom() + Vec2::new(0.0, 4.0),
+                egui::RectAlign::BOTTOM_END,
+            ),
+            FlyoutPlacement::TopStart => (
+                target.rect.left_top() + Vec2::new(0.0, -4.0),
+                egui::RectAlign::TOP_START,
+            ),
+            FlyoutPlacement::RightStart => (
+                target.rect.right_top() + Vec2::new(4.0, 0.0),
+                egui::RectAlign::RIGHT_START,
+            ),
         };
-        let mut area = Area::new(id).order(Order::Foreground).fixed_pos(anchor);
-        if self.placement == FlyoutPlacement::BottomEnd {
-            area = area.pivot(egui::Align2::RIGHT_TOP);
-        }
-        if self.placement == FlyoutPlacement::TopStart {
-            area = area.pivot(egui::Align2::LEFT_BOTTOM);
-        }
         let frame = Frame::NONE
             .fill(palette.card.composite_over(palette.background).to_color32())
             .stroke(Stroke::new(1.0, palette.stroke.to_color32()))
             .corner_radius(CornerRadius::same(tokens.radii.large))
             .inner_margin(Margin::same(self.padding))
             .shadow(style::shadow(tokens, tokens.elevation.flyout));
-        let inner = area.show(ctx, |ui| {
-            frame
-                .show(ui, |ui| {
-                    if let Some(width) = self.width {
-                        ui.set_width(width);
-                    }
-                    content(ui)
-                })
-                .inner
-        });
+        let surface = egui::Popup::new(id, ctx.clone(), anchor, egui::LayerId::new(Order::Foreground, id))
+            .kind(egui::PopupKind::Popup)
+            .align(align)
+            .close_behavior(egui::PopupCloseBehavior::IgnoreClicks)
+            .open(true)
+            .gap(0.0)
+            .frame(frame);
+        // P-011: move focus into the surface to its first focusable child. egui runs a popup's
+        // first frame as a sizing pass with the content disabled, so the move is attempted for a
+        // couple of frames: releasing the anchor's focus and setting the Next direction before the
+        // content registers makes egui give focus to the first focusable widget that registers
+        // afterwards, which is the flyout's first child.
+        let was_open = ctx.data(|data| data.get_temp::<bool>(id.with("was-open")).unwrap_or(false));
+        if !was_open {
+            ctx.data_mut(|data| data.insert_temp(id.with("focus-frames"), 2u8));
+        }
+        let focus_frames = ctx.data(|data| data.get_temp::<u8>(id.with("focus-frames")).unwrap_or(0));
+        if focus_frames > 0 {
+            target.surrender_focus();
+            ctx.memory_mut(|memory| memory.move_focus(egui::FocusDirection::Next));
+        }
+        let inner = surface.show(|ui| {
+            if let Some(width) = self.width {
+                ui.set_width(width);
+            }
+            content(ui)
+        })?;
+        ctx.data_mut(|data| data.insert_temp(id.with("was-open"), true));
+        if focus_frames > 0 {
+            // Stop trying once something took focus or the attempts ran out.
+            let got_focus = ctx.memory(|memory| memory.focused()).is_some();
+            let remaining = if got_focus { 0 } else { focus_frames - 1 };
+            ctx.data_mut(|data| data.insert_temp(id.with("focus-frames"), remaining));
+        }
         // Esc and a click anywhere outside the surface dismiss the flyout. A click on the target
         // that opened it is the toggle's own click, not an outside click: the flyout is shown in
         // the same frame the button reports `clicked()`, so treating it as a dismissal would make
@@ -384,6 +490,10 @@ impl<'a> Flyout<'a> {
         let outside_click =
             click.is_some_and(|pos| !inner.response.rect.contains(pos) && !target.rect.contains(pos));
         let dismissed = ctx.input(|input| input.key_pressed(Key::Escape)) || outside_click;
+        if dismissed {
+            // P-002 / P-011: focus returns to the anchor when the flyout is dismissed.
+            target.request_focus();
+        }
         Some(FlyoutResult {
             inner: inner.inner,
             rect: inner.response.rect,

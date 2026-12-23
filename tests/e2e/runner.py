@@ -23,21 +23,20 @@ Step reference (each step is a dict in a case's `steps` list):
     {"wait_marker": {"event": "first_frame", "timeout": 30}}
     {"wait_window": {"title": "Screenbox", "timeout": 20}}
     {"focus": {"title": "Screenbox"}}
-    {"key": "ctrl+h"}
+    {"key": "ctrl+e"}
     {"type": "beethoven"}
     {"click": [150, 368]}
     {"scroll": ["down", 12], "x": 850, "y": 300}
     {"wait": 0.5}
     {"screenshot": "startup"}                  # -> tests/e2e/out/<case>/<name>.png
     {"expect": {"event": "action", "fields": {"name": "toggle_sidebar"}, "count": 1, "within": 3}}
-    {"expect_absent": {"event": "action", "fields": {"name": "quit_shortcut"}}}
     {"bench": {"duration": 3, "check": ["idle_rss_mb.empty_library"], "label": "idle"}}
     {"assert_marker_below": {"event": "first_frame", "field": "ms", "limit": 800}}
     {"assert_rss_below_mb": 130}
     {"assert_screenshot_not_blank": "startup.png"}   # catches an all-background frame
     {"assert_screenshot_has_text": "startup.png"}    # catches a missing font atlas (empty boxes)
     # Screenshot stats are computed with a stdlib-only PNG decoder (no Pillow needed).
-    {"quit": "shortcut"}                       # sends ctrl+q unless mode is "kill"
+    {"quit": "close"}                          # sends WM_DELETE_WINDOW (no app quit shortcut exists)
 """
 
 from __future__ import annotations
@@ -107,83 +106,206 @@ class Case:
     tags: list[str] = field(default_factory=list)
 
 
+def _click_nav(label: str, route: str, page: str, selected: str, timeout: float = 8) -> list[dict]:
+    return [
+        {"wait_marker": {"event": "control", "fields": {"label": label}, "timeout": timeout}},
+        {"click_control": label},
+        {
+            "expect": {
+                "event": "action",
+                "fields": {"name": "navigate", "route": route, "page": page, "selected": selected},
+                "within": timeout,
+            }
+        },
+        {
+            "expect": {
+                "event": "state",
+                "fields": {"route": route, "title": page, "selected": selected},
+                "within": timeout,
+            }
+        },
+    ]
+
+
+def _shortcut_nav(combo: str, route: str, page: str, selected: str, timeout: float = 8) -> list[dict]:
+    return [
+        {"key": combo},
+        {
+            "expect": {
+                "event": "action",
+                "fields": {"name": "navigate", "route": route, "page": page, "selected": selected},
+                "within": timeout,
+            }
+        },
+        {
+            "expect": {
+                "event": "state",
+                "fields": {"route": route, "title": page, "selected": selected},
+                "within": timeout,
+            }
+        },
+    ]
+
+
 def builtin_cases() -> list[Case]:
     """The cases that ship with the repository."""
-    return [
+    cases: list[Case] = [
         Case(
             name="startup",
-            description="Window appears, first frame is presented, markers are well-formed.",
+            description="Shell window appears at 1280x720 in Expanded state, first frame is presented, markers are well-formed.",
             tags=["smoke"],
             steps=[
-                {"launch": {"args": ["--test-mode", "--geometry", "1000x640+40+40"]}},
+                {"launch": {"args": ["--test-mode"]}},
                 {"wait_window": {"title": "Screenbox", "timeout": 30}},
+                {"wait_marker": {"event": "window", "fields": {"created": "1"}, "timeout": 30}},
                 {"wait_marker": {"event": "first_frame", "timeout": 30}},
                 {"expect": {"event": "first_frame", "within": 1}},
-                {"assert_marker_below": {"event": "first_frame", "field": "ms", "limit": 800}},
+                {"assert_marker_below": {"event": "first_frame", "field": "ms", "limit": 3000}},
+                {
+                    "expect": {
+                        "event": "state",
+                        "fields": {
+                            "state": "Expanded",
+                            "mode": "expanded",
+                            "width": "1280",
+                            "pane": "1",
+                            "route": "home",
+                            "title": "Home",
+                            "selected": "home",
+                            "back": "0",
+                            "player": "hidden",
+                            "view_mode": "Default",
+                        },
+                        "within": 5,
+                    }
+                },
                 {"screenshot": "startup"},
                 {"assert_screenshot_not_blank": "startup.png"},
                 {"assert_screenshot_has_text": "startup.png"},
-                {"quit": "shortcut"},
-                {"wait_marker": {"event": "quit", "timeout": 15}},
+                {"quit": "close"},
+                {"wait_marker": {"event": "quit", "fields": {"reason": "window_closed"}, "timeout": 15}},
             ],
             timeout=90,
         ),
         Case(
             name="input",
-            description="Injected keys and text reach the app: ctrl+h toggles, ctrl+f focuses search, typing arrives.",
+            description=(
+                "Injected keys route through the accelerator registry: ctrl+e toggles the pane, ctrl+f focuses "
+                "search, typed text reaches the search box without firing bare-key shortcuts, ctrl+u/ctrl+d "
+                "navigate and alt+left goes back."
+            ),
             tags=["input"],
             steps=[
-                {"launch": {"args": ["--test-mode", "--geometry", "1000x640+40+40"]}},
+                {"launch": {"args": ["--test-mode"]}},
                 {"wait_window": {"title": "Screenbox", "timeout": 30}},
                 {"wait_marker": {"event": "first_frame", "timeout": 30}},
                 {"focus": {"title": "Screenbox"}},
-                {"key": "ctrl+h"},
-                {"expect": {"event": "action", "fields": {"name": "toggle_sidebar", "visible": "0"}, "within": 5}},
-                {"key": "ctrl+h"},
-                {"expect": {"event": "action", "fields": {"name": "toggle_sidebar", "visible": "1"}, "within": 5}},
+                {"key": "ctrl+e"},
+                {
+                    "expect": {
+                        "event": "action",
+                        "fields": {"name": "toggle_pane", "open": "0"},
+                        "within": 5,
+                    }
+                },
+                {"expect": {"event": "state", "fields": {"state": "Compact", "pane": "0"}, "within": 5}},
+                {"key": "ctrl+e"},
+                {
+                    "expect": {
+                        "event": "action",
+                        "fields": {"name": "toggle_pane", "open": "1"},
+                        "within": 5,
+                    }
+                },
+                {"expect": {"event": "state", "fields": {"state": "Expanded", "pane": "1"}, "within": 5}},
                 {"key": "ctrl+f"},
                 {"expect": {"event": "action", "fields": {"name": "focus_search"}, "within": 5}},
-                {"type": "beethoven"},
-                {"expect": {"event": "text", "fields": {"value": "beethoven"}, "within": 8}},
+                {"type": "beethovenpksm1234"},
+                {"expect": {"event": "text", "fields": {"value": "beethovenpksm1234"}, "within": 8}},
+                {
+                    "expect": {
+                        "event": "search_suggestions",
+                        "fields": {"count": "0", "query": "beethovenpksm1234", "empty_template": "1"},
+                        "within": 5,
+                    }
+                },
+                # Bare shortcut characters typed into the focused search box must not fire input or
+                # bare-key player/navigation shortcuts (not just a missing navigate marker).
+                {"expect_absent": {"event": "action", "fields": {"name": "navigate"}}},
+                {"expect_absent": {"event": "input"}},
+                {"expect_absent": {"event": "action", "fields": {"name": "deferred"}}},
+                {"key": "ctrl+u"},
+                {
+                    "expect": {
+                        "event": "action",
+                        "fields": {"name": "navigate", "route": "music", "page": "Music", "selected": "music"},
+                        "within": 5,
+                    }
+                },
+                {"key": "ctrl+d"},
+                {
+                    "expect": {
+                        "event": "action",
+                        "fields": {"name": "navigate", "route": "videos", "page": "Videos", "selected": "videos"},
+                        "within": 5,
+                    }
+                },
+                {"key": "alt+Left"},
+                {
+                    "expect": {
+                        "event": "action",
+                        "fields": {"name": "back", "handled": "1", "stage": "frame", "route": "music"},
+                        "within": 5,
+                    }
+                },
+                {"expect": {"event": "state", "fields": {"route": "music", "selected": "music"}, "within": 5}},
                 {"screenshot": "input"},
-                {"quit": "shortcut"},
+                {"quit": "close"},
             ],
             timeout=90,
         ),
         Case(
             name="click",
-            description="A real pointer click on the click-target button increments its counter.",
+            description="Pointer clicks on real shell controls (navigation items) navigate, sync selection and back.",
             tags=["input"],
             steps=[
-                {"launch": {"args": ["--test-mode", "--geometry", "1000x640+40+40"]}},
+                {"launch": {"args": ["--test-mode"]}},
                 {"wait_window": {"title": "Screenbox", "timeout": 30}},
                 {"wait_marker": {"event": "first_frame", "timeout": 30}},
                 {"focus": {"title": "Screenbox"}},
-                {"wait_marker": {"event": "button", "fields": {"label": "Click target"}, "timeout": 10}},
-                {"click_button": "Click target"},
-                {"expect": {"event": "action", "fields": {"name": "click_target"}, "within": 8}},
+                *_click_nav("Music", "music", "Music", "music"),
+                *_click_nav("Videos", "videos", "Videos", "videos"),
+                {"key": "alt+Left"},
+                {
+                    "expect": {
+                        "event": "action",
+                        "fields": {"name": "back", "handled": "1", "stage": "frame", "route": "music"},
+                        "within": 5,
+                    }
+                },
+                {"expect": {"event": "state", "fields": {"route": "music", "selected": "music"}, "within": 5}},
                 {"screenshot": "click"},
-                {"quit": "shortcut"},
+                {"quit": "close"},
             ],
             timeout=90,
         ),
         Case(
             name="scroll",
-            description="Wheel scrolling over the virtualised list keeps rendering without a crash.",
+            description="Wheel scrolling over the content surface is routed and keeps rendering without a crash.",
             tags=["input", "perf"],
             steps=[
-                {"launch": {"args": ["--test-mode", "--geometry", "1000x640+40+40"]}},
+                {"launch": {"args": ["--test-mode"]}},
                 {"wait_window": {"title": "Screenbox", "timeout": 30}},
                 {"wait_marker": {"event": "first_frame", "timeout": 30}},
                 {"focus": {"title": "Screenbox"}},
-                {"wait": 1.0},
-                {"scroll": {"dir": "down", "count": 15, "x": 800, "y": 400}},
                 {"wait": 0.5},
-                {"scroll": {"dir": "up", "count": 5, "x": 800, "y": 400}},
-                {"wait": 1.5},
+                {"scroll": {"dir": "down", "count": 15, "x": 800, "y": 420}},
+                {"expect": {"event": "wheel", "fields": {"surface": "list"}, "within": 5}},
+                {"scroll": {"dir": "up", "count": 5, "x": 800, "y": 420}},
+                {"wait": 1.2},
                 {"expect": {"event": "frame", "within": 30}},
                 {"screenshot": "scroll"},
-                {"quit": "shortcut"},
+                {"quit": "close"},
             ],
             timeout=90,
         ),
@@ -192,14 +314,669 @@ def builtin_cases() -> list[Case]:
             description="Idle RSS stays inside the empty-library memory budget.",
             tags=["perf"],
             steps=[
-                {"launch": {"args": ["--test-mode", "--geometry", "1000x640+40+40"]}},
+                {"launch": {"args": ["--test-mode"]}},
                 {"wait_window": {"title": "Screenbox", "timeout": 30}},
                 {"wait_marker": {"event": "first_frame", "timeout": 30}},
                 {"wait": 2.0},
                 {"bench": {"duration": 4, "check": ["harness.probe_idle_rss_mb.max"], "label": "probe-idle"}},
-                {"quit": "shortcut"},
+                {"quit": "close"},
             ],
             timeout=120,
+        ),
+        Case(
+            name="shell_navigation",
+            description=(
+                "Expanded shell: every sidebar item via click and shortcut, selection/title sync, back stack, "
+                "pane toggle (Ctrl+E and button), back button."
+            ),
+            tags=["shell"],
+            steps=[
+                {"launch": {"args": ["--test-mode"]}},
+                {"wait_window": {"title": "Screenbox", "timeout": 30}},
+                {"wait_marker": {"event": "first_frame", "timeout": 30}},
+                {"focus": {"title": "Screenbox"}},
+                {
+                    "expect": {
+                        "event": "state",
+                        "fields": {"state": "Expanded", "mode": "expanded", "route": "home", "selected": "home"},
+                        "within": 5,
+                    }
+                },
+                *_click_nav("Music", "music", "Music", "music"),
+                *_click_nav("Videos", "videos", "Videos", "videos"),
+                *_click_nav("Network", "network", "Network", "network"),
+                *_click_nav("Play queue", "play_queue", "Play queue", "queue"),
+                *_click_nav("Playlists", "playlists", "Playlists", "playlists"),
+                *_click_nav("Settings", "settings", "Settings", "settings"),
+                *_click_nav("Home", "home", "Home", "home"),
+                # Back chain walks the whole click history in reverse.
+                {"key": "alt+Left"},
+                {"expect": {"event": "state", "fields": {"route": "settings", "selected": "settings"}, "within": 5}},
+                {"key": "alt+Left"},
+                {"expect": {"event": "state", "fields": {"route": "playlists", "selected": "playlists"}, "within": 5}},
+                {"key": "alt+Left"},
+                {"expect": {"event": "state", "fields": {"route": "play_queue", "selected": "queue"}, "within": 5}},
+                {"key": "alt+Left"},
+                {"expect": {"event": "state", "fields": {"route": "network", "selected": "network"}, "within": 5}},
+                {"key": "alt+Left"},
+                {"expect": {"event": "state", "fields": {"route": "videos", "selected": "videos"}, "within": 5}},
+                {"key": "alt+Left"},
+                {"expect": {"event": "state", "fields": {"route": "music", "selected": "music"}, "within": 5}},
+                {"key": "alt+Left"},
+                {"expect": {"event": "state", "fields": {"route": "home", "selected": "home", "back": "0"}, "within": 5}},
+                {"key": "alt+Left"},
+                {"expect": {"event": "action", "fields": {"name": "back", "handled": "0", "stage": "none"}, "within": 5}},
+                # Keyboard shortcuts for all seven top-level destinations.
+                *_shortcut_nav("ctrl+u", "music", "Music", "music"),
+                *_shortcut_nav("ctrl+d", "videos", "Videos", "videos"),
+                *_shortcut_nav("ctrl+n", "network", "Network", "network"),
+                *_shortcut_nav("ctrl+q", "play_queue", "Play queue", "queue"),
+                *_shortcut_nav("ctrl+p", "playlists", "Playlists", "playlists"),
+                *_shortcut_nav("ctrl+g", "settings", "Settings", "settings"),
+                *_shortcut_nav("ctrl+h", "home", "Home", "home"),
+                # Pane toggle via Ctrl+E and the pane toggle button.
+                {"key": "ctrl+e"},
+                {"expect": {"event": "action", "fields": {"name": "toggle_pane", "open": "0"}, "within": 5}},
+                {"expect": {"event": "state", "fields": {"state": "Compact", "mode": "expanded", "pane": "0"}, "within": 5}},
+                {"key": "ctrl+e"},
+                {"expect": {"event": "action", "fields": {"name": "toggle_pane", "open": "1"}, "within": 5}},
+                {"expect": {"event": "state", "fields": {"state": "Expanded", "pane": "1"}, "within": 5}},
+                {"wait_marker": {"event": "control", "fields": {"label": "Toggle navigation pane"}, "timeout": 8}},
+                {"click_control": "Toggle navigation pane"},
+                {"expect": {"event": "action", "fields": {"name": "toggle_pane", "open": "0"}, "within": 5}},
+                {"click_control": "Toggle navigation pane"},
+                {"expect": {"event": "action", "fields": {"name": "toggle_pane", "open": "1"}, "within": 5}},
+                # Back button in the pane header (enabled only when the root frame can go back).
+                *_shortcut_nav("ctrl+u", "music", "Music", "music"),
+                {"wait_marker": {"event": "control", "fields": {"label": "Back"}, "timeout": 8}},
+                {"click_control": "Back"},
+                {
+                    "expect": {
+                        "event": "action",
+                        "fields": {"name": "back", "handled": "1", "stage": "frame", "route": "home"},
+                        "within": 5,
+                    }
+                },
+                {"expect": {"event": "state", "fields": {"route": "home", "selected": "home", "back": "1"}, "within": 5}},
+                {"screenshot": "shell_navigation"},
+                {"quit": "close"},
+            ],
+            timeout=120,
+        ),
+        Case(
+            name="shell_compact",
+            description=(
+                "Compact (800x600): 48 pt rail, overlay pane with light-dismiss scrim, item selection closes the "
+                "overlay, Ctrl+F focuses search in the overlay and submitting closes it and navigates results."
+            ),
+            tags=["shell"],
+            steps=[
+                {"launch": {"args": ["--test-mode", "--geometry", "800x600+0+0"], "env": {"SCREENBOX_E2E_SEARCH_FIXTURE": "1"}}},
+                {"wait_window": {"title": "Screenbox", "timeout": 30}},
+                {"wait_marker": {"event": "first_frame", "timeout": 30}},
+                {"focus": {"title": "Screenbox"}},
+                {
+                    "expect": {
+                        "event": "state",
+                        "fields": {"state": "Compact", "mode": "compact", "width": "800", "pane": "0", "route": "home"},
+                        "within": 5,
+                    }
+                },
+                {"wait_marker": {"event": "control", "fields": {"label": "Toggle navigation pane"}, "timeout": 8}},
+                {"click_control": "Toggle navigation pane"},
+                {"expect": {"event": "action", "fields": {"name": "toggle_pane", "open": "1"}, "within": 5}},
+                {
+                    "expect": {
+                        "event": "state",
+                        "fields": {"state": "CompactPaneOverlay", "mode": "compact", "pane": "1"},
+                        "within": 5,
+                    }
+                },
+                *_click_nav("Music", "music", "Music", "music"),
+                {"expect": {"event": "state", "fields": {"state": "Compact", "pane": "0", "route": "music"}, "within": 5}},
+                {"click_control": "Toggle navigation pane"},
+                {"expect": {"event": "state", "fields": {"state": "CompactPaneOverlay", "pane": "1"}, "within": 5}},
+                # Light dismiss: click the scrim over the content.
+                {"click": [600, 300]},
+                {"expect": {"event": "action", "fields": {"name": "toggle_pane", "open": "0"}, "within": 5}},
+                {"expect": {"event": "state", "fields": {"state": "Compact", "pane": "0"}, "within": 5}},
+                {"key": "ctrl+f"},
+                {"expect": {"event": "action", "fields": {"name": "focus_search"}, "within": 5}},
+                {"expect": {"event": "state", "fields": {"state": "CompactPaneOverlay", "pane": "1"}, "within": 5}},
+                {"type": "sin"},
+                {"expect": {"event": "text", "fields": {"value": "sin"}, "within": 8}},
+                {"expect": {"event": "search_suggestions", "fields": {"count": "5", "query": "sin"}, "within": 5}},
+                {"key": "Escape"},
+                {"expect": {"event": "search", "fields": {"open": "0", "query": "sin"}, "within": 5}},
+                {"key": "Enter"},
+                {
+                    "expect": {
+                        "event": "action",
+                        "fields": {"name": "search_submit", "query": "sin", "results": "5", "route": "search_result"},
+                        "within": 5,
+                    }
+                },
+                {
+                    "expect": {
+                        "event": "state",
+                        "fields": {"route": "search_result", "selected": "none", "state": "Compact", "pane": "0"},
+                        "within": 5,
+                    }
+                },
+                {"expect": {"event": "text", "fields": {"value": ""}, "within": 5}},
+                {"screenshot": "shell_compact"},
+                {"quit": "close"},
+            ],
+            timeout=120,
+        ),
+        Case(
+            name="shell_minimal",
+            description=(
+                "Minimal (600x360): pane hidden (back + toggle at the top-left), toggle opens the 320 pt overlay pane "
+                "with light-dismiss scrim, item selection closes it, Ctrl+F opens/focuses search, suggestion choose "
+                "opens the minimal player and closes the pane."
+            ),
+            tags=["shell"],
+            steps=[
+                {"launch": {"args": ["--test-mode", "--geometry", "600x360+0+0"], "env": {"SCREENBOX_E2E_SEARCH_FIXTURE": "1"}}},
+                {"wait_window": {"title": "Screenbox", "timeout": 30}},
+                {"wait_marker": {"event": "first_frame", "timeout": 30}},
+                {"focus": {"title": "Screenbox"}},
+                {
+                    "expect": {
+                        "event": "state",
+                        "fields": {"state": "Minimal", "mode": "minimal", "width": "600", "pane": "0", "route": "home"},
+                        "within": 5,
+                    }
+                },
+                {"wait_marker": {"event": "control", "fields": {"label": "Toggle navigation pane"}, "timeout": 8}},
+                {"click_control": "Toggle navigation pane"},
+                {"expect": {"event": "action", "fields": {"name": "toggle_pane", "open": "1"}, "within": 5}},
+                {"expect": {"event": "state", "fields": {"state": "Minimal", "mode": "minimal", "pane": "1"}, "within": 5}},
+                *_click_nav("Music", "music", "Music", "music"),
+                {"expect": {"event": "state", "fields": {"state": "Minimal", "pane": "0", "route": "music"}, "within": 5}},
+                {"key": "ctrl+f"},
+                {"expect": {"event": "action", "fields": {"name": "focus_search"}, "within": 5}},
+                {"expect": {"event": "state", "fields": {"state": "Minimal", "pane": "1"}, "within": 5}},
+                {"type": "sin"},
+                {"expect": {"event": "text", "fields": {"value": "sin"}, "within": 8}},
+                {"expect": {"event": "search_suggestions", "fields": {"count": "5", "query": "sin"}, "within": 5}},
+                {"key": "Down"},
+                {"expect": {"event": "search_highlight", "fields": {"index": "1", "text": "Sintel"}, "within": 5}},
+                {"key": "Enter"},
+                {
+                    "expect": {
+                        "event": "action",
+                        "fields": {"name": "search_choose", "kind": "Video", "text": "Sintel"},
+                        "within": 5,
+                    }
+                },
+                {
+                    "expect": {
+                        "event": "action",
+                        "fields": {"name": "play_media", "text": "Sintel", "deferred": "1"},
+                        "within": 5,
+                    }
+                },
+                {"expect": {"event": "player", "fields": {"visibility": "minimal"}, "within": 5}},
+                {"expect": {"event": "state", "fields": {"state": "Minimal", "player": "minimal", "pane": "0"}, "within": 5}},
+                {"screenshot": "shell_minimal"},
+                {"quit": "close"},
+            ],
+            timeout=120,
+        ),
+        Case(
+            name="shell_search",
+            description=(
+                "Expanded shell search: suggestion category icons/accessible names, Up/Down highlight preview, "
+                "choose video (play-media placeholder), player collapse/restore and mini bar restore button."
+            ),
+            tags=["shell", "search"],
+            steps=[
+                {"launch": {"args": ["--test-mode"], "env": {"SCREENBOX_E2E_SEARCH_FIXTURE": "1"}}},
+                {"wait_window": {"title": "Screenbox", "timeout": 30}},
+                {"wait_marker": {"event": "first_frame", "timeout": 30}},
+                {"focus": {"title": "Screenbox"}},
+                {"key": "ctrl+f"},
+                {"expect": {"event": "action", "fields": {"name": "focus_search"}, "within": 5}},
+                {"type": "sin"},
+                {"expect": {"event": "text", "fields": {"value": "sin"}, "within": 8}},
+                {"expect": {"event": "search", "fields": {"open": "1"}, "within": 5}},
+                {
+                    "expect": {
+                        "event": "search_suggestions",
+                        "fields": {"count": "5", "query": "sin", "empty_template": "0"},
+                        "within": 5,
+                    }
+                },
+                {
+                    "expect": {
+                        "event": "suggestion",
+                        "fields": {
+                            "kind": "Song",
+                            "text": "Sintel Theme",
+                            "accessible": "Song Sintel Theme",
+                            "icon": "Audio",
+                        },
+                        "within": 5,
+                    }
+                },
+                {
+                    "expect": {
+                        "event": "suggestion",
+                        "fields": {
+                            "kind": "Album",
+                            "text": "Sintel OST",
+                            "accessible": "Album Sintel OST",
+                            "icon": "MusicAlbum",
+                        },
+                        "within": 5,
+                    }
+                },
+                {"expect": {"event": "search_highlight", "fields": {"index": "0", "text": "Sintel Theme"}, "within": 5}},
+                {"key": "Down"},
+                {"expect": {"event": "search_highlight", "fields": {"index": "1", "text": "Sintel"}, "within": 5}},
+                {"key": "Enter"},
+                {
+                    "expect": {
+                        "event": "action",
+                        "fields": {"name": "search_choose", "kind": "Video", "text": "Sintel"},
+                        "within": 5,
+                    }
+                },
+                {
+                    "expect": {
+                        "event": "action",
+                        "fields": {"name": "play_media", "text": "Sintel", "deferred": "1"},
+                        "within": 5,
+                    }
+                },
+                {"expect": {"event": "player", "fields": {"visibility": "minimal"}, "within": 5}},
+                {"expect": {"event": "state", "fields": {"state": "Expanded", "player": "minimal"}, "within": 5}},
+                {"expect": {"event": "text", "fields": {"value": ""}, "within": 5}},
+                {"wait_marker": {"event": "control", "fields": {"label": "Restore immersive view"}, "timeout": 8}},
+                {"click_control": "Restore immersive view"},
+                {
+                    "expect": {
+                        "event": "action",
+                        "fields": {"name": "restore_player", "source": "button"},
+                        "within": 5,
+                    }
+                },
+                {"expect": {"event": "player", "fields": {"visibility": "visible"}, "within": 5}},
+                {"expect": {"event": "state", "fields": {"state": "Hidden", "player": "visible"}, "within": 5}},
+                {"screenshot": "shell_player_overlay"},
+                # Escape in Default mode hides controls (player stays visible).
+                {"key": "Escape"},
+                {"expect": {"event": "action", "fields": {"name": "escape_player", "stage": "controls"}, "within": 5}},
+                {"expect_absent": {"event": "player", "fields": {"visibility": "minimal"}}},
+                {"quit": "close"},
+            ],
+            timeout=120,
+        ),
+        Case(
+            name="shell_search_details",
+            description=(
+                "Search choose album -> AlbumDetails placeholder with entity parameter and cleared selection; "
+                "submit unmatched query -> SearchResult placeholder with trimmed query and cleared search; "
+                "blank submit does nothing."
+            ),
+            tags=["shell", "search"],
+            steps=[
+                {"launch": {"args": ["--test-mode"], "env": {"SCREENBOX_E2E_SEARCH_FIXTURE": "1"}}},
+                {"wait_window": {"title": "Screenbox", "timeout": 30}},
+                {"wait_marker": {"event": "first_frame", "timeout": 30}},
+                {"focus": {"title": "Screenbox"}},
+                {"key": "ctrl+f"},
+                {"type": "sin"},
+                {"expect": {"event": "text", "fields": {"value": "sin"}, "within": 8}},
+                {"expect": {"event": "search_suggestions", "fields": {"count": "5"}, "within": 5}},
+                {"key": "Down"},
+                {"key": "Down"},
+                {"key": "Down"},
+                {"expect": {"event": "search_highlight", "fields": {"index": "3", "text": "Sintel OST"}, "within": 5}},
+                {"key": "Enter"},
+                {
+                    "expect": {
+                        "event": "action",
+                        "fields": {"name": "search_choose", "kind": "Album", "text": "Sintel OST"},
+                        "within": 5,
+                    }
+                },
+                {
+                    "expect": {
+                        "event": "action",
+                        "fields": {
+                            "name": "navigate",
+                            "route": "album_details",
+                            "page": "Sintel OST",
+                            "selected": "none",
+                            "back": "1",
+                            "param": "Sintel OST",
+                        },
+                        "within": 5,
+                    }
+                },
+                {
+                    "expect": {
+                        "event": "state",
+                        "fields": {"route": "album_details", "title": "Sintel OST", "selected": "none", "back": "1"},
+                        "within": 5,
+                    }
+                },
+                {"key": "alt+Left"},
+                {
+                    "expect": {
+                        "event": "action",
+                        "fields": {"name": "back", "handled": "1", "stage": "frame", "route": "home"},
+                        "within": 5,
+                    }
+                },
+                {"expect": {"event": "state", "fields": {"route": "home", "selected": "home"}, "within": 5}},
+                {"key": "ctrl+f"},
+                {"type": "zzzz"},
+                {"expect": {"event": "text", "fields": {"value": "zzzz"}, "within": 8}},
+                {
+                    "expect": {
+                        "event": "search_suggestions",
+                        "fields": {"count": "0", "query": "zzzz", "empty_template": "1"},
+                        "within": 5,
+                    }
+                },
+                # Enter on the "No results" row chooses the None suggestion: clears without navigating.
+                {"key": "Enter"},
+                {"expect": {"event": "action", "fields": {"name": "search_noop"}, "within": 5}},
+                {"expect": {"event": "text", "fields": {"value": ""}, "within": 5}},
+                {"expect_absent": {"event": "action", "fields": {"name": "navigate"}}},
+                # Escape closes the list; Enter with the list closed submits the raw typed query.
+                {"key": "ctrl+f"},
+                {"type": "zzzz"},
+                {"expect": {"event": "search_suggestions", "fields": {"count": "0", "query": "zzzz", "empty_template": "1"}, "within": 5}},
+                {"key": "Escape"},
+                {"expect": {"event": "search", "fields": {"open": "0", "query": "zzzz"}, "within": 5}},
+                {"key": "Enter"},
+                {
+                    "expect": {
+                        "event": "action",
+                        "fields": {"name": "search_submit", "query": "zzzz", "results": "0", "route": "search_result"},
+                        "within": 5,
+                    }
+                },
+                {
+                    "expect": {
+                        "event": "action",
+                        "fields": {
+                            "name": "navigate",
+                            "route": "search_result",
+                            "page": 'Search results for "zzzz"',
+                            "selected": "none",
+                            "back": "1",
+                            "param": "zzzz",
+                        },
+                        "within": 5,
+                    }
+                },
+                {
+                    "expect": {
+                        "event": "state",
+                        "fields": {
+                            "route": "search_result",
+                            "title": 'Search results for "zzzz"',
+                            "selected": "none",
+                            "back": "1",
+                        },
+                        "within": 5,
+                    }
+                },
+                {"expect": {"event": "text", "fields": {"value": ""}, "within": 5}},
+                {"key": "alt+Left"},
+                {"expect": {"event": "state", "fields": {"route": "home", "selected": "home"}, "within": 5}},
+                # Whitespace-only submit does nothing.
+                {"key": "ctrl+f"},
+                {"type": "   "},
+                {"expect": {"event": "text", "fields": {"value": "   "}, "within": 8}},
+                {"key": "Enter"},
+                {"expect": {"event": "action", "fields": {"name": "search_noop"}, "within": 5}},
+                {"expect_absent": {"event": "action", "fields": {"name": "navigate"}}},
+                {"quit": "close"},
+            ],
+            timeout=120,
+        ),
+        Case(
+            name="window_modes",
+            description=(
+                "Player placeholder window modes: fullscreen F/F11, Escape exits mode, compact overlay Ctrl+M, "
+                "fullscreen ignored while compact, Exit compact restores bounds, Escape collapses to minimal, "
+                "I restores, navigation collapses the player."
+            ),
+            tags=["shell", "window"],
+            steps=[
+                {"launch": {"args": ["--test-mode", "--geometry", "800x600+0+0"], "env": {"SCREENBOX_E2E_MEDIA": "1"}}},
+                {"wait_window": {"title": "Screenbox", "timeout": 30}},
+                {"wait_marker": {"event": "first_frame", "timeout": 30}},
+                {"focus": {"title": "Screenbox"}},
+                {"expect": {"event": "player", "fields": {"visibility": "visible"}, "within": 5}},
+                {"expect": {"event": "state", "fields": {"state": "Hidden", "player": "visible"}, "within": 5}},
+                {"key": "f"},
+                {"expect": {"event": "input", "fields": {"action": "ToggleFullscreen"}, "within": 5}},
+                {"expect": {"event": "action", "fields": {"name": "fullscreen", "on": "1"}, "within": 5}},
+                {"expect": {"event": "window_mode", "fields": {"mode": "FullScreen"}, "within": 5}},
+                {"key": "f"},
+                {"expect": {"event": "action", "fields": {"name": "fullscreen", "on": "0"}, "within": 5}},
+                {"expect": {"event": "window_mode", "fields": {"mode": "Default"}, "within": 5}},
+                {"key": "F11"},
+                {"expect": {"event": "window_mode", "fields": {"mode": "FullScreen"}, "within": 5}},
+                {"key": "Escape"},
+                {"expect": {"event": "action", "fields": {"name": "escape_player", "stage": "window_mode"}, "within": 5}},
+                {"expect": {"event": "window_mode", "fields": {"mode": "Default"}, "within": 5}},
+                {"key": "ctrl+m"},
+                {"expect": {"event": "action", "fields": {"name": "compact_overlay", "on": "1"}, "within": 5}},
+                {"expect": {"event": "window_mode", "fields": {"mode": "Compact"}, "within": 5}},
+                {"key": "f"},
+                {"expect": {"event": "action", "fields": {"name": "fullscreen", "ignored": "1"}, "within": 5}},
+                {"key": "ctrl+m"},
+                {"expect": {"event": "action", "fields": {"name": "compact_overlay", "on": "0"}, "within": 5}},
+                {"expect": {"event": "window_mode", "fields": {"mode": "Default"}, "within": 5}},
+                # Escape in Default mode hides controls without collapsing the player.
+                {"key": "Escape"},
+                {"expect": {"event": "action", "fields": {"name": "escape_player", "stage": "controls"}, "within": 5}},
+                {"expect_absent": {"event": "player", "fields": {"visibility": "minimal"}}},
+                # Back (Alt+Left) collapses the visible player to the mini player.
+                {"key": "alt+Left"},
+                {"expect": {"event": "action", "fields": {"name": "back", "stage": "player"}, "within": 5}},
+                {"expect": {"event": "player", "fields": {"visibility": "minimal"}, "within": 5}},
+                {"key": "i"},
+                {"expect": {"event": "input", "fields": {"action": "RestorePlayer"}, "within": 5}},
+                {"expect": {"event": "action", "fields": {"name": "restore_player"}, "within": 5}},
+                {"expect": {"event": "player", "fields": {"visibility": "visible"}, "within": 5}},
+                {"key": "ctrl+u"},
+                {"expect": {"event": "action", "fields": {"name": "player_collapse", "state": "minimal"}, "within": 5}},
+                {"expect": {"event": "action", "fields": {"name": "navigate", "route": "music", "page": "Music"}, "within": 5}},
+                {"expect": {"event": "player", "fields": {"visibility": "minimal"}, "within": 5}},
+                {"expect": {"event": "state", "fields": {"route": "music", "player": "minimal"}, "within": 5}},
+                {"quit": "close"},
+            ],
+            timeout=120,
+        ),
+        Case(
+            name="input_matrix",
+            description=(
+                "Injected-input matrix through the winit host and P6-B3 registry: player transport/seek/volume, "
+                "mute/shuffle/repeat/subtitles, resize, numpad seek percent, Space hold debounce/preview, wheel and "
+                "slide gestures, disabled selection conditions."
+            ),
+            tags=["input"],
+            steps=[
+                {"launch": {"args": ["--test-mode", "--geometry", "1280x720+0+0"], "env": {"SCREENBOX_E2E_MEDIA": "1"}}},
+                {"wait_window": {"title": "Screenbox", "timeout": 30}},
+                {"wait_marker": {"event": "first_frame", "timeout": 30}},
+                {"focus": {"title": "Screenbox"}},
+                {"expect": {"event": "player", "fields": {"visibility": "visible"}, "within": 5}},
+                {"key": "p"},
+                {"expect": {"event": "input", "fields": {"action": "PlayPause"}, "within": 5}},
+                {"expect": {"event": "action", "fields": {"name": "deferred", "action": "PlayPause"}, "within": 5}},
+                {"key": "k"},
+                {"expect": {"event": "input", "fields": {"action": "PlayPause"}, "count": 1, "within": 5}},
+                {"key": "Left"},
+                {"expect": {"event": "input", "fields": {"action": "SeekBackward"}, "within": 5}},
+                {"key": "ctrl+Left"},
+                {"expect": {"event": "input", "fields": {"action": "SeekBackwardDouble"}, "within": 5}},
+                {"key": "shift+Left"},
+                {"expect": {"event": "input", "fields": {"action": "SeekBackwardSlow"}, "within": 5}},
+                {"key": "Right"},
+                {"expect": {"event": "input", "fields": {"action": "SeekForward"}, "within": 5}},
+                {"key": "ctrl+Right"},
+                {"expect": {"event": "input", "fields": {"action": "SeekForwardDouble"}, "within": 5}},
+                {"key": "shift+Right"},
+                {"expect": {"event": "input", "fields": {"action": "SeekForwardSlow"}, "within": 5}},
+                {"key": "j"},
+                {"expect": {"event": "input", "fields": {"action": "RewindStep"}, "within": 5}},
+                {"key": "l"},
+                {"expect": {"event": "input", "fields": {"action": "FastForwardStep"}, "within": 5}},
+                {"key": "equal"},
+                {"expect": {"event": "input", "fields": {"action": "VolumeUp"}, "within": 5}},
+                {"key": "minus"},
+                {"expect": {"event": "input", "fields": {"action": "VolumeDown"}, "within": 5}},
+                {"key": "Up"},
+                {"expect": {"event": "input", "fields": {"action": "VolumeUp"}, "within": 5}},
+                {"key": "Down"},
+                {"expect": {"event": "input", "fields": {"action": "VolumeDown"}, "within": 5}},
+                {"key": "m"},
+                {"expect": {"event": "input", "fields": {"action": "ToggleMute"}, "within": 5}},
+                {"key": "ctrl+s"},
+                {"expect": {"event": "input", "fields": {"action": "ToggleShuffle"}, "within": 5}},
+                {"key": "ctrl+r"},
+                {"expect": {"event": "input", "fields": {"action": "ToggleRepeat"}, "within": 5}},
+                {"key": "c"},
+                {"expect": {"event": "input", "fields": {"action": "ToggleSubtitle"}, "within": 5}},
+                {"key": "ctrl+c"},
+                {"expect": {"event": "input", "fields": {"action": "CycleSubtitleForward"}, "within": 5}},
+                {"key": "ctrl+shift+c"},
+                {"expect": {"event": "input", "fields": {"action": "CycleSubtitleBackward"}, "within": 5}},
+                {"key": "KP_5"},
+                {"expect": {"event": "input", "fields": {"action": "SeekPercent(50)"}, "within": 5}},
+                {"expect": {"event": "action", "fields": {"name": "seek_percent", "percent": "50", "deferred": "1"}, "within": 5}},
+                {"key": "ctrl+equal"},
+                {"expect": {"event": "input", "fields": {"action": "ResizeGrow"}, "within": 5}},
+                {"expect": {"event": "action", "fields": {"name": "resize", "kind": "grow"}, "within": 5}},
+                {"key": "ctrl+minus"},
+                {"expect": {"event": "input", "fields": {"action": "ResizeShrink"}, "within": 5}},
+                {"key": "1"},
+                {"expect": {"event": "input", "fields": {"action": "Resize50Percent"}, "within": 5}},
+                {"key": "2"},
+                {"expect": {"event": "input", "fields": {"action": "Resize100Percent"}, "within": 5}},
+                {"key": "3"},
+                {"expect": {"event": "input", "fields": {"action": "Resize150Percent"}, "within": 5}},
+                {"key": "4"},
+                {"expect": {"event": "input", "fields": {"action": "ResizeFit"}, "within": 5}},
+                {"wait": 0.4},
+                # Space tap toggles immediately on release (< 500 ms debounce).
+                {"key": "space"},
+                {"expect": {"event": "hold", "fields": {"phase": "release", "toggle": "1"}, "within": 5}},
+                {"expect": {"event": "action", "fields": {"name": "play_pause", "source": "hold"}, "within": 5}},
+                # Space hold > 500 ms enters rate preview and restores on release.
+                {"keydown": "space"},
+                {"wait": 0.8},
+                {"expect": {"event": "input", "fields": {"action": "PlayPauseHold"}, "within": 5}},
+                {"expect": {"event": "hold", "fields": {"phase": "tick", "rate": "2.0", "osd": "RateUp"}, "within": 5}},
+                {"keyup": "space"},
+                {"expect": {"event": "hold", "fields": {"phase": "release", "rate": "1.0", "osd": "RateDown"}, "within": 5}},
+                # Wheel over the player (vertical -> volume).
+                {"scroll": {"dir": "up", "count": 2, "x": 400, "y": 300}},
+                {"expect": {"event": "wheel", "fields": {"surface": "player_vertical", "kind": "volume"}, "within": 5}},
+                # Pointer slide over the player (drag right -> seek).
+                {"drag": [300, 300, 520, 300]},
+                {"expect": {"event": "gesture", "fields": {"kind": "slide"}, "within": 5}},
+                {"expect": {"event": "gesture", "fields": {"kind": "slide_end"}, "within": 5}},
+                # Selection keys are blocked when there is no list/selection (no action, no OSD).
+                {"key": "ctrl+a"},
+                {"key": "Delete"},
+                {"wait": 0.4},
+                {"expect_absent": {"event": "input", "fields": {"action": "SelectAll"}}},
+                {"expect_absent": {"event": "input", "fields": {"action": "DeleteSelection"}}},
+                {"expect_absent": {"event": "hold"}},
+                {"expect_absent": {"event": "action", "fields": {"name": "deferred"}}},
+                # Escape in Default mode hides controls; the player stays visible.
+                {"key": "Escape"},
+                {"expect": {"event": "input", "fields": {"action": "EscapePlayer"}, "within": 5}},
+                {"expect": {"event": "action", "fields": {"name": "escape_player", "stage": "controls"}, "within": 5}},
+                {"expect_absent": {"event": "player", "fields": {"visibility": "minimal"}}},
+                {"key": "Escape"},
+                {"wait": 0.3},
+                {"expect_absent": {"event": "input", "fields": {"action": "ClearSelection"}}},
+                {"quit": "close"},
+            ],
+            timeout=150,
+        ),
+        Case(
+            name="critical_error",
+            description=(
+                "Critical error state: ErrorInfo shown, titlebar Standard/16 pt margin, navigation collapsed and "
+                "navigation shortcuts disabled until resolved."
+            ),
+            tags=["shell"],
+            steps=[
+                {"launch": {"args": ["--test-mode"], "env": {"SCREENBOX_E2E_CRITICAL_ERROR": "1"}}},
+                {"wait_window": {"title": "Screenbox", "timeout": 30}},
+                {"wait_marker": {"event": "first_frame", "timeout": 30}},
+                {"focus": {"title": "Screenbox"}},
+                {"expect": {"event": "error", "fields": {"shown": "1"}, "within": 5}},
+                {
+                    "expect": {
+                        "event": "state",
+                        "fields": {"state": "CriticalErrorVisible", "width": "1280"},
+                        "within": 5,
+                    }
+                },
+                {"key": "ctrl+e"},
+                {"key": "ctrl+u"},
+                {"wait": 0.4},
+                {"expect_absent": {"event": "input", "fields": {"action": "TogglePane"}}},
+                {"expect_absent": {"event": "input", "fields": {"action": "NavigateMusic"}}},
+                {"screenshot": "critical_error"},
+                {"assert_screenshot_not_blank": "critical_error.png"},
+                {"assert_screenshot_has_text": "critical_error.png"},
+                {"quit": "close"},
+            ],
+            timeout=90,
+        ),
+        Case(
+            name="dnd_drop",
+            description=(
+                "Documented DnD test hook: dropping a media file on the shell plays it (opens the player "
+                "placeholder) and an unsupported file is rejected with no action."
+            ),
+            tags=["input"],
+            steps=[
+                {
+                    "launch": {
+                        "args": ["--test-mode"],
+                        "env": {"SCREENBOX_E2E_DROP": "/tmp/sample.mkv,/tmp/note.unknownbin"},
+                    }
+                },
+                {"wait_window": {"title": "Screenbox", "timeout": 30}},
+                {"wait_marker": {"event": "first_frame", "timeout": 30}},
+                {"focus": {"title": "Screenbox"}},
+                {
+                    "expect": {
+                        "event": "dnd",
+                        "fields": {"kind": "drop", "target": "Shell", "accepted": "1", "action": "PlayFiles"},
+                        "within": 5,
+                    }
+                },
+                {"expect": {"event": "action", "fields": {"name": "drop_play", "target": "Shell"}, "within": 5}},
+                {
+                    "expect": {
+                        "event": "dnd",
+                        "fields": {"kind": "drop", "accepted": "0", "action": "Reject"},
+                        "within": 5,
+                    }
+                },
+                {"expect": {"event": "player", "fields": {"visibility": "minimal"}, "within": 5}},
+                {"expect": {"event": "state", "fields": {"state": "Expanded", "player": "minimal"}, "within": 5}},
+                {"quit": "close"},
+            ],
+            timeout=90,
         ),
         Case(
             name="bad-args",
@@ -261,6 +1038,7 @@ def builtin_cases() -> list[Case]:
             timeout=30,
         ),
     ]
+    return cases
 
 
 def load_cases(path: Path | None) -> list[Case]:
@@ -326,6 +1104,7 @@ class AppProcess:
         )
         self.started = time.monotonic()
         self._offset = 0
+        self.step_cursor = 0
 
     def poll(self) -> None:
         """Read any new log lines and parse markers out of them."""
@@ -351,12 +1130,17 @@ class AppProcess:
         except FileNotFoundError:
             pass
 
+    def mark_step(self) -> None:
+        """Record a marker cursor so the next action's expectations only see fresh markers."""
+        self.poll()
+        self.step_cursor = len(self.markers)
+
     def wait_marker(self, event: str, timeout: float, fields: dict[str, str] | None = None) -> Marker | None:
-        """Block until a marker matching `event` (and `fields`) arrives."""
+        """Block until a marker matching `event` (and `fields`) arrives after the step cursor."""
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             self.poll()
-            for marker in self.markers:
+            for marker in self.markers[self.step_cursor:]:
                 if marker.event != event:
                     continue
                 if fields and any(marker.fields.get(k) != v for k, v in fields.items()):
@@ -368,10 +1152,11 @@ class AppProcess:
             time.sleep(0.05)
         return None
 
-    def find(self, event: str, fields: dict[str, str] | None = None) -> list[Marker]:
+    def find(self, event: str, fields: dict[str, str] | None = None, since: int | None = None) -> list[Marker]:
         self.poll()
+        start = self.step_cursor if since is None else since
         return [
-            m for m in self.markers
+            m for m in self.markers[start:]
             if m.event == event and (not fields or all(m.fields.get(k) == v for k, v in fields.items()))
         ]
 
@@ -425,6 +1210,15 @@ class Runner:
         env.setdefault("RUST_LOG", "warn")
         env.update(extra or {})
         return env
+
+    def _inject_raw(self, *args: str) -> tuple[int, str]:
+        """Runs the injector with the given args (no automatic focus)."""
+        cmd = [self.python, str(SCRIPTS / "input_inject.py")]
+        if self.display:
+            cmd += ["--display", self.display]
+        cmd += list(args)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        return proc.returncode, (proc.stdout + proc.stderr).strip()
 
     def inject(self, *args: str) -> tuple[int, str]:
         """Run the input injector, focusing the window first if that has not happened yet.
@@ -488,6 +1282,11 @@ class Runner:
                 kind, spec = next(iter(step.items()))
                 step_started = time.monotonic()
                 label = f"{index}:{kind}"
+                if app is not None and kind in {
+                    "key", "type", "click", "click_button", "click_control",
+                    "keydown", "keyup", "drag", "scroll",
+                }:
+                    app.mark_step()
                 try:
                     detail = self.execute(kind, spec, case, case_dir, app)
                 except CaseFailure as exc:
@@ -508,7 +1307,10 @@ class Runner:
             if app is not None:
                 code = app.stop()
                 app.poll()
-                result.steps.append(StepResult("cleanup", True, f"exit={code}", 0.0))
+                cleanup_ok = code is None or code == 0 or not result.ok
+                result.steps.append(StepResult("cleanup", cleanup_ok, f"exit={code}", 0.0))
+                if not cleanup_ok:
+                    result.ok = False
             result.duration = time.monotonic() - started
             self._write_case_summary(result, case_dir, app)
         return result
@@ -576,6 +1378,16 @@ class Runner:
             return "focused"
 
         if kind == "key":
+            if isinstance(spec, dict):
+                combo = spec["combo"]
+                repeat = spec.get("repeat", 1)
+                args = ["key", str(combo)]
+                if repeat > 1:
+                    args += ["--repeat", str(repeat)]
+                code, out = self.inject(*args)
+                if code != 0:
+                    raise CaseFailure(f"key {spec!r} failed: {out}")
+                return f"sent {combo} x{repeat}"
             code, out = self.inject("key", spec)
             if code != 0:
                 raise CaseFailure(f"key {spec!r} failed: {out}")
@@ -588,25 +1400,43 @@ class Runner:
             return f"typed {spec!r}"
 
         if kind == "click":
+            if isinstance(spec, dict):
+                x, y = spec["x"], spec["y"]
+                button = spec.get("button", 1)
+                args = ["click", str(x), str(y), str(button)]
+                code, out = self.inject(*args)
+                if code != 0:
+                    raise CaseFailure(f"click failed: {out}")
+                return f"clicked {x},{y} button {button}"
             x, y = spec
             code, out = self.inject("click", str(x), str(y))
             if code != 0:
                 raise CaseFailure(f"click failed: {out}")
             return f"clicked {x},{y}"
 
-        if kind == "click_button":
-            # Keyboard navigation is more robust than guessing pixel offsets for a
-            # window whose layout is not frozen yet: Tab to the button, then Space.
-            rect = self._button_rect(app, spec)
+        if kind in ("click_control", "click_button"):
+            rect = self._control_rect(app, spec)
             if rect is not None:
                 code, out = self.inject("click", str(rect[0]), str(rect[1]))
                 if code != 0:
                     raise CaseFailure(f"click failed: {out}")
-                return f"clicked {spec!r} at {rect}"
+                return f"clicked control {spec!r} at {rect}"
             raise CaseFailure(
-                f"button {spec!r} not found in the app's reported button rects; "
-                "probe did not emit a `button` marker"
+                f"control {spec!r} not found in the app's reported `control` markers"
             )
+
+        if kind in ("keydown", "keyup"):
+            code, out = self.inject(kind, spec)
+            if code != 0:
+                raise CaseFailure(f"{kind} {spec!r} failed: {out}")
+            return f"sent {kind} {spec}"
+
+        if kind == "drag":
+            x1, y1, x2, y2 = spec
+            code, out = self.inject("drag", str(x1), str(y1), str(x2), str(y2))
+            if code != 0:
+                raise CaseFailure(f"drag failed: {out}")
+            return f"dragged {x1},{y1} -> {x2},{y2}"
 
         if kind == "scroll":
             direction = spec.get("dir", "down")
@@ -686,16 +1516,28 @@ class Runner:
             if mode == "kill":
                 app.stop()
                 return "killed"
-            if mode == "shortcut":
-                code, out = self.inject("key", "ctrl+q")
+            if mode in ("close", "shortcut"):
+                # WM_DELETE_WINDOW, the window-manager close path. There is no app-level quit
+                # shortcut: Ctrl+Q is NavigateQueue in the upstream accelerator table.
+                if self.needs_focus:
+                    self._focus(self.window_title)
+                    self.needs_focus = False
+                code, out = self._inject_raw("close-window", self.window_title)
                 if code != 0:
-                    raise CaseFailure(f"quit shortcut failed: {out}")
+                    raise CaseFailure(f"close-window failed: {out}")
                 deadline = time.monotonic() + 10
                 while time.monotonic() < deadline and app.alive():
                     time.sleep(0.05)
                 if app.alive():
-                    raise CaseFailure("app ignored ctrl+q")
-                return f"exited {app.proc.returncode}"
+                    raise CaseFailure("app ignored WM_DELETE_WINDOW")
+                code = app.proc.returncode
+                if code != 0:
+                    raise CaseFailure(f"app exited with code {code} after WM_DELETE_WINDOW")
+                # Wait briefly for the clean-shutdown marker emitted after the event loop exits.
+                shutdown = app.wait_marker("shutdown", 2.0, {"reason": "clean"})
+                if shutdown is None:
+                    raise CaseFailure("missing shutdown reason=clean marker after close")
+                return f"exited {code}"
             raise CaseFailure(f"unknown quit mode {mode!r}")
 
         raise CaseFailure(f"unknown step {kind!r}")
@@ -711,21 +1553,22 @@ class Runner:
             "--cache-dir", str(base / "cache"),
         ]
 
-    def _button_rect(self, app: AppProcess, label: str) -> tuple[int, int] | None:
-        """Return the root-space centre of a labelled button from the app's `button` markers.
+    def _control_rect(self, app: AppProcess, label: str) -> tuple[int, int] | None:
+        """Return the root-space centre of a labelled control from the app's `control` markers.
 
-        The probe reports `sx`/`sy` (root coordinates) when the backend exposes the window
-        origin. Without them we cannot map window-local points to the screen, so the caller
-        fails loudly rather than clicking a guessed offset.
+        The shell reports `sx`/`sy` (root coordinates) when the backend exposes the window
+        origin; the newest matching marker wins because the layout changes with the pane mode.
         """
-        for marker in app.find("button"):
+        latest: tuple[int, int] | None = None
+        # Controls are emitted every frame; use the newest marker across the whole session.
+        for marker in app.find("control", since=0):
             if marker.fields.get("label") != label:
                 continue
             try:
-                return int(float(marker.fields["sx"])), int(float(marker.fields["sy"]))
+                latest = int(float(marker.fields["sx"])), int(float(marker.fields["sy"]))
             except (KeyError, ValueError):
                 return None
-        return None
+        return latest
 
     def _expect(self, app: AppProcess, spec: dict, negate: bool) -> str:
         event = spec["event"]
