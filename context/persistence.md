@@ -1,8 +1,3 @@
-> **Authority note (2026-12-23):** this file is durable reference knowledge. Active rules, contracts and
-> acceptance are in `ui_plan/`. Batch references below (P6–P10) are historical; each maps through
-> `ui_plan/COVERAGE-MAP.md`. Status or process claims are not instructions. Where this file conflicts with
-> `ui_plan/`, `ui_plan/` wins.
-
 # Context — Persistence, Settings, Playlists, Recent & Progress
 
 ## 1. SQLite database — implemented in P3-B1 (`crates/screenbox-db`)

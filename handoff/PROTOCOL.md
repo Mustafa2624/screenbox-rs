@@ -1,160 +1,146 @@
-# Handoff protocol
+# Handoff Protocol
 
-This is the resume-anywhere contract. Reading order: `AGENTS.md` → `context/CONTEXT.md` → this file →
-`handoff/CURRENT.md` → `ui_plan/README.md`. A batch is not DONE until its handoff and context updates are written and
-its `ui_plan` gate passes.
+Handoff files are the resume-anywhere contract for this port. Every work session starts by reading
+`handoff/CURRENT.md`, then `context/CONTEXT.md`, then the active batch in `plan/phase-XX-*.md`. A batch is not
+DONE until its handoff and context updates are written.
 
-## 1. Files
+## Files
 
 | File | Role |
 |---|---|
-| `ui_plan/` | **The final work plan.** Master plan, protocol, test strategy, Linux requirements, contracts, phases, ledger. Governs all remaining work. |
-| `handoff/CURRENT.md` | **Single live handoff.** What is being done / how / next. Overwritten when a batch completes or is blocked. |
-| `handoff/phase-00.md` … `phase-10.md` | Historical per-phase ledger (P0–P5 delivered; P6 delivered, acceptance re-verified by `ui_plan`; P7–P10 frozen, superseded by `ui_plan` `COVERAGE-MAP.md`). `CURRENT.md` is live. |
+| `current_batch.md` | **Live scratchpad for the active batch** (repo root). Four sections — Total Information / Information about specific file / Design-Approach / Read counter. Written *before and during* the work, cleared on batch completion. See "current_batch.md rule" below. |
+| `handoff/CURRENT.md` | **Single live handoff for the active batch.** Overwritten every time a batch completes or is blocked. |
+| `handoff/phase-00.md` … `handoff/phase-10.md` | Per-phase ledger: status of each batch in that phase, key decisions/evidence, and condensed handoff entries for completed batches. |
 | `handoff/PROTOCOL.md` | This schema and update procedure. |
-| `Current batch/current_batch.md` | Working notes for the active batch (four sections). Cleared on completion. |
-| `context/CONTEXT.md` + domain files | Durable verified facts. Index first, then only the domain files you need. |
-| `Current batch/` legacy P6 records | Removed from the tree on 2026-12-23. Content is preserved in context-mode history; `ui_plan` U0-B3 recovers it or records the loss. |
-| `Subagent findings/` | Independent thread reports (River Pilot reviewer threads write here or to the phase `DEFECTS.md`). |
 
-## 2. Required sections in `handoff/CURRENT.md`
+## Required sections in `handoff/CURRENT.md`
 
-Every live handoff answers three questions explicitly:
+Every `CURRENT.md` and every batch section in a phase ledger MUST answer these three questions explicitly:
 
-1. **What is being done** — phase/batch/contract ID, objective, scope, plan link, status, dependencies.
-2. **How it is being done** — ordered steps completed/in progress, source files consulted (with refs), commands,
-   decisions, blockers, files changed, and the verification gate.
-3. **What should be done next** — concrete next actions, the next contract/batch, gate commands, and what must be
-   written before marking done.
+1. **What is being done** — batch ID, name, objective, scope, plan link (`plan/phase-XX-*.md#pX-bY`), status,
+   dependencies already satisfied.
+2. **How is it being done** — ordered implementation tasks/steps in progress or completed so far, exact source
+   files being consulted (paths + commit reference), tools/commands, decisions taken, blockers/risks, files
+   already changed in the workspace, and how the batch will be verified (the Verification Gate).
+3. **What should be done next** — concrete next actions in order (starting with the immediate next step if the
+   batch is still active, or the first step of the next batch if done), the next batch ID + plan link, the
+   gate command(s) to run, and what must be written to context/handoff before marking done.
 
-Template:
+## Per-batch entry template (phase ledger)
 
 ```markdown
-## <Phase/Batch/Contract ID> — <Name>
+## <Batch ID> — <Name>
 
 - **Status:** PENDING | IN_PROGRESS | DONE | BLOCKED
 - **Completed:** <date or —>
-- **Plan:** ui_plan/phases/<phase>/PHASE.md
+- **Plan:** ../plan/phase-XX-<slug>.md#pX-bY
 
 ### What is being done
+<one paragraph: objective, scope boundaries, upstream sources>
+
 ### How it is being done
+- Steps completed: ...
+- Key decisions/evidence: ...
+- Commands run / results: ...
+- Artifacts created: ...
+
 ### What should be done next
+<next batch + first actions, or if active: immediate next steps>
 ```
 
-## 3. `Current batch/current_batch.md` rule (mandatory working file)
+## current_batch.md rule (mandatory working file)
 
-Four sections, filled as work happens:
+`current_batch.md` at the repo root is the batch's external memory. It exists because a long batch compresses its own
+context: facts and decisions that were already established get forgotten, and the agent re-reads the same files and
+re-derives the same design instead of writing code.
+
+Four fixed sections:
 
 | Section | Contents |
 |---|---|
-| **i. Total Information** | Verified batch-level facts with `path:line` refs. |
-| **ii. Information about specific file** | Per-file facts already extracted, keyed by path. |
-| **iii. Design/Approach** | Every decision, written before coding and updated when it changes. |
-| **iv. Read counter** | `path — count`, orientation only. |
+| **i. Total Information** | Verified batch-level facts: contracts, units, invariants, environment paths, gate commands, with `path:line` refs. |
+| **ii. Information about specific file** | Per-file facts already extracted (keyed by path, with line refs) — the substitute for re-opening the file. |
+| **iii. Design/Approach** | Every approach/decision designed for this batch, written *before* coding, updated when a decision changes. |
+| **iv. Read counter** | One line per file read: `path — count`. |
 
-Rules: write facts and decisions promptly; there is **no read limit** (the counter never gates a read); re-read when
-notes are incomplete or wrong; never restart a design without a stated reason next to the old one; **clear the file
-to its headings on batch completion** (durable facts move to `context/batch-log.md` and domain files).
+Rules, applied mechanically:
 
-## 4. Verification-first rule
+1. **Every valid fact** collected that will be used in the batch goes into i or ii immediately.
+2. **Every approach/design decision** goes into iii immediately (not kept in memory).
+3. **Every file read** increments its counter in iv.
+4. **Before reading any file, check iv.** If the counter is **>= 2**, do not read it again — use i–iii. If a third
+   read is genuinely unavoidable, **ask the user for permission** and say what is missing from i–iii.
+5. Important/specific information goes into its respective section, with source refs, not into the conversation.
+6. **On batch completion the file is cleared**: all four sections emptied, headings kept, ready for the next batch.
+   (The durable record lives in `context/batch-log.md` and the domain context files, as below.)
 
-Reading and compiling are not verification. A behaviour is verified only when it was exercised through the real code
-path (unit test, `egui_kittest`/AccessKit test, or MCP-driven/injected input) **and** the result was observed and
-recorded. The full evidence taxonomy and matrix are `ui_plan/TEST-STRATEGY.md`.
+Consequences for how work proceeds: the plan section + `handoff/CURRENT.md` + `current_batch.md` are the complete
+spec. Reconnaissance is one pass, written down as it happens; after that, the compiler and tests are the source of
+truth, and any remaining question is resolved as an explicit decision in iii and in the module doc comment that owns
+it.
 
-For UI: drive the running gallery through the `egui` MCP tools (`ui_attach` once, then `ui_widget_tree`, `ui_click`,
-`ui_press_key`, `ui_type_text`, `ui_wait_for`, …). Do **not** create screenshot files or visual goldens (user rule):
-report visual observations in chat.
+## Anti-thought-loop rule
 
-## 5. UI inspection policy (MCP-first)
+Reading is not progress. If the same file, symbol or doc has been consulted twice for the same question (see the read
+counter in `current_batch.md`), or the current batch has spent more than two tool calls on reconnaissance without
+writing code, stop:
 
-1. Use MCP for functional interaction: widget/accessibility tree, clicks, typing, keyboard navigation, focus,
-   scrolling, menus/popups, resizing, state after interaction.
-2. Start the gallery once, attach once, reuse it; reconnect only after a crash/restart/rebuild.
-3. No screenshot files or visual goldens; the user reviews visuals.
-4. MCP never replaces automated tests: unit, component, regression, integration, accessibility and scripted E2E all
-   continue.
-5. Controls must expose a meaningful AccessKit name, role, state and id. Fix missing accessibility information
-   rather than using coordinates; never distort the architecture to make MCP testing easier.
-6. Diagnose the exact blocker if MCP is unavailable; document it and fall back to automated tests plus a limited
-   visual report. Never claim MCP verification without performing it.
-7. Record per task: connected or not, pages/components inspected, interactions, observable results, limitations,
-   automated tests run. Report functional and visual verification separately.
+1. **Stop reading.** Treat `handoff/CURRENT.md` plus the batch's plan section plus `current_batch.md` as the complete
+   spec. If they disagree with the source, the handoff wins for scope and the source wins for behaviour — pick one,
+   note it in the batch log.
+2. **Resolve open questions with an explicit decision**, written into `current_batch.md` § iii and into the module doc
+   comment that owns it (e.g. "the trait stays dyn-compatible; thread affinity is documented, not encoded in
+   `Send + Sync`"), rather than re-reading to look for an answer that is not there.
+3. **Write code in dependency order** (leaf types → traits → services → doubles → tests), compiling as you go.
+4. **Use the compiler and tests as the source of truth** from the first error onward. Do not return to the C# tree
+   until a test fails for a behavioural reason, and then read only the file that test covers.
+5. **Never restart the design.** If a design exists in `current_batch.md` § iii, implement it. Revising it requires a
+   stated reason (a compile/test failure, or new information) written next to the old decision.
 
-Environment setup lives in `context/testing-and-input.md` § "egui MCP inspection".
+## Update rules
 
-## 6. UI testing delegation (mandatory)
+1. **Start of batch** — set batch `IN_PROGRESS` in `BATCH_INDEX.md` and the phase ledger; rewrite
+   `handoff/CURRENT.md` using the template above for that batch; **clear `current_batch.md` to its four empty
+   headings** and start filling i/iii as reconnaissance happens.
+2. **During a batch** — keep `CURRENT.md` truthful if work pauses mid-batch (record which tasks/steps are done and
+   the immediate next step). Never leave a stale "next" instruction. Keep `current_batch.md` current: facts in i/ii,
+   decisions in iii, read counters in iv, written as they are learned rather than after the fact.
+3. **End of batch** — only after the batch Verification Gate passes:
+   - append a structured entry to `context/batch-log.md` (ID, date, plan link, facts with source refs, evidence
+     commands/results, artifacts, follow-ups);
+   - promote durable facts into the relevant domain context file(s) (`context/architecture.md`,
+     `context/playback.md`, `context/persistence.md`, `context/ui-design.md`, `context/localization.md`,
+     `context/testing-and-input.md`, `context/performance.md`);
+   - write the completed batch's What/How/Next summary into `handoff/phase-XX.md`;
+   - overwrite `handoff/CURRENT.md` with the next batch's handoff (What/How/Next), including a reminder of the
+     next batch's dependencies and gate;
+   - **clear `current_batch.md`** (sections i–iv emptied, headings kept) so the next batch starts from a clean
+     scratchpad;
+   - flip statuses in `BATCH_INDEX.md` and the phase plan header table.
+4. **Blocked** — mark `BLOCKED` in index + ledger + `CURRENT.md`; state the exact blocker, evidence of attempts,
+   what was tried, and what unblocks it (decision needed, missing tool, external dependency). Do not silently
+   skip steps.
+5. **Scope split** — if a batch is split across multiple sessions/commits, keep the same batch ID with tasks
+   checked off and update step counts in the plan file; gate stays the same.
+6. **Facts only in context** — context files contain verified facts with source references (`path:line` in
+   `/home/zain/Projects/screenbox` or workspace paths) and measured numbers. Guesses go in "Open questions" in
+   handoff, not context.
+7. **Read-only reference** — `/home/zain/Projects/screenbox` source files are never modified (only its
+   `graphify-out/` was generated). All port work lives in `/home/zain/Projects/screenbox-rs`.
+8. **Stale detection** — if `CURRENT.md` references a file/command that no longer exists, fix the handoff before
+   proceeding.
 
-When the user asks to test, inspect or verify UI components or the Widgets Gallery, the responsible thread delegates
-the **interactive** testing to an auditor thread in the phase warp (the `p6b2-problem-auditor` role; one-shot
-`role: "reviewer"`, see `ui_plan/RIVER-PILOT.md`):
+## Quick resume checklist
 
-- spawn it for the requested scope, keep doing independent work, do not modify the components under inspection, and
-  review its findings before declaring testing complete;
-- delegate regression testing of fixes to the same thread (re-request reopens it);
-- never claim a UI interaction passed from a build or unit test alone.
-
-The auditor drives the running app via `egui` MCP, probes mouse/keyboard/focus/scroll/menus/popups and state
-changes, reasons about implicit UX requirements, reports **confirmed / suspected / untested** separately, and must
-not modify code. New findings go to the owning phase's `DEFECTS.md` and are append-only. Builds, tests and CI remain the main agent's job.
-
-## 7. UI production-ready bar
-
-A UI component is DONE only at its required level in `ui_plan/LEVEL-MATRIX.md`, meaning every mandatory contract box
-(L0–L6) is evidenced, with zero open audit findings and completed code/test reviews. "Compiles and renders" is not
-done. A user defect report reopens the contract: untick, fix, re-verify, re-tick.
-
-## 8. Anti-thought-loop rule
-
-1. Prefer upstream source and a quick experiment (test, probe) over re-reading everything.
-2. Resolve open questions with an explicit decision written into `current_batch.md` § iii and the owning module doc.
-3. Write code in dependency order (leaf types → traits → services → doubles → tests), compiling as you go.
-4. From the first error on, the compiler and tests are the source of truth.
-5. Never restart a design without a stated reason next to the old decision.
-
-## 9. Update rules
-
-1. **Start of batch/contract** — set it `IN_PROGRESS` in `ui_plan/LEDGER.md` and the phase file; rewrite
-   `handoff/CURRENT.md` from the template; clear `current_batch.md` to its headings.
-2. **During** — keep `CURRENT.md` truthful when work pauses (tasks done, immediate next step). Keep
-   `current_batch.md` current: facts in i/ii, decisions in iii, reads in iv.
-3. **End of batch** (only after the gate passes):
-   - append a structured entry to `context/batch-log.md` (ID, date, plan link, facts with refs, evidence, artifacts,
-     follow-ups);
-   - promote durable facts to the relevant domain context file;
-   - complete the contract evidence and the auditor/reviewer sign-offs;
-   - update `ui_plan/LEDGER.md` and the phase file status;
-   - write the completed summary into `handoff/phase-XX.md` if the phase belongs to the old ledger, and overwrite
-     `handoff/CURRENT.md` with the next unit's handoff;
-   - clear `current_batch.md` to its headings.
-4. **Blocked** — mark `BLOCKED` in the ledger and `CURRENT.md`; state the exact blocker, attempts and what unblocks it.
-5. **Facts only in context** — verified facts with source refs and measured numbers; guesses stay in handoff open
-   questions.
-6. **Read-only reference** — never modify `/home/zain/Projects/screenbox`; all work is in this workspace.
-7. **Stale detection** — a reference to a missing file/command is fixed before proceeding.
-
-## 10. Quick resume checklist
-
-```sh
+```
 cd ~/Projects/screenbox-rs
-cat AGENTS.md
-cat context/CONTEXT.md
-cat handoff/PROTOCOL.md
+cat current_batch.md               # batch scratchpad: facts, per-file notes, design, read counters
 cat handoff/CURRENT.md
-cat Current batch/current_batch.md
-cat ui_plan/README.md              # then the active phase and contract
-# optional: upstream source graph
+cat context/CONTEXT.md
+cat plan/phase-<current>.md        # active batch section
+# optional: query source graph
 cd ~/Projects/screenbox && graphify query "<question>"
 ```
 
-## 11. Linux-specific rules
-
-The target is Linux (Wayland first-class, X11 fallback), not a Windows emulation. The cross-cutting checklist, the
-Windows-surface disposition table and the deviation register are `ui_plan/LINUX-SPECIFIC.md`. No Windows-only
-extras are ported. Platform deviations need written approval.
-
-## 12. Component resemblance rules
-
-The active rules are the contracts under `ui_plan/contracts/` and the parity workflow in `ui_plan/PROTOCOL.md`.
-Resemblance comparisons use the `compare resemblance/` images directly. Execution runs in River Pilot
-(`ui_plan/RIVER-PILOT.md`): contracts, builders, auditors and reviewers are threads in phase warps.
+Before opening any upstream or workspace file, check its counter in `current_batch.md` § iv. Counter `>= 2` means the
+information is already recorded — read the notes instead of the file.

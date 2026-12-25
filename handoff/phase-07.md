@@ -1,7 +1,3 @@
-> **Authority note (2026-12-23):** historical ledger. P6 delivered (acceptance re-verified by `ui_plan` U0–U5);
-> P7–P10 are frozen and superseded by `ui_plan/` (see `ui_plan/COVERAGE-MAP.md`). Live status lives in
-> `ui_plan/LEDGER.md` and `handoff/CURRENT.md`.
-
 # Handoff Ledger — Phase 7: Pages, Player Surface & Feature Parity
 
 Plan: `../plan/phase-07-pages-and-features.md` · Active handoff: `CURRENT.md`
@@ -149,8 +145,3 @@ ships), frame-capture folder &
   frames, switch option, pause idles); CPU/RSS/fps measurement; license notes.
 - **Next:** after P7-B10 → implement + measure, document approach/compositor support in context/THIRD_PARTY, Phase 7
   complete → promote P8-B1.
-
-
-## UI rules
-
-Active UI rules: `ui_plan/PROTOCOL.md` + `ui_plan/contracts/` (see `AGENTS.md`). The legacy P6 summary was removed from the tree on 2026-12-23.

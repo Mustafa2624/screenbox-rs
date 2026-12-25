@@ -5,10 +5,6 @@ Each batch has a full recursive plan in its phase file and a handoff entry in `h
 Handoff (what is being done / how / next) → `handoff/CURRENT.md` + `handoff/phase-XX.md`.
 Context (important facts from each batch) → `context/batch-log.md` + domain files.
 
-> **From 2026-12-23:** all remaining work is governed by `ui_plan/` (see `ui_plan/COVERAGE-MAP.md`).
-> Rows for P6 record **delivery only** — acceptance is re-verified by `ui_plan` U0–U5; do not treat `DONE`
-> here as accepted. P7+ rows are historical/frozen; do not start them from this index.
-
 | Batch | Name | Phase | Depends on | Primary crates / outputs | Status |
 |---|---|---|---|---|---|
 | P0-B1 | Graphify & source inventory | P0 | — | `graphify-out/*`, `context/*` seeds | DONE |
@@ -39,38 +35,32 @@ Context (important facts from each batch) → `context/batch-log.md` + domain fi
 | P5-B2 | RecentMediaCoordinator | P5 | P3-B4, P4-B6 | `screenbox-core::recent` | DONE |
 | P5-B3 | Collection ViewModels, factories & grouping | P5 | P5-B1, P5-B2 | `screenbox-core::view_models` | DONE |
 | P6-B1 | Design tokens, typography, icons & theme | P6 | P0-B2 | `screenbox-ui::{tokens,theme,fonts,icons,typography,scale}` | DONE |
-| P6-B2 | egui/wgpu Fluent component library | P6 | P6-B1 | `screenbox-ui::widgets`, gallery demo | DONE (delivered; acceptance re-verified by `ui_plan` U0–U4) |
-| P6-B3 | Input system, accelerators & gestures | P6 | P6-B2, P2-B5 | `screenbox-ui::input` | DONE (2026-12-23; winit hookup/E2E promoted to P6-B4 T6.4.6) |
-| P6-B4 | Navigation shell, page stack & window modes | P6 | P6-B2/B3 | `screenbox-ui::shell`, `screenbox-app::{shell,routes,window,page_stack,search_binding,winit_host}` | DONE (2026-12-23; delivered; acceptance re-verified by `ui_plan` U1) |
-| P7-B1 | Startup wiring, shell & notifications | P7 | P5-B1/B2, P6-B4, P3-B3 | `screenbox-app::{main,shell,notifications}` | FROZEN (superseded by `ui_plan` U6) |
-| P7-B2 | Home page & recent cards | P7 | P7-B1, P5-B2 | `screenbox-app::pages::home` | FROZEN — see ui_plan |
-| P7-B3 | Video library pages | P7 | P7-B1, P5-B3 | `screenbox-app::pages::videos` | FROZEN — see ui_plan |
-| P7-B4 | Music library pages | P7 | P7-B1, P5-B3 | `screenbox-app::pages::music` | FROZEN — see ui_plan |
-| P7-B5 | Playlists pages & dialogs | P7 | P7-B1, P3-B4 | `screenbox-app::pages::playlists` | FROZEN — see ui_plan |
-| P7-B6 | Search experience | P7 | P7-B1, P3-B5 | `screenbox-app::pages::search` | FROZEN — see ui_plan |
-| P7-B7 | Network page & streaming | P7 | P7-B1, P4-B4, P8-B3 | `screenbox-app::pages::network` | FROZEN — see ui_plan |
-| P7-B8 | Play queue UI | P7 | P7-B1, P4-B6 | `screenbox-app::pages::queue` | FROZEN — see ui_plan |
-| P7-B9 | Settings page | P7 | P7-B1, P3-B3 | `screenbox-app::pages::settings` | FROZEN — see ui_plan |
-| P7-B10 | Player page & playback surface | P7 | P7-B1, P4-B5/B6 | `screenbox-app::player::page` | FROZEN — see ui_plan |
-| P7-B11 | Player controls, pickers & OSD | P7 | P7-B10 | `screenbox-app::player::controls` | FROZEN — see ui_plan |
-| P7-B12 | Player menus, dialogs & actions | P7 | P7-B10/B11 | `screenbox-app::player::actions` | FROZEN — see ui_plan |
-| P7-B13 | Visualizer (native wgpu); Lively is not ported | P7 | P7-B10 | `screenbox-app::visualizer` | FROZEN — see ui_plan |
-| P8-B1 | MPRIS2 & media transport | P8 | P4-B6, P7-B10 | `screenbox-app::platform::mpris` | FROZEN — see ui_plan |
-| P8-B2 | Desktop integration & file associations | P8 | P7-B1, P2-B2 | `screenbox-app::platform::desktop`, packaging desktop files | FROZEN — see ui_plan |
-| P8-B3 | Network shares & remote browsing | P8 | P4-B1, P7-B7 | `screenbox-media::network` | FROZEN — see ui_plan |
-| P8-B4 | Casting & renderer discovery | P8 | P4-B4 | `screenbox-vlc::renderer`, UI `CastControl` | FROZEN — see ui_plan |
-| P9-B1 | Full test-suite port & coverage gate | P9 | P4–P7 | all test suites | FROZEN — see ui_plan |
-| P9-B2 | Manual-input E2E suite (no visual goldens) | P9 | P7, P0-B4 | `tests/e2e` | FROZEN — see ui_plan |
-| P9-B3 | Performance & memory verification | P9 | P9-B1/B2 | baselines + perf report | FROZEN — see ui_plan |
-| P9-B4 | Stability, fuzzing, accessibility & i18n audit | P9 | P9-B1/B2/B3 | audit reports + fixes | FROZEN — see ui_plan |
-| P10-B1 | Release builds, packaging & distribution | P10 | P9 | release binaries, flatpak/AppImage/AUR/deb | FROZEN — see ui_plan |
-| P10-B2 | Documentation, migration notes & closeout | P10 | P10-B1 | final docs, parity sign-off | FROZEN — see ui_plan |
+| P6-B2 | egui/wgpu Fluent component library | P6 | P6-B1 | `screenbox-ui::widgets`, gallery demo | DONE |
+| P6-B3 | Input system, accelerators & gestures | P6 | P6-B2, P2-B5 | `screenbox-ui::input` | PENDING |
+| P6-B4 | Navigation shell, page stack & window modes | P6 | P6-B2/B3 | `screenbox-ui::shell`, `screenbox-app::window` | PENDING |
+| P7-B1 | Startup wiring, shell & notifications | P7 | P5-B1/B2, P6-B4, P3-B3 | `screenbox-app::{main,shell,notifications}` | PENDING |
+| P7-B2 | Home page & recent cards | P7 | P7-B1, P5-B2 | `screenbox-app::pages::home` | PENDING |
+| P7-B3 | Video library pages | P7 | P7-B1, P5-B3 | `screenbox-app::pages::videos` | PENDING |
+| P7-B4 | Music library pages | P7 | P7-B1, P5-B3 | `screenbox-app::pages::music` | PENDING |
+| P7-B5 | Playlists pages & dialogs | P7 | P7-B1, P3-B4 | `screenbox-app::pages::playlists` | PENDING |
+| P7-B6 | Search experience | P7 | P7-B1, P3-B5 | `screenbox-app::pages::search` | PENDING |
+| P7-B7 | Network page & streaming | P7 | P7-B1, P4-B4, P8-B3 | `screenbox-app::pages::network` | PENDING |
+| P7-B8 | Play queue UI | P7 | P7-B1, P4-B6 | `screenbox-app::pages::queue` | PENDING |
+| P7-B9 | Settings page | P7 | P7-B1, P3-B3 | `screenbox-app::pages::settings` | PENDING |
+| P7-B10 | Player page & playback surface | P7 | P7-B1, P4-B5/B6 | `screenbox-app::player::page` | PENDING |
+| P7-B11 | Player controls, pickers & OSD | P7 | P7-B10 | `screenbox-app::player::controls` | PENDING |
+| P7-B12 | Player menus, dialogs & actions | P7 | P7-B10/B11 | `screenbox-app::player::actions` | PENDING |
+| P7-B13 | Visualizer & Lively-equivalent backgrounds | P7 | P7-B10 | `screenbox-app::visualizer` | PENDING |
+| P8-B1 | MPRIS2 & media transport | P8 | P4-B6, P7-B10 | `screenbox-app::platform::mpris` | PENDING |
+| P8-B2 | Desktop integration & file associations | P8 | P7-B1, P2-B2 | `screenbox-app::platform::desktop`, packaging desktop files | PENDING |
+| P8-B3 | Network shares & remote browsing | P8 | P4-B1, P7-B7 | `screenbox-media::network` | PENDING |
+| P8-B4 | Casting & renderer discovery | P8 | P4-B4 | `screenbox-vlc::renderer`, UI `CastControl` | PENDING |
+| P9-B1 | Full test-suite port & coverage gate | P9 | P4–P7 | all test suites | PENDING |
+| P9-B2 | Manual-input E2E suite & visual goldens | P9 | P7, P0-B4 | `tests/e2e`, `tests/golden` | PENDING |
+| P9-B3 | Performance & memory verification | P9 | P9-B1/B2 | baselines + perf report | PENDING |
+| P9-B4 | Stability, fuzzing, accessibility & i18n audit | P9 | P9-B1/B2/B3 | audit reports + fixes | PENDING |
+| P10-B1 | Release builds, packaging & distribution | P10 | P9 | release binaries, flatpak/AppImage/AUR/deb | PENDING |
+| P10-B2 | Documentation, migration notes & closeout | P10 | P10-B1 | final docs, parity sign-off | PENDING |
 
-**Currently active:** none. All remaining work is scheduled in `ui_plan/`; the next unit is `ui_plan` U0
-(reconciliation, contracts & parity harness).
-
-
-## UI rules
-
-The active UI rules are in `ui_plan/PROTOCOL.md`, the contracts under `ui_plan/contracts/`, and `AGENTS.md`.
-The legacy P6 component-rules summary is no longer in the tree; resemblance comparisons use `compare resemblance/` images.
+**Currently active:** P6-B3 (P6-B2 complete 2026-12-20; P6-B1 complete 2026-12-20; Phase 5 complete 2026-12-19).
+**Next after that:** P6-B4.

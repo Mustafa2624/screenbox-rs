@@ -54,7 +54,7 @@ Both font licences permit embedding the font data in a program and redistributin
 the port does (the fonts are linked in as byte arrays and never modified). `deny.toml` allows `OFL-1.1` and
 `Ubuntu-font-1.0` **only** for `epaint_default_fonts`, so no other dependency can use those licences by accident. The
 full licence texts ship inside the crate and are reproduced in a source distribution of this port; a binary-only
-release must include them (U12-B1/B2 packaging step).
+release must include them (P10-B1 packaging step).
 
 ## Visualizer — "Music Tunnel"
 
@@ -70,9 +70,7 @@ release must include them (U12-B1/B2 packaging step).
 | `License.txt`, `LivelyInfo.json`, `LivelyProperties.json` | Lively Wallpaper packaging metadata and the MIT attribution text; retained for attribution. |
 
 The whole visualizer directory is MIT, not GPL-3.0: the bundled `License.txt` is authoritative. (An earlier draft of
-this table marked the project files GPL-3.0; corrected in P0-B5 from `License.txt`.) Lively wallpaper hosting is a
-Windows-only extra and is not ported (`ui_plan/LINUX-SPECIFIC.md`); the Music Tunnel visualizer itself is
-reimplemented natively.
+this table marked the project files GPL-3.0; corrected in P0-B5 from `License.txt`.)
 
 Decision (ADR-R7): the visualizer is reimplemented as a native wgpu renderer in `screenbox-app::visualizer` rather
 than hosting a WebKitGTK web view. The shader and colour-extraction logic are ported; the JavaScript libraries are
